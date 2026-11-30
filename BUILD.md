@@ -101,7 +101,7 @@ equivalents by hand.
 | `nfpm` | deb/rpm/archlinux | downloaded into `.cache/tools/` |
 | `appimagetool` | AppImage | downloaded into `.cache/tools/` on first use |
 | `bsdtar` | `scripts/test_linux_packages.sh` | `libarchive-tools` / `bsdtar` / `libarchive` |
-| ImageMagick | `task icons`, only when the logo changes | distro package |
+| Python 3 + Pillow | `task icons`, only when the logo changes | install separately in the icon-maintenance environment |
 
 Downloaded tools live in `.cache/tools/` inside the repository rather than being
 installed system-wide. The Taskfile appends that directory to `PATH` for the
@@ -124,7 +124,7 @@ an error rather than an unverified download.
 | `task prepare` | install the build and packaging prerequisites |
 | `task build` | `cargo build --release --locked` |
 | `task clean` | remove `dist/`, `target/appimage`, `target/nfpm`, `target/repro` |
-| `task icons` | regenerate the hicolor icon set from `assets/entropy.ico` |
+| `task icons` | generate ICO, ICNS and hicolor icons from `assets/entropy.png` (Python 3 + Pillow) |
 | `task linux:deb` | `.deb` in `dist/linux/` |
 | `task linux:rpm` | `.rpm` |
 | `task linux:arch` | `.pkg.tar.zst` |
@@ -303,11 +303,12 @@ and `vercmp` — each distro's own comparator, not a re-implementation.
 
 ### Icons
 
-`assets/icons/hicolor/` is generated from `assets/entropy.ico` and committed
-alongside it, so packaging needs no image tooling at all. Run `task icons` and
-commit the result when the logo changes. The `.ico` carries hand-drawn 16, 32 and
-48 pixel variants; those are copied as-is and only the missing sizes are scaled
-down from the 256 pixel frame.
+`assets/entropy.png` is the original 1024-pixel (or larger) square PNG artwork.
+The application window and tray read that same image. Run `task icons` with
+Python 3 and Pillow installed after replacing it; this regenerates
+`assets/entropy.ico`, `assets/entropy.icns` and `assets/icons/hicolor/` without
+changing the artwork. Commit the original and derived files together.
+Normal application/package builds need no image-conversion tools.
 
 ## Troubleshooting
 
