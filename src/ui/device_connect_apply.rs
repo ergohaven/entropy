@@ -1336,7 +1336,7 @@ impl EntropyApp {
                 if staged_bluetooth_load {
                     self.schedule_initial_battery_refresh();
                 } else {
-                    self.schedule_battery_refresh_for_result(r.about_info.battery_halves);
+                    self.schedule_battery_refresh_for_result(r.about_info.battery_halves, None);
                 }
                 self.current_encoder_visibility_id =
                     encoder_visibility_id(&r.device_name, r.keyboard_id);

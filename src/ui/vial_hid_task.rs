@@ -309,10 +309,22 @@ const BATTERY_REFRESH_RETRY_INTERVAL: std::time::Duration = std::time::Duration:
 #[cfg(not(target_arch = "wasm32"))]
 const BATTERY_INCOMPLETE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(not(target_arch = "wasm32"))]
-const INITIAL_BATTERY_REFRESH_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+const QUICK_BATTERY_REFRESH_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[cfg(not(target_arch = "wasm32"))]
-fn battery_refresh_delay(battery: Option<crate::hid::BatteryHalves>) -> std::time::Duration {
+fn battery_refresh_delay(
+    battery: Option<crate::hid::BatteryHalves>,
+    previous: Option<crate::hid::BatteryHalves>,
+) -> std::time::Duration {
+    let previous = previous.unwrap_or_default();
+    // Firmware can answer with its cache while a new measurement runs. Verify
+    // a new zero once, but don't keep fast-polling a genuinely empty half.
+    if battery.is_some_and(|current| {
+        (current.left == Some(0) && previous.left != Some(0))
+            || (current.right == Some(0) && previous.right != Some(0))
+    }) {
+        return QUICK_BATTERY_REFRESH_DELAY;
+    }
     if battery.is_some_and(crate::hid::BatteryHalves::is_complete) {
         BATTERY_REFRESH_INTERVAL
     } else {
@@ -674,19 +686,20 @@ impl EntropyApp {
             .device_about_info
             .as_ref()
             .filter(|info| info.supports_battery_halves)
-            .map(|_| std::time::Instant::now() + INITIAL_BATTERY_REFRESH_DELAY);
+            .map(|_| std::time::Instant::now() + QUICK_BATTERY_REFRESH_DELAY);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn schedule_battery_refresh_for_result(
         &mut self,
         battery: Option<crate::hid::BatteryHalves>,
+        previous: Option<crate::hid::BatteryHalves>,
     ) {
         self.next_battery_refresh_at = self
             .device_about_info
             .as_ref()
             .filter(|info| info.supports_battery_halves)
-            .map(|_| std::time::Instant::now() + battery_refresh_delay(battery));
+            .map(|_| std::time::Instant::now() + battery_refresh_delay(battery, previous));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1196,10 +1209,11 @@ impl EntropyApp {
                 }
             }
             Ok(VialHidOutcome::Battery(battery)) => {
-                if let Some(info) = self.device_about_info.as_mut() {
-                    info.battery_halves = battery;
-                }
-                self.schedule_battery_refresh_for_result(battery);
+                let previous = self
+                    .device_about_info
+                    .as_mut()
+                    .and_then(|info| std::mem::replace(&mut info.battery_halves, battery));
+                self.schedule_battery_refresh_for_result(battery, previous);
             }
             Ok(VialHidOutcome::KeyWritten) => {
                 if let VialHidOperation::KeyWrite {
@@ -2695,23 +2709,57 @@ mod tests {
     #[test]
     fn incomplete_split_battery_results_retry_soon() {
         assert_eq!(
-            battery_refresh_delay(Some(crate::hid::BatteryHalves {
-                left: Some(80),
-                right: Some(75),
-            })),
+            battery_refresh_delay(
+                Some(crate::hid::BatteryHalves {
+                    left: Some(80),
+                    right: Some(75),
+                }),
+                None,
+            ),
             BATTERY_REFRESH_INTERVAL
         );
         assert_eq!(
-            battery_refresh_delay(Some(crate::hid::BatteryHalves {
-                left: Some(80),
-                right: None,
-            })),
+            battery_refresh_delay(
+                Some(crate::hid::BatteryHalves {
+                    left: Some(80),
+                    right: None,
+                }),
+                None,
+            ),
             BATTERY_INCOMPLETE_REFRESH_INTERVAL
         );
         assert_eq!(
-            battery_refresh_delay(None),
+            battery_refresh_delay(None, None),
             BATTERY_INCOMPLETE_REFRESH_INTERVAL
         );
+    }
+
+    #[test]
+    fn a_new_zero_on_either_half_gets_one_quick_confirmation() {
+        use crate::hid::BatteryHalves;
+
+        let levels = |left, right| Some(BatteryHalves { left, right });
+        let healthy = levels(Some(80), Some(65));
+        let right_zero = levels(Some(80), Some(0));
+        let both_zero = levels(Some(0), Some(0));
+        for (current, previous) in [
+            (right_zero, None),
+            (right_zero, healthy),
+            (both_zero, right_zero),
+            (levels(None, Some(0)), None),
+        ] {
+            assert_eq!(
+                battery_refresh_delay(current, previous),
+                QUICK_BATTERY_REFRESH_DELAY,
+            );
+        }
+        for (current, previous) in [
+            (right_zero, right_zero),
+            (healthy, right_zero),
+            (both_zero, both_zero),
+        ] {
+            assert_eq!(battery_refresh_delay(current, previous), BATTERY_REFRESH_INTERVAL);
+        }
     }
 
     #[test]
