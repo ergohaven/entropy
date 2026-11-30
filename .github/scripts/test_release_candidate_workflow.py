@@ -34,6 +34,12 @@ class ReleaseCandidateWorkflow(unittest.TestCase):
         self.assertIn('release_candidate.py fetch', release)
         self.assertIn('release_candidate.py stage', release)
         self.assertIn('release_candidate.py publish', release)
+        self.assertIn('scripts/update_homebrew.py', release)
+        self.assertLess(release.index('scripts/release_candidate.py publish'),
+                        release.index('scripts/update_homebrew.py'))
+        self.assertIn('--tag "${{ needs.plan.outputs.tag }}" --publish', release)
+        for owner in ('plan', 'validate', 'nix', 'build', 'candidate', 'macos-signing-test'):
+            self.assertNotIn('scripts/update_homebrew.py', job(self.release, owner))
         for command in ('cargo ', 'rustup ', 'swiftc ', 'task ', 'docker ', 'nix ', 'action-gh-release'):
             self.assertNotIn(command, release)
         self.assertIn('cancel-in-progress: false', release)
