@@ -1,6 +1,27 @@
 use super::*;
 use crate::application_layouts::{DetectedApplication, DeviceApplicationLayouts};
 use super::resident_regressions::{archive_reply, assert_host_wire, drive_archive, finish_bridge, fixture_raw, flash, gated_ram_rig, ram_matches, ram_transfers, seeded_peer, wait_for};
+
+#[test]
+fn sm62_host_pause_does_not_exhaust_archive_capability_probes() {
+    let (mut bridge, hid, recorder, start) = gated_ram_rig(
+        crate::application_layouts::ApplicationLayoutSnapshot::inactive(),
+        seeded_peer(&[]),
+    );
+    hid.shared_output().unwrap().with_host_output_paused(|| {
+        start.send(()).unwrap();
+        // Hold beyond three probe intervals without changing the publication.
+        thread::sleep(Duration::from_millis(2500));
+        assert!(recorder.requests().iter().all(|p| p[0] != 0xeb));
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !recorder.requests().iter().any(|p| p[0] == 0xeb) {
+        assert!(Instant::now() < deadline, "no capability query after host output resumed");
+        thread::sleep(Duration::from_millis(5));
+    }
+    finish_bridge(&mut bridge);
+}
+
 #[test]
 fn host_archive_all_100_profiles_complete_without_uploading_host_library() {
     let s = settings(100);

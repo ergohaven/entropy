@@ -1212,10 +1212,9 @@ fn macropad_import_keeps_host_traffic_off_hid_after_unlock() {
         let [lo, hi] = clock_blue.to_le_bytes();
         let mut response = [0; 32];
         match packet[..4] {
-            [0xfe, 0x0b, a, b] if (a, b) == (lo, hi) => {
-                // Simulate a host report becoming ready while the import SET
-                // is entering the same transport. Only admitted traffic can
-                // occupy the helper queue and cause this SET to fail.
+            [0xfe, op @ (0x0a | 0x0b), a, b] if (a, b) == (lo, hi) => {
+                // A host report entering the transport during SET or readback
+                // could fill the same helper queue and fail the request.
                 if host_probe
                     .upgrade()
                     .unwrap()
@@ -1224,9 +1223,12 @@ fn macropad_import_keeps_host_traffic_off_hid_after_unlock() {
                 {
                     return Some(Err("simulated full HID helper queue".into()));
                 }
-                clock_value = packet[4];
+                if op == 0x0b {
+                    clock_value = packet[4];
+                } else {
+                    response[1] = clock_value;
+                }
             }
-            [0xfe, 0x0a, a, b] if (a, b) == (lo, hi) => response[1] = clock_value,
             _ => return None,
         }
         Some(Ok(response))
@@ -1243,6 +1245,15 @@ fn macropad_import_keeps_host_traffic_off_hid_after_unlock() {
 
 #[test]
 fn macropad_import_resends_unchanged_host_profile_when_output_resumes() {
+    assert_macropad_import_resends_host_profile(false);
+}
+
+#[test]
+fn macropad_failed_import_resends_unchanged_host_profile_when_output_resumes() {
+    assert_macropad_import_resends_host_profile(true);
+}
+
+fn assert_macropad_import_resends_host_profile(fail_write: bool) {
     use crate::qmk_hid_host::{HostProtocol, test_start_bridge};
     use std::time::{Duration, Instant};
 
@@ -1251,6 +1262,11 @@ fn macropad_import_resends_unchanged_host_profile_when_output_resumes() {
     let bundle = app.entlayout_snapshot().unwrap();
     let path = storage.path().join("restore.entlayout");
     write_entlayout_file(&path, &bundle, app.app_settings.language).unwrap();
+    if fail_write {
+        recorder.respond_as_legacy(|packet| {
+            (packet[0] == 0x05).then(|| Err("injected keymap SET failure".into()))
+        });
+    }
 
     let mut target = app.device_manager.devices()[0].clone();
     // The Linux bridge also checks that its synthetic HID path still exists.
@@ -1288,10 +1304,94 @@ fn macropad_import_resends_unchanged_host_profile_when_output_resumes() {
     };
     wait_for_commit(0);
     let before = recorder.requests().len();
-    app.import_entlayout_from_path(&path).unwrap();
+    let result = app.import_entlayout_from_path(&path);
+    if fail_write {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("failed to set keycode"), "{error}");
+    } else {
+        result.unwrap();
+    }
     // Firmware may have dropped the active overlay during the pause. A
     // keepalive alone cannot reactivate it even when the profile is unchanged.
     wait_for_commit(before);
+}
+
+#[test]
+fn sm62_pending_import_excludes_host_traffic_during_backup_preparation() {
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+
+    let storage = crate::app::app_storage::ScopedTempConfig::new();
+    let (mut app, recorder, _) = fixture_for(true);
+    app.keycode_picker.macro_count = 1;
+    app.keycode_picker.macro_texts = vec![Vec::new()];
+    app.deferred_device_load = DeferredDeviceLoadState::complete(app.layer_count);
+    let bundle = app.entlayout_snapshot_with_profiles(None).unwrap();
+    let path = storage.path().join("restore.entlayout");
+    write_entlayout_file(&path, &bundle, app.app_settings.language).unwrap();
+
+    let host = Arc::new(app.shared_hid_output.as_ref().unwrap().for_host_bridge_with_sm62(
+        crate::qmk_hid_host::HostDataMode::default(), true, true,
+    ));
+    let host_probe = Arc::downgrade(&host);
+    let event = [0xe8, 8, 0, 0, 0, 0, 0, 0, 0];
+    let heartbeat = [0xb6, 1];
+    let (read_tx, read_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let mut first_query = true;
+    recorder.respond_as_legacy(move |packet| match packet[0] {
+        0x0d => {
+            // Both the preflight and final validation read macro capacity.
+            host_probe.upgrade().unwrap().write_application_layout_event_state(&event).unwrap();
+            let mut response = [0; 32];
+            response[2] = 8;
+            Some(Ok(response))
+        }
+        0xeb if first_query => {
+            first_query = false;
+            read_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            Some(Ok(*packet)) // Explicit rejection of the first resident schema.
+        }
+        _ => None,
+    });
+    let (output_tx, output_rx) = mpsc::channel();
+    recorder.on_output(move |packet| {
+        if packet == heartbeat {
+            output_tx.send(()).unwrap();
+        }
+    });
+
+    let ctx = egui::Context::default();
+    app.deferred_device_load
+        .mark_import_section_unconfirmed(DeferredLoadSection::Macros);
+    assert!(!app.prepare_pending_entlayout_import_backup(&ctx, &path).unwrap());
+    read_rx.recv_timeout(Duration::from_secs(2))
+        .unwrap_or_else(|error| panic!("backup did not start: {error}; {}", app.import_report_body));
+
+    // The worker already suppresses event requests, so try a normal host report.
+    let (attempt_tx, attempt_rx) = mpsc::channel();
+    let writer_host = Arc::clone(&host);
+    let writer = std::thread::spawn(move || {
+        attempt_tx.send(()).unwrap();
+        writer_host.write_output_report(&heartbeat).unwrap();
+    });
+    attempt_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let output_interleaved = output_rx.recv_timeout(Duration::from_millis(100)).is_ok();
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.vial_hid_task_active() {
+        assert!(Instant::now() < deadline, "import backup worker stalled");
+        app.poll_vial_hid_task(&ctx);
+        std::thread::yield_now();
+    }
+    assert!(app.gui_entlayout_preparation.as_ref().unwrap().document.is_some());
+    let requests = recorder.requests();
+    assert_eq!(requests.iter().filter(|p| p[0] == 0x0d).count(), 2);
+    assert!(requests.iter().any(|p| p[..2] == heartbeat));
+    let event_interleaved = requests.iter().any(|p| p[..9] == event);
+    assert_eq!((event_interleaved, output_interleaved), (false, false), "host traffic reached backup preparation (macro reads, resident worker)");
 }
 
 #[test]

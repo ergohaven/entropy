@@ -1535,9 +1535,18 @@ impl EntropyApp {
             let bundle = self.read_entlayout_import_source(path)?;
             self.validate_entlayout_file_with_capability(&bundle, false)?;
             if self.hid_write_task_active() { return Ok(false); }
-            self.confirm_import_macro_cache()?;
-            self.confirm_uncertain_layer_names()?;
-            let request = self.capture_gui_resident_preparation(GuiEntlayoutPurpose::ImportBackup(path.to_path_buf()))?;
+            let output = self.hid_device.as_ref()
+                .and_then(crate::device_session::DeviceSession::shared_output);
+            // These confirmation reads happen before the import worker starts.
+            let mut prepare = || {
+                self.confirm_import_macro_cache()?;
+                self.confirm_uncertain_layer_names()?;
+                self.capture_gui_resident_preparation(GuiEntlayoutPurpose::ImportBackup(path.to_path_buf()))
+            };
+            let request = match output {
+                Some(output) => output.with_host_output_paused(prepare),
+                None => prepare(),
+            }?;
             self.gui_entlayout_preparation = Some(request);
         }
         self.maybe_start_gui_entlayout_preparation(ctx);
@@ -1559,6 +1568,7 @@ impl EntropyApp {
         if request.source.is_none() { return; }
         let operation = super::vial_hid_task::VialHidOperation::ResidentExportPreparation {
             source: request.source.as_ref().unwrap().clone(), deadline: request.deadline,
+            import_backup: matches!(&request.purpose, GuiEntlayoutPurpose::ImportBackup(_)),
         };
         match self.start_vial_hid_operation(ctx, operation) {
             super::vial_hid_task::VialHidTaskStart::Started => {
@@ -1592,7 +1602,16 @@ impl EntropyApp {
             anyhow::ensure!(self.gui_entlayout_owner_matches(request), "Keyboard owner changed during resident export");
             anyhow::ensure!(std::time::Instant::now() < request.deadline, "Resident preparation expired");
             let bundle: EntLayoutFile = serde_json::from_str(&json)?;
-            self.validate_entlayout_file(&bundle)?;
+            // Strict validation can still query macro capacity after the
+            // resident worker returns the transport.
+            let output = self.hid_device.as_ref()
+                .filter(|_| matches!(&request.purpose, GuiEntlayoutPurpose::ImportBackup(_)))
+                .and_then(crate::device_session::DeviceSession::shared_output);
+            let validate = || self.validate_entlayout_file(&bundle);
+            match output {
+                Some(output) => output.with_host_output_paused(validate),
+                None => validate(),
+            }?;
             Ok(bundle)
         })();
         match result {

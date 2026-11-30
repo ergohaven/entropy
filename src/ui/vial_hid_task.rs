@@ -323,7 +323,11 @@ fn battery_refresh_delay(battery: Option<crate::hid::BatteryHalves>) -> std::tim
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub(super) enum VialHidOperation {
-    ResidentExportPreparation { source: super::entlayout::ResidentPreparationSource, deadline: std::time::Instant },
+    ResidentExportPreparation {
+        source: super::entlayout::ResidentPreparationSource,
+        deadline: std::time::Instant,
+        import_backup: bool,
+    },
     UniversalGeometryWrite(UniversalGeometryWrite),
     Sm62Fps { q: [u8;32], cancel: std::sync::Arc<std::sync::atomic::AtomicBool> },
     LayerNameWrite(LayerNameWrite),
@@ -489,9 +493,13 @@ fn run_vial_hid_operation_with_progress(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<VialHidOutcome> {
     match operation {
-        VialHidOperation::ResidentExportPreparation { source, deadline } => {
-            super::entlayout::prepare_gui_resident_document(hid, source, deadline, cancel)
-                .map(VialHidOutcome::ResidentExportPrepared)
+        VialHidOperation::ResidentExportPreparation { source, deadline, import_backup } => {
+            let prepare = || super::entlayout::prepare_gui_resident_document(hid, source, deadline, cancel);
+            let output = if import_backup { hid.shared_output() } else { None };
+            match output {
+                Some(output) => output.with_host_output_paused(prepare),
+                None => prepare(),
+            }.map(VialHidOutcome::ResidentExportPrepared)
         }
         VialHidOperation::UniversalGeometryWrite(request) => {
             let hid = hid.require_vial()?;

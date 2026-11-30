@@ -2268,6 +2268,7 @@ fn run_bridge(
                 let mut first_write_us = None;
                 let legacy = application_layout_transmission.packets(&wire_layout);
                 if compact_usb && compact_capability.is_none() && capability_probe.admit(library_generation) {
+                    let mut probe_paused = false;
                     let result = device_profiles::negotiate_archive(|request| {
                         let mut answer = None;
                         let admitted = write_application_layout_payload(&application_layout_snapshot,
@@ -2276,6 +2277,7 @@ fn run_bridge(
                                     HostDataHid::Dedicated(h) => Some(h.usb_send(p)?) }; Ok(())
                             })?;
                         anyhow::ensure!(admitted && !stop.load(Ordering::Acquire), "Archive owner revoked");
+                        probe_paused = answer.is_none();
                         answer.ok_or_else(|| anyhow::anyhow!("Archive owner busy"))
                     });
                     match result {
@@ -2287,6 +2289,7 @@ fn run_bridge(
                                 resident_capability = capability.resident().is_some();
                             } else { sent = false; }
                         }
+                        Err(_) if probe_paused => capability_probe.defer_paused_round(),
                         Err(error) => { log::debug!("Archive capability unconfirmed: {error:#}"); sent = false; }
                     }
                 }
