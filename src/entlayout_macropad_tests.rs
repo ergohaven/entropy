@@ -1184,6 +1184,117 @@ fn display_backup_fixture() -> (EntropyApp, crate::hid::TestHidRecorder) {
 }
 
 #[test]
+fn macropad_import_keeps_host_traffic_off_hid_after_unlock() {
+    let storage = crate::app::app_storage::ScopedTempConfig::new();
+    let (mut app, recorder) = display_backup_fixture();
+    let clock_blue = CLOCK_TEXT_COLOR_QSIDS[2];
+    app.supported_qmk_settings = vec![clock_blue];
+    app.display_settings.supported = true;
+    app.display_settings.clock_settings_supported = true;
+    app.display_settings.confirmed_clock_text_color[2] = 70;
+    let bundle = app.entlayout_snapshot().unwrap();
+    let path = storage.path().join("restore.entlayout");
+    write_entlayout_file(&path, &bundle, app.app_settings.language).unwrap();
+    app.display_settings.confirmed_clock_text_color[2] = 0;
+
+    let host = app.shared_hid_output.as_ref().unwrap().for_host_bridge(
+        crate::qmk_hid_host::HostDataMode {
+            layout: true,
+            ..Default::default()
+        },
+        true,
+    );
+    let host = std::sync::Arc::new(host);
+    let host_probe = std::sync::Arc::downgrade(&host);
+    let event_state = [0xe8, 7, 0, 0, 0, 0, 0, 0, 0];
+    let mut clock_value = 0;
+    recorder.respond_as_legacy(move |packet| {
+        let [lo, hi] = clock_blue.to_le_bytes();
+        let mut response = [0; 32];
+        match packet[..4] {
+            [0xfe, 0x0b, a, b] if (a, b) == (lo, hi) => {
+                // Simulate a host report becoming ready while the import SET
+                // is entering the same transport. Only admitted traffic can
+                // occupy the helper queue and cause this SET to fail.
+                if host_probe
+                    .upgrade()
+                    .unwrap()
+                    .write_application_layout_event_state(&event_state)
+                    .unwrap()
+                {
+                    return Some(Err("simulated full HID helper queue".into()));
+                }
+                clock_value = packet[4];
+            }
+            [0xfe, 0x0a, a, b] if (a, b) == (lo, hi) => response[1] = clock_value,
+            _ => return None,
+        }
+        Some(Ok(response))
+    });
+
+    app.vial_unlocked = Some(false);
+    app.finish_vial_unlock_start(false, vec![(0, 0)]);
+    app.finish_vial_unlock_poll(true, false, 0);
+    app.import_entlayout_from_path(&path).unwrap();
+    assert_eq!(app.display_settings.confirmed_clock_text_color[2], 70);
+    assert!(!recorder.requests().iter().any(|p| p[..9] == event_state));
+    assert!(host.write_application_layout_event_state(&event_state).unwrap());
+}
+
+#[test]
+fn macropad_import_resends_unchanged_host_profile_when_output_resumes() {
+    use crate::qmk_hid_host::{HostProtocol, test_start_bridge};
+    use std::time::{Duration, Instant};
+
+    let storage = crate::app::app_storage::ScopedTempConfig::new();
+    let (mut app, recorder, application) = fixture();
+    let bundle = app.entlayout_snapshot().unwrap();
+    let path = storage.path().join("restore.entlayout");
+    write_entlayout_file(&path, &bundle, app.app_settings.language).unwrap();
+
+    let mut target = app.device_manager.devices()[0].clone();
+    // The Linux bridge also checks that its synthetic HID path still exists.
+    target.path = path.to_string_lossy().into_owned();
+    app.device_about_info.as_mut().unwrap().path = target.path.clone();
+    app.device_manager.replace_devices(vec![target.clone()]);
+    let mut bridge = test_start_bridge(
+        target.clone(),
+        Default::default(),
+        app.shared_hid_output.clone(),
+        None,
+        HostProtocol::Selected(true),
+        || None,
+    );
+    bridge.set_selected_application_layout_support(true);
+    bridge.bind_selected_application_layout_device(app.application_layout_device_key().unwrap());
+    let settings = app.application_layout_settings().unwrap();
+    let snapshot = settings.snapshot_for_layout(&settings.layouts[&application]);
+    assert!(snapshot.active);
+    bridge.set_application_layout_snapshot(snapshot);
+    app.qmk_hid_hosts.insert(target.path, bridge);
+
+    let wait_for_commit = |after: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !recorder.requests()[after..]
+            .iter()
+            .any(|p| p[..3] == [0xe3, 7, 1])
+        {
+            assert!(
+                Instant::now() < deadline,
+                "no active profile COMMIT after packet {after}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for_commit(0);
+    let before = recorder.requests().len();
+    app.import_entlayout_from_path(&path).unwrap();
+    // Firmware may have dropped the active overlay during the pause. A
+    // keepalive alone cannot reactivate it even when the profile is unchanged.
+    wait_for_commit(before);
+}
+
+#[test]
 fn macropad_display_settings_round_trip_through_entlayout() {
     let _storage = crate::app::app_storage::ScopedTempConfig::new();
     let (mut app, recorder) = display_backup_fixture();

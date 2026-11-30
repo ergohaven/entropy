@@ -1053,10 +1053,9 @@ impl HostOutputOwner {
         ApplicationEventPollPause(self.clone())
     }
 
-    /// Keep unsolicited host-data packets off the selected HID stream while a
-    /// setting SET and its verified GET are in flight. The bridge already
-    /// serializes output through this lock; settings use the proxy directly.
-    pub(crate) fn with_settings_write_paused<T>(&self, operation: impl FnOnce() -> T) -> T {
+    /// Drain the in-flight host request and exclude background traffic while
+    /// a foreground operation uses the HID proxy directly.
+    pub(crate) fn with_output_paused<T>(&self, operation: impl FnOnce() -> T) -> T {
         let _output = self.active.lock().unwrap_or_else(|error| error.into_inner());
         operation()
     }
@@ -5155,7 +5154,7 @@ mod qa_followup_shared_output {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let settings_owner = owner.clone();
         let settings = thread::spawn(move || {
-            settings_owner.with_settings_write_paused(|| {
+            settings_owner.with_output_paused(|| {
                 entered_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
             });

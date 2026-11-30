@@ -1791,16 +1791,50 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn import_entlayout_from_path_prepared(&mut self, path: &Path) -> Result<String> {
-        let lang = self.app_settings.language;
         // Consent covers one try of the file it was given for.
         let losses_accepted = self
             .entlayout_losses_accepted
             .take()
             .is_some_and(|accepted| accepted == path);
-        let mut bundle = self.read_entlayout_import_source(path)?;
+        let bundle = self.read_entlayout_import_source(path)?;
         // Reject malformed documents before even read-only preparation. Resolve
         // cold capability only after schema/resource validation, before backup.
         self.validate_entlayout_file_with_capability(&bundle, false)?;
+        let Some(output) = self
+            .hid_device
+            .as_ref()
+            .and_then(crate::device_session::DeviceSession::shared_output)
+        else {
+            return self.import_validated_entlayout(path, bundle, losses_accepted);
+        };
+        // Unlock can schedule an application-layout resend. Keep that and
+        // other host traffic off this helper through preparation, SETs and
+        // readback so it cannot fill the queue between import requests.
+        output.with_host_output_paused(|| {
+            let result = self.import_validated_entlayout(path, bundle, losses_accepted);
+            // The active firmware overlay can expire during a long pause.
+            // Queue a full resend even on failure, since keepalive cannot
+            // reactivate an expired overlay.
+            if let Some(bridge) = self
+                .selected_device
+                .and_then(|i| self.device_manager.devices().get(i))
+                .and_then(|device| self.qmk_hid_hosts.get(&device.path))
+                .filter(|bridge| bridge.matches_shared_output(Some(&output)))
+            {
+                bridge.force_application_layout_resend();
+            }
+            result
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn import_validated_entlayout(
+        &mut self,
+        path: &Path,
+        mut bundle: EntLayoutFile,
+        losses_accepted: bool,
+    ) -> Result<String> {
+        let lang = self.app_settings.language;
         self.confirm_import_macro_cache()?;
         if bundle.application_layouts.is_some() {
             self.prepare_entlayout_pictograms()?;
