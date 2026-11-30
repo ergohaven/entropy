@@ -82,12 +82,13 @@ pub(crate) struct FirmwareUpdateCheckResult {
     pub(crate) qmk_release_order: Option<std::sync::Arc<QmkReleaseOrder>>,
 }
 
-type FirmwarePublication = (semver::Version, chrono::DateTime<chrono::FixedOffset>);
+type FirmwareReleaseDate = chrono::DateTime<chrono::FixedOffset>;
+type FirmwarePublication = (semver::Version, Option<FirmwareReleaseDate>);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct QmkReleaseOrder {
     tag: String,
-    published_at: chrono::DateTime<chrono::FixedOffset>,
+    published_at: FirmwareReleaseDate,
     history: Vec<FirmwarePublication>,
 }
 
@@ -1137,16 +1138,20 @@ fn build_firmware_update_result(
     target: &FirmwareReleaseTarget,
     releases: Vec<GitHubRelease>,
 ) -> Option<FirmwareUpdateCheckResult> {
+    let qmk = target.family == FirmwareReleaseFamily::Qmk;
     let current = parse_firmware_version(&target.current_version);
     let publications = releases
         .iter()
         .filter(|release| !release.draft && !release.prerelease)
         .filter_map(|release| {
-            Some((parse_firmware_version(&release.tag_name)?, firmware_release_date(release)?))
+            let date = firmware_release_date(release);
+            // An undated QMK alias makes the installed version's place in
+            // history unknown. Keep the existing RMK date handling.
+            (qmk || date.is_some()).then_some((parse_firmware_version(&release.tag_name)?, date))
         })
         .collect::<Vec<_>>();
     let installed_date = current.as_ref().and_then(|version| latest_publication(&publications, version));
-    let ((published_at, _), release, asset) = releases
+    let candidates = releases
         .into_iter()
         .filter(|release| !release.draft && !release.prerelease)
         .filter_map(|mut release| {
@@ -1180,26 +1185,37 @@ fn build_firmware_update_result(
                 .find(|asset| asset.name == expected_asset)?;
             Some(((firmware_release_date(&release), version), release, asset))
         })
-        .max_by(|left, right| left.0.cmp(&right.0))?;
+        .collect::<Vec<_>>();
+    let ((published_at, version), release, asset) =
+        candidates.iter().max_by(|left, right| left.0.cmp(&right.0))?;
+    // Keep the existing deterministic manual download candidate, but don't
+    // use the version number to authorize flashing across a numbering reset.
+    let ambiguous_qmk_candidates = qmk && candidates.iter().any(|((date, other), _, _)| {
+        other != version && (date.is_none() || date == published_at)
+    });
     let relation = if target.family == FirmwareReleaseFamily::QmkMigration {
         // Installed RMK and target QMK versions belong to independent series.
         VersionRelation::UpdateAvailable
-    } else if current == parse_firmware_version(&release.tag_name) {
+    } else if ambiguous_qmk_candidates {
+        VersionRelation::Unknown
+    } else if current.as_ref() == Some(version) {
         VersionRelation::UpToDate
     } else if let (Some(installed), Some(latest)) =
-        (installed_date, published_at)
+        (installed_date, *published_at)
     {
         match installed.cmp(&latest) {
             std::cmp::Ordering::Less => VersionRelation::UpdateAvailable,
             std::cmp::Ordering::Equal => VersionRelation::Unknown,
             std::cmp::Ordering::Greater => VersionRelation::DevelopmentBuild,
         }
+    } else if qmk {
+        VersionRelation::Unknown
     } else {
         compare_firmware_versions(&target.current_version, &release.tag_name)
     };
 
     Some(FirmwareUpdateCheckResult {
-        qmk_release_order: if target.family == FirmwareReleaseFamily::Qmk {
+        qmk_release_order: if qmk && !ambiguous_qmk_candidates {
             published_at.map(|published_at| std::sync::Arc::new(QmkReleaseOrder {
                 tag: release.tag_name.clone(),
                 published_at,
@@ -1208,11 +1224,11 @@ fn build_firmware_update_result(
         } else {
             None
         },
-        latest_version: release.tag_name,
-        release_url: release.html_url,
+        latest_version: release.tag_name.clone(),
+        release_url: release.html_url.clone(),
         asset: UpdateAsset {
-            name: asset.name,
-            url: asset.browser_download_url,
+            name: asset.name.clone(),
+            url: asset.browser_download_url.clone(),
         },
         relation,
     })
@@ -1221,10 +1237,14 @@ fn build_firmware_update_result(
 fn latest_publication(
     publications: &[FirmwarePublication],
     version: &semver::Version,
-) -> Option<chrono::DateTime<chrono::FixedOffset>> {
-    publications.iter()
-        .filter_map(|(candidate, date)| (candidate == version).then_some(*date))
-        .max()
+) -> Option<FirmwareReleaseDate> {
+    let mut latest = None;
+    for (candidate, date) in publications {
+        if candidate == version {
+            latest = latest.max(Some((*date)?));
+        }
+    }
+    latest
 }
 
 #[cfg(test)]
@@ -1343,7 +1363,7 @@ fn stable_source_relation(
     }
 }
 
-fn firmware_release_date(release: &GitHubRelease) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+fn firmware_release_date(release: &GitHubRelease) -> Option<FirmwareReleaseDate> {
     chrono::DateTime::parse_from_rfc3339(release.published_at.as_deref()?).ok()
 }
 
@@ -2041,7 +2061,7 @@ mod tests {
         let mut undated = dated("4.3.0", "2026-12-01T12:00:00Z", "4.3.0_phenom_v1.uf2");
         undated.published_at = None;
         let undated = build_firmware_update_result(&target, vec![undated]).unwrap();
-        assert_eq!(undated.relation, VersionRelation::UpdateAvailable);
+        assert_eq!(undated.relation, VersionRelation::Unknown);
         assert!(undated.qmk_release_order.is_none());
         let installed = FirmwareReleaseTarget {
             current_version: "1.0.0".into(),
@@ -2093,8 +2113,59 @@ mod tests {
             build_firmware_update_result(&future, vec![old(), new()])
                 .unwrap()
                 .relation,
-            VersionRelation::DevelopmentBuild
+            VersionRelation::Unknown
         );
+    }
+
+    #[test]
+    fn qmk_numbering_reset_does_not_infer_order_from_incomplete_dates() {
+        let target = FirmwareReleaseTarget {
+            family: FirmwareReleaseFamily::Qmk,
+            current_version: "4.2.0".into(),
+            asset_prefix: "phenom_v1".into(),
+        };
+        let old = ("4.2.0", "2026-11-14T22:03:19Z");
+        let new = ("1.0", "2026-11-27T15:08:59Z");
+        for (releases, assetless) in [
+            (vec![new], None),
+            (vec![old, new, ("v4.2", "")], Some("v4.2")),
+            (vec![old, ("1.0", "")], None),
+            (vec![old, new, ("1.1", "")], None),
+            (vec![("4.2.0", ""), ("1.0", "")], None),
+        ] {
+            let result = qmk_release_result_for_test(&target, &releases, assetless);
+            assert_eq!(result.relation, VersionRelation::Unknown, "{releases:?}");
+            assert!(!result.asset.url.is_empty());
+            #[cfg(not(target_arch = "wasm32"))]
+            assert!(!result.qmk_release_order.is_some_and(|order| {
+                order.permits_update(&parse_firmware_version("4.2.0").unwrap(), &result.latest_version)
+            }));
+        }
+    }
+
+    #[test]
+    fn qmk_numbering_reset_does_not_break_publication_ties_by_version_number() {
+        let target = FirmwareReleaseTarget {
+            family: FirmwareReleaseFamily::Qmk,
+            current_version: "4.1.0".into(),
+            asset_prefix: "phenom_v1".into(),
+        };
+        let same_date = "2026-11-27T15:08:59Z";
+        let older = ("4.1.0", "2026-11-14T22:03:19Z");
+        let candidates = [older, ("4.2.0", same_date), ("1.0", same_date)];
+        let result = qmk_release_result_for_test(&target, &candidates, None);
+        assert_eq!(result.relation, VersionRelation::Unknown);
+        assert!(result.qmk_release_order.is_none());
+        assert!(!result.asset.url.is_empty());
+
+        // An asset for a different revision or an alias of the same version
+        // does not make two different updates eligible for this board.
+        let assetless = qmk_release_result_for_test(&target, &candidates, Some("4.2.0"));
+        assert_eq!(assetless.latest_version, "1.0");
+        assert_eq!(assetless.relation, VersionRelation::UpdateAvailable);
+        let aliases = [older, ("v1.0.0", same_date), ("1.0", same_date)];
+        let equivalent = qmk_release_result_for_test(&target, &aliases, None);
+        assert_eq!(equivalent.relation, VersionRelation::UpdateAvailable);
     }
 
     #[test]
@@ -2364,10 +2435,15 @@ mod tests {
             .unwrap();
             assert_eq!(target.family, FirmwareReleaseFamily::Qmk);
             assert_eq!(target.current_version, "4.0.5");
+            let mut installed = release("4.0.5", false, false, &[]);
+            installed.published_at = Some("2026-11-01T12:00:00Z".into());
+            let mut latest = release("4.2.0", false, false, &assets);
+            latest.published_at = Some("2026-11-14T22:03:19Z".into());
             let result = build_firmware_update_result(
                 &target,
                 vec![
-                    release("4.2.0", false, false, &assets),
+                    installed,
+                    latest,
                     release("4.3.0", false, false, &["phenom-v0.3.0.zip"]),
                     release("4.4.0", false, true, &["4.4.0_phenom_v1.uf2"]),
                 ],
@@ -2456,14 +2532,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(target.family, FirmwareReleaseFamily::Qmk);
-        let mut release = release(
+        let mut installed = release("4.0.6", false, false, &[]);
+        installed.published_at = Some("2026-11-01T12:00:00Z".into());
+        let mut latest = release(
             "4.1.0",
             false,
             false,
             &["4.1.0_planeta_v1.uf2", "4.1.0_planeta_v2.uf2"],
         );
-        release.html_url = "https://github.com/ergohaven/vial-qmk/releases/tag/4.1.0".into();
-        let result = build_firmware_update_result(&target, vec![release]).unwrap();
+        latest.html_url = "https://github.com/ergohaven/vial-qmk/releases/tag/4.1.0".into();
+        latest.published_at = Some("2026-11-02T12:00:00Z".into());
+        let result = build_firmware_update_result(&target, vec![installed, latest]).unwrap();
         assert_eq!(result.asset.name, "4.1.0_planeta_v2.uf2");
         assert_eq!(result.relation, VersionRelation::UpdateAvailable);
         assert!(is_trusted_release_url(&result.release_url));
