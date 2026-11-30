@@ -66,9 +66,12 @@ pub(super) fn update_profile(
         return None;
     }
     match (device.firmware, target.family) {
-        (crate::firmware::FirmwareProtocol::Vial, FirmwareReleaseFamily::Qmk)
-            if flash::qmk_version(&target.current_version)? < flash::qmk_version(&release.latest_version)? =>
-        {
+        (crate::firmware::FirmwareProtocol::Vial, FirmwareReleaseFamily::Qmk) => {
+            let current = flash::qmk_version(&target.current_version)?;
+            flash::qmk_version(&release.latest_version)?;
+            if !release.qmk_release_order.as_ref()?.permits_update(&current, &release.latest_version) {
+                return None;
+            }
             let profile = flash::profiles::qmk_profile(device.product_id, &target.asset_prefix)?;
             (release.asset.name == format!("{}_{}.uf2", release.latest_version, profile.archive))
                 .then_some(profile)
@@ -269,9 +272,7 @@ impl EntropyApp {
         std::thread::spawn(move || {
             let result = flash::prepare(
                 profile,
-                &release.latest_version,
-                &release.asset.name,
-                &release.asset.url,
+                &release,
                 keyboard_uid,
                 origin_part,
             )
@@ -818,7 +819,9 @@ impl EntropyApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::app_update::{FirmwareReleaseFamily, UpdateAsset, VersionRelation};
+    use crate::app::app_update::{
+        qmk_release_result_for_test, FirmwareReleaseFamily, UpdateAsset, VersionRelation,
+    };
     use flash::profiles::*;
 
     use crate::rynk::client::testing::{handshake, info, ok, FakeBoard};
@@ -858,6 +861,7 @@ mod tests {
         app.hid_device = Some(crate::rynk::session::RynkSession::new(link).into());
         app.open_firmware_flash(FirmwareUpdateCheckResult {
             latest_version: "v0.3.1".into(),
+            qmk_release_order: None,
             release_url: String::new(),
             asset: UpdateAsset {
                 name: "phenom-v0.3.1.zip".into(),
@@ -884,12 +888,11 @@ mod tests {
                 current_version: "4.1".into(),
                 asset_prefix: asset.into(),
             };
-            let release = FirmwareUpdateCheckResult {
-                latest_version: "4.2.0".into(),
-                release_url: String::new(),
-                asset: UpdateAsset { name: format!("4.2.0_{asset}.uf2"), url: String::new() },
-                relation: VersionRelation::UpdateAvailable,
-            };
+            let release = qmk_release_result_for_test(
+                &target,
+                &[("4.1", "2026-09-01T12:00:00Z"), ("4.2.0", "2026-11-14T22:03:19Z")],
+                None,
+            );
             assert_eq!(update_profile(&device, &target, &release).unwrap().parts.len(), parts);
             target.family = FirmwareReleaseFamily::QmkMigration;
             assert!(update_profile(&device, &target, &release).is_none());
@@ -914,6 +917,82 @@ mod tests {
     }
 
     #[test]
+    fn firmware_flash_qmk_numbering_reset_opens_the_guide() {
+        let device = crate::device::test_usb_device("usb:phenom", 1, 0x52);
+        let mut target = FirmwareReleaseTarget {
+            family: FirmwareReleaseFamily::Qmk,
+            current_version: "4.2.0".into(),
+            asset_prefix: "phenom_v1".into(),
+        };
+        let releases = [("4.2.0", "2026-11-14T22:03:19Z"), ("1.0", "2026-11-27T15:08:59Z")];
+        let release = qmk_release_result_for_test(&target, &releases, None);
+        assert_eq!(release.latest_version, "1.0");
+        assert_eq!(release.relation, VersionRelation::UpdateAvailable);
+        assert!(update_profile(&device, &target, &release).is_some());
+
+        // Do not trust the original UI relationship if the installed version
+        // has changed or has no known place in the release history.
+        for installed in ["1.0.0", "1.1"] {
+            target.current_version = installed.into();
+            assert!(update_profile(&device, &target, &release).is_none());
+        }
+        target.current_version = "4.2.0".into();
+        let mut unproven = release;
+        unproven.qmk_release_order = None;
+        assert!(update_profile(&device, &target, &unproven).is_none());
+    }
+
+    #[test]
+    fn firmware_flash_qmk_numbering_reset_uses_fresh_versions_for_both_halves() {
+        let target = FirmwareReleaseTarget {
+            family: FirmwareReleaseFamily::Qmk,
+            current_version: "4.2.0".into(),
+            asset_prefix: "phenom_v1".into(),
+        };
+        let releases = [("4.2.0", "2026-11-14T22:03:19Z"), ("1.0", "2026-11-27T15:08:59Z")];
+        let release = qmk_release_result_for_test(&target, &releases, None);
+        let profile = flash::profiles::qmk_profile(0x52, &target.asset_prefix).unwrap();
+        let mut prepared = Prepared {
+            profile,
+            bytes: vec![7],
+            origin: flash::UsbTarget {
+                port: "test-port".into(),
+                vendor: 0xe126,
+                product: 0x52,
+                mounts: vec![],
+            },
+            version: release.latest_version,
+            part: profile.parts[0],
+            remaining: vec![(profile.parts[1], vec![7])],
+            keyboard_uid: [1; 8],
+            qmk_serial: None,
+            qmk_release_order: release.qmk_release_order,
+        };
+        for part in [prepared.clone(), prepared.next().unwrap()] {
+            for installed in ["4.2", "4.2.0", "v4.2.0"] {
+                assert!(part.require_qmk_update(installed).is_ok());
+            }
+            for installed in ["1.0.0", "1.1", "4.2.0-rc.1", "4.2.0+custom", "invalid"] {
+                assert!(part.require_qmk_update(installed).is_err());
+            }
+        }
+
+        prepared.version = "1.0.0".into(); // Same version, different release tag.
+        assert!(prepared.require_qmk_update("4.2").is_err());
+        prepared.version = "1.0".into();
+        prepared.qmk_release_order = None;
+        assert!(prepared.require_qmk_update("4.2").is_err());
+
+        // If the newer release lacks an asset for this revision, the older
+        // release is still not safe to write over the newer installed version.
+        let older = qmk_release_result_for_test(&target, &releases, Some("1.0"));
+        assert_eq!(older.latest_version, "4.2.0");
+        prepared.version = older.latest_version;
+        prepared.qmk_release_order = older.qmk_release_order;
+        assert!(prepared.require_qmk_update("1.0.0").is_err());
+    }
+
+    #[test]
     fn firmware_flash_about_rejects_the_other_topology_at_the_same_pid() {
         let mut device = crate::device::test_usb_device("usb:test", 1, 0xbe);
         device.firmware = crate::firmware::FirmwareProtocol::Rynk;
@@ -924,6 +1003,7 @@ mod tests {
         };
         let mut release = FirmwareUpdateCheckResult {
             latest_version: "v0.3.1".into(),
+            qmk_release_order: None,
             release_url: String::new(),
             asset: UpdateAsset { name: "velvet-qube-v0.3.1.zip".into(), url: String::new() },
             relation: VersionRelation::UpdateAvailable,
@@ -1006,6 +1086,7 @@ mod tests {
                     dialog.phase = Phase::Ready(Prepared {
                         profile: dialog.profile,
                         qmk_serial: None,
+                        qmk_release_order: None,
                         keyboard_uid: [1; 8], bytes: vec![7], version: "0.3.1".into(),
                         part: dialog.part, remaining: vec![],
                         origin: flash::UsbTarget {
@@ -1119,6 +1200,7 @@ mod tests {
         dialog.phase = Phase::Ready(Prepared {
             profile: dialog.profile,
             qmk_serial: None,
+            qmk_release_order: None,
             keyboard_uid: [0; 8],
             bytes: vec![],
             version: "0.3.1".into(),
@@ -1158,6 +1240,7 @@ mod tests {
         tx.send(Ok(Prepared {
             profile: dialog.profile,
             qmk_serial: None,
+            qmk_release_order: None,
             keyboard_uid: [0; 8],
             bytes: vec![],
             version: "0.3.1".into(),
@@ -1212,6 +1295,7 @@ mod tests {
         let prepared = Prepared {
             profile: dialog.profile,
             qmk_serial: None,
+            qmk_release_order: None,
             keyboard_uid: [1; 8],
             bytes: vec![7],
             version: "0.3.1".into(),
@@ -1401,6 +1485,7 @@ mod tests {
             dialog.next = Some(Prepared {
                 profile: dialog.profile,
                 qmk_serial: None,
+                qmk_release_order: None,
                 keyboard_uid: [0; 8],
                 bytes: vec![],
                 origin: flash::UsbTarget {
@@ -1535,6 +1620,7 @@ mod tests {
             dialog.retry = Some(Prepared {
                 profile: dialog.profile,
                 qmk_serial: None,
+                qmk_release_order: None,
                 keyboard_uid: [1; 8],
                 bytes: vec![7],
                 version: "0.3.1".into(),
@@ -1655,6 +1741,7 @@ mod tests {
         dialog.phase = Phase::Ready(Prepared {
             profile: dialog.profile,
             qmk_serial: None,
+            qmk_release_order: None,
             keyboard_uid: [1; 8],
             bytes: vec![7],
             version: "0.3.1".into(),
@@ -1767,6 +1854,7 @@ mod tests {
         dialog.retry = Some(Prepared {
             profile: dialog.profile,
             qmk_serial: None,
+            qmk_release_order: None,
             keyboard_uid: [0; 8],
             bytes: vec![7],
             version: "0.3.1".into(),

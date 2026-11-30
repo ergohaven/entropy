@@ -780,6 +780,7 @@ mod tests {
             target,
             result: FirmwareUpdateCheckResult {
                 latest_version: "4.1.0".into(),
+                qmk_release_order: None,
                 release_url: "https://github.com/ergohaven/vial-qmk/releases/tag/4.1.0".into(),
                 asset: UpdateAsset {
                     name: "4.1.0_phenom_v1.uf2".into(),

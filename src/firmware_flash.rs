@@ -1,6 +1,9 @@
 //! Guided UF2 updates for supported QMK and RMK release profiles.
 use anyhow::{bail, ensure, Context, Result};
-use crate::app::{firmware_release_target_for_usb, parse_firmware_version, FirmwareReleaseFamily};
+use crate::app::{
+    firmware_release_target_for_usb, parse_firmware_version, FirmwareReleaseFamily,
+    FirmwareUpdateCheckResult, QmkReleaseOrder,
+};
 use crate::device_session::DeviceSession;
 use crate::hid::HidDevice;
 use crate::rynk::{
@@ -46,9 +49,21 @@ pub(crate) struct Prepared {
     pub remaining: Vec<(Part, Vec<u8>)>,
     pub keyboard_uid: [u8; 8],
     pub qmk_serial: Option<String>,
+    pub qmk_release_order: Option<std::sync::Arc<QmkReleaseOrder>>,
 }
 
 impl Prepared {
+    pub(crate) fn require_qmk_update(&self, installed: &str) -> Result<()> {
+        let installed = qmk_version(installed).context("Invalid installed QMK version")?;
+        ensure!(qmk_version(&self.version).is_some(), "Invalid proposed QMK version");
+        ensure!(
+            self.qmk_release_order.as_ref()
+                .is_some_and(|order| order.permits_update(&installed, &self.version)),
+            "Cannot confirm the proposed QMK release was published after the installed firmware"
+        );
+        Ok(())
+    }
+
     pub(crate) fn bind_qmk_serial(&mut self, serial: &str) -> Result<()> {
         self.check_qmk_serial(serial)?;
         if !serial.is_empty() {
@@ -76,6 +91,7 @@ impl Prepared {
             remaining: remaining.to_vec(),
             keyboard_uid: self.keyboard_uid,
             qmk_serial: None,
+            qmk_release_order: self.qmk_release_order.clone(),
         })
     }
 }
@@ -292,14 +308,13 @@ fn bootloader_target(devices: &[UsbTarget], port: &str, part: Part) -> Result<Op
 
 pub(crate) fn prepare(
     profile: profiles::Profile,
-    version: &str,
-    name: &str,
-    url: &str,
+    release: &FirmwareUpdateCheckResult,
     keyboard_uid: [u8; 8],
     runtime_part: Part,
 ) -> Result<Prepared> {
     let origin = find_origin(&platform::snapshot()?, profile.product_id)?;
-    let mut images = load_images(profile, version, name, url)?;
+    let tag = release.latest_version.as_str();
+    let mut images = load_images(profile, tag, &release.asset.name, &release.asset.url)?;
     if !profile.qmk {
         let runtime_index = images
             .iter()
@@ -309,7 +324,8 @@ pub(crate) fn prepare(
         images.push(runtime_image);
     }
     let (part, bytes) = images.remove(0);
-    let version = version.strip_prefix('v').unwrap_or(version);
+    // QMK publication evidence is bound to the exact GitHub tag.
+    let version = if profile.qmk { tag } else { tag.strip_prefix('v').unwrap_or(tag) };
     Ok(Prepared {
         profile,
         bytes,
@@ -319,6 +335,7 @@ pub(crate) fn prepare(
         remaining: images,
         keyboard_uid,
         qmk_serial: None,
+        qmk_release_order: release.qmk_release_order.clone(),
     })
 }
 
@@ -436,9 +453,7 @@ pub(crate) fn flash(
         confirm_original_port(&prepared)?;
         let device = scan_qmk_usb(&prepared)?.context("Could not confirm the active QMK USB device")?;
         let current = qmk_identity(hid, &prepared, &device)?;
-        let current = qmk_version(&current).context("Invalid installed QMK version")?;
-        let expected = qmk_version(&prepared.version).context("Invalid proposed QMK version")?;
-        ensure!(current < expected, "This target already has this firmware or a newer version");
+        prepared.require_qmk_update(&current)?;
         confirm_original_port(&prepared)?;
         let _ = events.send(Event::Progress(Stage::EnteringBootloader));
         hid.enter_qmk_bootloader()?;
@@ -913,6 +928,7 @@ mod tests {
             remaining: vec![(profile.parts[1], Vec::new())],
             keyboard_uid: [1; 8],
             qmk_serial: None,
+            qmk_release_order: None,
         };
         prepared.bind_qmk_serial("first-half").unwrap();
         assert!(prepared.bind_qmk_serial("other-keyboard").is_err());
@@ -967,6 +983,7 @@ mod tests {
             remaining: Vec::new(),
             keyboard_uid: info.keyboard_uid,
             qmk_serial: None,
+            qmk_release_order: None,
         };
         let mut board = RynkBoard {
             info,

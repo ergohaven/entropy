@@ -1285,6 +1285,7 @@ mod tests {
             target: target.clone(),
             result: crate::app::FirmwareUpdateCheckResult {
                 latest_version: "1.3.0".to_owned(),
+                qmk_release_order: None,
                 release_url: "https://github.com/ergohaven/rmk/releases/tag/1.3.0".to_owned(),
                 asset: crate::app::UpdateAsset {
                     name: "k04.zip".to_owned(),
@@ -1469,6 +1470,7 @@ mod tests {
             target,
             result: FirmwareUpdateCheckResult {
                 latest_version: "v0.1.6".to_owned(),
+                qmk_release_order: None,
                 release_url: "https://github.com/ergohaven/rmk/releases/tag/v0.1.6".to_owned(),
                 asset: UpdateAsset {
                     name: "k04-v0.1.6.zip".to_owned(),

@@ -220,7 +220,10 @@ supported model and hardware revision. It updates **QMK/Vial to QMK/Vial** or
 **native RMK/Rynk 0.3.0 or later to newer native RMK/Rynk**. RMK with Vial is not
 eligible. Use the [manual firmware instructions](#manual-firmware-updates) for
 switching families, reinstalling the same version, or updating unsupported
-firmware. The guide does not flash over Bluetooth or install bootloaders.
+firmware. QMK updates follow official release publication dates, so 1.0 can
+update 4.2.0 despite the numbering reset. If Entropy cannot confirm the order of
+the installed and proposed QMK releases, use the manual instructions. The
+guide does not flash over Bluetooth or install bootloaders.
 
 1. Connect and select the keyboard's main USB component in Entropy. Open
    **About device**, check for updates, and choose **Update firmware…** if
