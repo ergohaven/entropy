@@ -702,6 +702,14 @@ pub(crate) struct ApplicationLayout {
     legacy_keycodes: [u16; APPLICATION_LAYOUT_CONTROL_COUNT],
     #[serde(default, deserialize_with = "deserialize_application_layers")]
     pub(crate) layers: Vec<Vec<u16>>,
+    /// Lossless native profile content, in the same geometry/control order as
+    /// `layers`. Empty for historical QMK libraries. Never project this through
+    /// u16 when editing, copying, exporting or publishing a Rynk profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "deserialize_native_application_layers")]
+    pub(crate) native_layers: Vec<Vec<crate::keyboard::KeyBinding>>,
+    /// Shared resource namespace for lossless single-profile backups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) native_library: Option<String>,
     #[serde(default = "default_layer_names")]
     pub(crate) layer_names: Vec<String>,
     /// Empty = legacy encoder behavior; otherwise exactly 2–4 actions per layer.
@@ -759,6 +767,15 @@ impl Sm62HostRule {
     }
 }
 
+fn deserialize_native_application_layers<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Vec<crate::keyboard::KeyBinding>>, D::Error> {
+    let layers = Vec::<Vec<crate::keyboard::KeyBinding>>::deserialize(deserializer)?;
+    if !layers.is_empty() && (layers.len() != 16 || layers[0].is_empty() || layers[0].len() > 255
+        || layers.iter().any(|l| l.len() != layers[0].len())) {
+        return Err(serde::de::Error::custom("Native application layers require complete uniform 16-layer coverage"));
+    }
+    Ok(layers)
+}
+
 impl ApplicationLayout {
     fn default_layout() -> Self {
         Self {
@@ -772,6 +789,8 @@ impl ApplicationLayout {
             automatic_switching: false,
             legacy_keycodes: default_keycodes(),
             layers: default_layer_keycodes(),
+            native_layers: Vec::new(),
+            native_library: None,
             layer_names: default_layer_names(),
             encoder_stacks: vec![Vec::new(); APPLICATION_LAYOUT_LAYER_COUNT],
             revision: 1,
@@ -870,6 +889,46 @@ impl ApplicationLayout {
     }
 
     pub(crate) fn set_keycode(&mut self, layer: usize, control: usize, keycode: u16) -> bool {
+        self.set_binding(layer, control, crate::keyboard::KeyBinding::Vial(keycode))
+    }
+
+    pub(crate) fn seed_native_layers(&mut self, baseline: &[Vec<crate::keyboard::KeyBinding>]) -> bool {
+        if !self.native_layers.is_empty() || baseline.len() != 16 || self.layers.len() != 16 { return false; }
+        let mut native = Vec::new();
+        for (layer, inherited) in baseline.iter().enumerate() {
+            if self.layers[layer].len() != inherited.len() { return false; }
+            let mut values = Vec::new();
+            for (control, &code) in self.layers[layer].iter().enumerate() {
+                let binding = if code == APPLICATION_LAYOUT_UNSET_KEYCODE { inherited[control] } else { crate::keyboard::KeyBinding::Vial(code) };
+                if crate::rynk::keycode::binding_action(binding).is_err() { return false; }
+                values.push(binding);
+            }
+            native.push(values);
+        }
+        self.native_layers = native;
+        true
+    }
+
+    pub(crate) fn binding(&self, layer: usize, control: usize) -> Option<crate::keyboard::KeyBinding> {
+        if !self.native_layers.is_empty() {
+            return self.native_layers.get(layer)?.get(control).copied();
+        }
+        self.layers.get(layer)?.get(control).copied().map(crate::keyboard::KeyBinding::Vial)
+    }
+
+    pub(crate) fn set_binding(&mut self, layer: usize, control: usize, binding: crate::keyboard::KeyBinding) -> bool {
+        if !self.native_layers.is_empty() {
+            let Some(slot) = self.native_layers.get_mut(layer).and_then(|l| l.get_mut(control)) else { return false; };
+            if *slot == binding { return false; }
+            let Some(compat) = self.layers.get_mut(layer).and_then(|l| l.get_mut(control)) else { return false; };
+            *slot = binding;
+            *compat = binding.vial_keycode();
+            self.bump_revision();
+            return true;
+        }
+        // Non-native profiles cannot silently turn an unrepresentable action
+        // into KC_NO. The caller must seed a native profile first.
+        let crate::keyboard::KeyBinding::Vial(keycode) = binding else { return false; };
         let Some(slot) = self
             .layers
             .get_mut(layer)
@@ -1180,6 +1239,7 @@ impl DeviceApplicationLayouts {
     }
 
     fn is_sm62(&self) -> bool {
+        if self.geometry.is_some_and(|g| g.native()) { return false; }
         self.layouts.get(DEFAULT_APPLICATION_LAYOUT_ID)
             .is_some_and(|layout| layout.layers.first().is_some_and(|layer| layer.len() == 62))
     }
@@ -1501,6 +1561,9 @@ impl DeviceApplicationLayouts {
                 automatic_switching: true,
                 legacy_keycodes: default_keycodes(),
                 layers: seed_layers,
+                native_layers: self.layouts.get(DEFAULT_APPLICATION_LAYOUT_ID)
+                    .map(|p| p.native_layers.clone()).unwrap_or_default(),
+                native_library: self.layouts.get(DEFAULT_APPLICATION_LAYOUT_ID).and_then(|p| p.native_library.clone()),
                 layer_names: seed_names,
                 encoder_stacks: vec![Vec::new(); APPLICATION_LAYOUT_LAYER_COUNT],
                 revision: 1,
@@ -2075,6 +2138,7 @@ impl DeviceApplicationLayouts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ApplicationLayoutSnapshot {
     pub(crate) geometry: ApplicationLayoutGeometry,
+    pub(crate) native_layers: Vec<Vec<crate::keyboard::KeyBinding>>,
     pub(crate) resident_slot: Option<u8>,
     pub(crate) device_identity: Option<[u8; 20]>,
     pub(crate) device_baseline_crc: Option<[u8;4]>,
@@ -2116,6 +2180,7 @@ impl ApplicationLayoutSnapshot {
         });
         Self {
             profile_id: Some(layout.id.clone()),
+            native_layers: layout.native_layers.clone(),
             geometry: ApplicationLayoutGeometry::legacy(if layout.layers.first().is_some_and(|l| l.len() == 62) { 8 } else { 7 }).unwrap(),
             resident_slot: None,
             device_identity: None,
@@ -2158,6 +2223,7 @@ impl ApplicationLayoutSnapshot {
     pub(crate) fn inactive() -> Self {
         Self {
             profile_id: None,
+            native_layers: Vec::new(),
             geometry: ApplicationLayoutGeometry::legacy(7).unwrap(),
             resident_slot: None,
             device_identity: None,
@@ -2308,7 +2374,7 @@ fn application_layout_stack_name_bytes(name: &str) -> &[u8] {
     &name.as_bytes()[..end]
 }
 
-fn application_layout_name_bytes(name: &str) -> &[u8] {
+pub(crate) fn application_layout_name_bytes(name: &str) -> &[u8] {
     let mut end = name.len().min(APPLICATION_LAYOUT_NAME_BYTES);
     while !name.is_char_boundary(end) {
         end -= 1;

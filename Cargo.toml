@@ -59,7 +59,7 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 postcard = "1"
 rmk-types = { git = "https://github.com/ergohaven/rmk.git", rev = "99cdcd542600eb1a439675455997fe7cf3928600", default-features = false }
 # Rynk boards: the ergohaven Rynk firmware revision, moves with every firmware sync.
-rmk-types-rynk = { package = "rmk-types", git = "https://github.com/ergohaven/rmk.git", rev = "25ba9a57dd21f4470723e977038a390c2559d37c", default-features = false, features = ["host", "ergohaven"] }
+rmk-types-rynk = { package = "rmk-types", git = "https://github.com/ergohaven/rmk.git", rev = "8e23bda13a780c92b8bd63e46a8310af02300750", default-features = false, features = ["host", "ergohaven"] }
 semver = "1"
 url = "2"
 

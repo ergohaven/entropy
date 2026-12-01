@@ -510,6 +510,7 @@ mod tests {
             }],
             layers: Vec::new(),
             encoder_layers: Vec::new(),
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: Vec::new(),
             custom_keycodes: Vec::new(),
             layout_options: vec![LayoutOption {

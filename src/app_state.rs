@@ -3834,14 +3834,14 @@ pub(super) enum UndoAction {
         device_key: String,
         layout_id: String,
         layer: usize,
-        old_keycodes: Vec<u16>,
+        old_keycodes: Vec<crate::keyboard::KeyBinding>,
     },
     ApplicationLayoutControl {
         device_key: String,
         layout_id: String,
         layer: usize,
         control: usize,
-        old_keycode: u16,
+        old_keycode: crate::keyboard::KeyBinding,
     },
     Key {
         layer: usize,

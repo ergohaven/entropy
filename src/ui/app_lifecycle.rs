@@ -1640,6 +1640,7 @@ mod tests {
             encoders: vec![],
             layers: vec![],
             encoder_layers: vec![],
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: vec![],
             custom_keycodes: vec![],
             layout_options: vec![LayoutOption {
@@ -1841,6 +1842,7 @@ mod tests {
             encoders: vec![],
             layers: vec![vec![0x0004.into()]],
             encoder_layers: vec![vec![]],
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: vec![],
             custom_keycodes: vec![],
             layout_options: vec![],
@@ -1854,6 +1856,7 @@ mod tests {
             LayerSnapshot {
                 keycodes: vec![0x0005.into()],
                 encoder_keycodes: vec![],
+                native_encoder_bindings: Vec::new(),
             },
             "layer_actions.paste",
         );

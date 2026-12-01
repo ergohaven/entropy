@@ -29,6 +29,7 @@ mod usb_hotplug_tests {
             encoders: vec![],
             layers: vec![vec![]],
             encoder_layers: vec![vec![]],
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: vec!["Base".into()],
             custom_keycodes: vec![],
             layout_options: vec![],

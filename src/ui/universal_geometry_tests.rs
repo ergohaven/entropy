@@ -13,6 +13,7 @@ fn app_with_geometry(ctx: &egui::Context) -> EntropyApp {
         encoders: vec![],
         layers: vec![],
         encoder_layers: vec![],
+        native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
         layer_names: vec![],
         custom_keycodes: vec![],
         layout_options: vec![

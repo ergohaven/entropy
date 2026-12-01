@@ -4266,7 +4266,7 @@ dependencies = [
 [[package]]
 name = "rmk-config"
 version = "0.8.0"
-source = "git+https://github.com/ergohaven/rmk.git?rev=25ba9a57dd21f4470723e977038a390c2559d37c#25ba9a57dd21f4470723e977038a390c2559d37c"
+source = "git+https://github.com/ergohaven/rmk.git?rev=8e23bda13a780c92b8bd63e46a8310af02300750#8e23bda13a780c92b8bd63e46a8310af02300750"
 dependencies = [
  "config",
  "miniz_oxide 0.9.1",
@@ -4297,7 +4297,7 @@ dependencies = [
 [[package]]
 name = "rmk-types"
 version = "0.4.0"
-source = "git+https://github.com/ergohaven/rmk.git?rev=25ba9a57dd21f4470723e977038a390c2559d37c#25ba9a57dd21f4470723e977038a390c2559d37c"
+source = "git+https://github.com/ergohaven/rmk.git?rev=8e23bda13a780c92b8bd63e46a8310af02300750#8e23bda13a780c92b8bd63e46a8310af02300750"
 dependencies = [
  "bitfield-struct",
  "cobs",

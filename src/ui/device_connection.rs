@@ -425,6 +425,7 @@ mod tests {
             encoders: Vec::new(),
             layers: vec![Vec::new(), Vec::new(), Vec::new()],
             encoder_layers: vec![Vec::new(), Vec::new(), Vec::new()],
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: vec!["Base".to_owned(), "Lower".to_owned(), "Raise".to_owned()],
             custom_keycodes: Vec::new(),
             layout_options: Vec::new(),

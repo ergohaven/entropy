@@ -137,6 +137,7 @@ const ENTLAYOUT_VERSION: u16 = 7;
 const MACROPAD_ENTLAYOUT_VERSION: u16 = 9;
 const SM62_ENTLAYOUT_VERSION: u16 = 10;
 const MATRIX_APPLICATION_ENTLAYOUT_VERSION: u16 = 12;
+const RYNK_APPLICATION_ENTLAYOUT_VERSION: u16 = 13;
 
 fn complete_entlayout_document(bundle: &EntLayoutFile) -> bool {
     // Historical native-v2 files and custom SM62 complete backups both used
@@ -144,12 +145,23 @@ fn complete_entlayout_document(bundle: &EntLayoutFile) -> bool {
     // do not reinterpret native-v2 action files as incomplete SM62 backups.
     bundle.version == MACROPAD_ENTLAYOUT_VERSION
         || bundle.version == MATRIX_APPLICATION_ENTLAYOUT_VERSION
+        || bundle.version == RYNK_APPLICATION_ENTLAYOUT_VERSION
         || (bundle.version == SM62_ENTLAYOUT_VERSION && bundle.application_layouts.is_some())
+}
+
+fn native_profile_encoder_binding(bundle: &EntLayoutFile, layer: usize, visual: usize) -> Option<crate::keyboard::KeyBinding> {
+    if bundle.version != RYNK_APPLICATION_ENTLAYOUT_VERSION { return None; }
+    let encoder = bundle.data.source_layout.as_ref()?.encoders.get(visual)?;
+    let control = bundle.keyboard.rows.checked_mul(bundle.keyboard.cols)?
+        + usize::from(encoder.encoder_idx) * 2 + usize::from(encoder.direction);
+    bundle.application_layouts.as_ref()?.get(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID)?
+        .native_layers.get(layer)?.get(control).copied()
 }
 
 fn entlayout_version_supported(version: u16) -> bool {
     (1..=ENTLAYOUT_VERSION).contains(&version)
         || version == MATRIX_APPLICATION_ENTLAYOUT_VERSION
+        || version == RYNK_APPLICATION_ENTLAYOUT_VERSION
         || version == crate::rynk::entlayout::NATIVE_V2_ENTLAYOUT_VERSION
         || version == crate::rynk::entlayout::RYNK_ENTLAYOUT_VERSION
 }
@@ -180,7 +192,7 @@ fn read_entlayout_document(data: &str) -> Result<EntLayoutDocument> {
         }
         (Some(ENTLAYOUT_FORMAT), Some(scope)) if scope == "application" => {
             let file: ApplicationEntLayoutFile = serde_json::from_str(data)?;
-            if file.version != APPLICATION_ENTLAYOUT_VERSION {
+            if file.version != APPLICATION_ENTLAYOUT_VERSION && file.version != RYNK_APPLICATION_ENTLAYOUT_VERSION {
                 bail!("Unsupported application layout format or version");
             }
             Ok(EntLayoutDocument::Application(file.profile))
@@ -211,7 +223,7 @@ pub(super) fn write_application_entlayout(
         path,
         &ApplicationEntLayoutFile {
             format: ENTLAYOUT_FORMAT.into(),
-            version: APPLICATION_ENTLAYOUT_VERSION,
+            version: if profile.native_layers.is_empty() { APPLICATION_ENTLAYOUT_VERSION } else { RYNK_APPLICATION_ENTLAYOUT_VERSION },
             scope: Some("application".into()),
             profile,
         },
@@ -1855,6 +1867,7 @@ impl EntropyApp {
     /// support; transport, status and data-read errors must abort portability.
     #[cfg(not(target_arch = "wasm32"))]
     fn prepare_entlayout_pictograms(&mut self) -> Result<()> {
+        if self.rynk_board_connected() { return Ok(()); }
         // Optional connect reads may fail without disconnecting the keyboard.
         // Retry only the read-only handshake; never interpret a timeout as v7.
         let retry_probe = self
@@ -2056,6 +2069,10 @@ impl EntropyApp {
                 .get_mut(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID)
                 .unwrap();
             profile.layers = Self::base_application_layers(layout).to_vec();
+            if let Some(native) = Self::native_application_layers(layout) {
+                profile.native_layers = native;
+                profile.native_library = self.application_layout_device_key();
+            }
             for (target, source) in profile.layer_names.iter_mut().zip(&self.layer_names) {
                 *target = source.clone();
             }
@@ -2136,7 +2153,9 @@ impl EntropyApp {
             .any(|binding| binding.rynk_action().is_some());
         Some(EntLayoutFile {
             format: ENTLAYOUT_FORMAT.to_owned(),
-            version: if has_rynk_actions {
+            version: if application_settings.is_some() && self.application_layout_target_geometry().is_some_and(|g| g.native()) {
+                RYNK_APPLICATION_ENTLAYOUT_VERSION
+            } else if has_rynk_actions {
                 crate::rynk::entlayout::RYNK_ENTLAYOUT_VERSION
             } else if application_settings.is_some() && self.application_layout_target_geometry().is_some_and(|g| g.matrix()) {
                 MATRIX_APPLICATION_ENTLAYOUT_VERSION
@@ -2170,6 +2189,12 @@ impl EntropyApp {
                 // Local authorship is not portable content or permission for
                 // a future attachment. Keep repeated exports deterministic.
                 for profile in profiles.values_mut() { profile.user_edit_revision = 0; }
+                if let Some(default) = profiles.get_mut(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) {
+                    if let Some(native) = Self::native_application_layers(layout) {
+                        default.native_layers = native;
+                        default.native_library = self.application_layout_device_key();
+                    }
+                }
                 profiles
             }),
             application_raw_profiles: application_settings.map(|s| s.device_raw_profiles.iter()
@@ -2578,7 +2603,7 @@ impl EntropyApp {
                 .source_layout
                 .as_ref()
                 .context("Complete Macropad layout requires source geometry")?;
-            let source_sm62 = bundle.keyboard.rows == 10 && bundle.keyboard.cols == 7
+            let source_sm62 = bundle.version != RYNK_APPLICATION_ENTLAYOUT_VERSION && bundle.keyboard.rows == 10 && bundle.keyboard.cols == 7
                 && geometry.keys.len() == 62 && geometry.encoders.is_empty()
                 && geometry.keys.iter().map(|k| (k.row,k.col)).collect::<std::collections::BTreeSet<_>>()
                     == crate::application_layouts::SM62_APPLICATION_POSITIONS.into_iter().collect();
@@ -2589,7 +2614,9 @@ impl EntropyApp {
             let target_geometry = self.application_layout_target_geometry()
                 .or_else(|| crate::application_layouts::ApplicationLayoutGeometry::for_layout(_layout))
                 .context("Unconfirmed application layout target geometry")?;
-            let source_matrix = bundle.version == MATRIX_APPLICATION_ENTLAYOUT_VERSION;
+            let source_native = bundle.version == RYNK_APPLICATION_ENTLAYOUT_VERSION;
+            let source_matrix = bundle.version == MATRIX_APPLICATION_ENTLAYOUT_VERSION || source_native;
+            if source_native != target_geometry.native() { bail!("Native application layout target mismatch"); }
             if source_matrix != target_geometry.matrix() || (source_matrix && (
                 bundle.keyboard.rows != _layout.rows || bundle.keyboard.cols != _layout.cols
                 || bundle.keyboard.layers != 16
@@ -2767,7 +2794,11 @@ impl EntropyApp {
                     || profile.layer_names.len() != 16
                     || profile.encoder_stacks.len() != 16
                     || (source_sm62 && profile.encoder_stacks.iter().any(|stack| !stack.is_empty()))
-                    || (source_matrix && (!target_geometry.complete(&profile.layers) || profile.encoder_stacks.iter().any(|stack| !stack.is_empty())))
+                    || (source_matrix && ((!source_native && !target_geometry.complete(&profile.layers)) || profile.encoder_stacks.iter().any(|stack| !stack.is_empty())))
+                    || (source_native && (profile.native_layers.len() != 16
+                        || profile.native_layers.iter().any(|l| l.len() != source_controls)
+                        || profile.native_library != self.application_layout_device_key()
+                        || profile.native_layers.iter().flatten().any(|&b| crate::rynk::keycode::binding_action(b).is_err())))
                     || profile
                         .encoder_stacks
                         .iter()
@@ -4313,6 +4344,15 @@ impl EntropyApp {
                         continue;
                     };
                     let keycode = map_entlayout_keycode(keycode, bundle, &layout, limits);
+                    let native = native_profile_encoder_binding(bundle, source_layer_idx, source_encoder_idx);
+                    if let (Some(session), Some(binding)) = (hid.as_rynk(), native) {
+                        if unconfirmed_layers[target_layer_idx] || layout.get_encoder_binding(target_layer_idx, target_encoder_idx) != binding {
+                            let encoder = &layout.encoders[target_encoder_idx];
+                            self.deferred_device_load.mark_import_layer_unconfirmed(target_layer_idx);
+                            session.set_encoder_binding(target_layer_idx as u8, encoder.encoder_idx, encoder.direction, binding)?;
+                        }
+                        continue;
+                    }
                     if !unconfirmed_layers[target_layer_idx] && layout
                         .encoder_layers
                         .get(target_layer_idx)
@@ -4810,6 +4850,17 @@ impl EntropyApp {
                 }
             }
             layout.encoder_layers = target_encoder_layers;
+            for (source_layer, codes) in bundle.data.encoder_keymap.iter().enumerate() {
+                if let Some(layer) = map_layer_index(source_layer, layout.encoder_layers.len()) {
+                    for (source_index, &code) in codes.iter().enumerate() {
+                        if let Some(index) = mapping.encoder_mapping.get(source_index).copied().flatten() {
+                            let binding = native_profile_encoder_binding(bundle, source_layer, source_index)
+                                .unwrap_or_else(|| map_entlayout_keycode(code, bundle, layout, limits).into());
+                            layout.set_encoder_binding(layer, index, binding);
+                        }
+                    }
+                }
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.deferred_device_load.is_staged() {

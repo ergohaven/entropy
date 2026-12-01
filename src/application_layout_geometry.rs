@@ -47,17 +47,21 @@ impl ApplicationLayoutGeometry {
         self.version == 7
     }
     pub(crate) fn matrix(self) -> bool {
-        self.version == 9
+        matches!(self.version, 9 | 10)
     }
+    pub(crate) fn native(self) -> bool { self.version == 10 }
+    pub(crate) fn rows(self) -> u8 { self.rows }
+    pub(crate) fn cols(self) -> u8 { self.cols }
+    pub(crate) fn encoders(self) -> u8 { self.encoders }
     pub(crate) fn valid(self) -> bool {
-        if self.version != 9 {
+        if !self.matrix() {
             return Self::legacy(self.version) == Some(self);
         }
         let keys = usize::from(self.rows) * usize::from(self.cols);
         self.rows > 0
             && self.cols > 0
-            && keys <= 251
-            && self.encoders <= 2
+            && keys <= if self.native() { 255 } else { 251 }
+            && (self.native() || self.encoders <= 2)
             && keys + 2 * usize::from(self.encoders) == self.controls()
             && (self.controls()..256).all(|i| !self.occupied(i))
             && (keys..self.controls()).all(|i| self.occupied(i))
@@ -71,7 +75,7 @@ impl ApplicationLayoutGeometry {
     }
     pub(crate) fn key(self, row: u8, col: u8) -> Option<usize> {
         match self.version {
-            9 if row < self.rows && col < self.cols => {
+            9 | 10 if row < self.rows && col < self.cols => {
                 Some(usize::from(row) * usize::from(self.cols) + usize::from(col))
             }
             8 => SM62_APPLICATION_POSITIONS
@@ -152,6 +156,15 @@ impl ApplicationLayoutGeometry {
     }
     /// Descriptor mapping only. This never grants protocol/write capability.
     pub(crate) fn for_layout(layout: &KeyboardLayout) -> Option<Self> {
+        if layout.firmware == crate::firmware::FirmwareProtocol::Rynk {
+            let controls = layout.rows.checked_mul(layout.cols)?.checked_add(2 * layout.encoder_count())?;
+            return Self {
+                version: 10,
+                rows: layout.rows.try_into().ok()?, cols: layout.cols.try_into().ok()?,
+                encoders: layout.encoder_count().try_into().ok()?, controls: controls.try_into().ok()?,
+                occupied: [0;32],
+            }.descriptor(layout);
+        }
         if layout.rows == 10 && layout.cols == 8 {
             return Self {
                 version: 9,
