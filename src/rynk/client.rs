@@ -18,7 +18,6 @@ use rmk_types_rynk::morse::Morse;
 use rmk_types_rynk::protocol::rynk::command::{self, Endpoint};
 use rmk_types_rynk::protocol::rynk::ergohaven::{
     self, BatteryHalves, ErgohavenInfo, SetSettingRequest, SettingValue, WriteStatus,
-    ERGOHAVEN_RYNK_REVISION,
 };
 use rmk_types_rynk::protocol::rynk::{
     encode_frame, max_wire_size, Cmd, Deframer, DeviceCapabilities, GetComboBulkRequest,
@@ -29,10 +28,11 @@ use serde::Serialize;
 
 use super::read_only::{read_only_rynk_session, ReadOnlyRynkSession};
 
-/// RMK #79 adds target identity to the otherwise compatible revision 2
-/// wire. Keep the released revision eligible as an upgrade source.
+const LEGACY_RYNK_REVISION: u16 = 2;
 const FIRMWARE_TARGET_REVISION: u16 = 3;
-const FIRMWARE_TARGET_CAP: u32 = 1 << 13;
+// RMK #79 used the application-layout capability and command before they
+// landed on main. The exact reply shape distinguishes the two reads.
+const FIRMWARE_TARGET_CAP: u32 = ergohaven::caps::APPLICATION_LAYOUTS;
 const USB_MAINTENANCE_CAP: u32 = 1 << 14;
 const DRAFT_FIRMWARE_TARGET_CAP: u32 = 1 << 10;
 const DRAFT_USB_MAINTENANCE_CAP: u32 = 1 << 11;
@@ -44,10 +44,10 @@ pub(crate) enum FirmwareTarget {
     Peripheral(u8),
 }
 
-pub(super) struct GetFirmwareTarget;
+struct GetFirmwareTarget;
 
 impl Endpoint for GetFirmwareTarget {
-    const CMD: Cmd = Cmd::from_raw(0x7E60);
+    const CMD: Cmd = ergohaven::GetApplicationLayoutState::CMD;
     type Request = ();
     type Response = FirmwareTarget;
 }
@@ -474,7 +474,7 @@ impl<T: RynkTransport> RynkClient<T> {
             });
         }
         let revision = client.probe_revision()?;
-        if !matches!(revision, ERGOHAVEN_RYNK_REVISION | FIRMWARE_TARGET_REVISION) {
+        if !matches!(revision, LEGACY_RYNK_REVISION | FIRMWARE_TARGET_REVISION) {
             return Err(RynkClientError::RevisionMismatch {
                 board: Some(revision),
                 host: FIRMWARE_TARGET_REVISION,
@@ -486,29 +486,63 @@ impl<T: RynkTransport> RynkClient<T> {
                 cmd: ergohaven::GetErgohavenInfo::CMD.raw(),
             });
         }
-        // The pinned RMK #79 test images used these bits before Magic claimed
-        // them. Translate only the draft revision 3 layout, never revision 2.
-        if revision == FIRMWARE_TARGET_REVISION
-            && info.caps & FIRMWARE_TARGET_CAP == 0
-            && info.caps & DRAFT_FIRMWARE_TARGET_CAP != 0
-        {
-            let maintenance = info.caps & DRAFT_USB_MAINTENANCE_CAP != 0;
-            info.caps &= !(DRAFT_FIRMWARE_TARGET_CAP | DRAFT_USB_MAINTENANCE_CAP);
-            info.caps |= FIRMWARE_TARGET_CAP;
-            if maintenance {
-                info.caps |= USB_MAINTENANCE_CAP;
-            }
-        }
         let capabilities = client.request::<command::GetCapabilities>(&())?;
         client.max_payload = capabilities.max_payload_size as usize;
         let firmware_target = if revision == FIRMWARE_TARGET_REVISION
-            && info.caps & FIRMWARE_TARGET_CAP != 0
+            && info.caps & (FIRMWARE_TARGET_CAP | DRAFT_FIRMWARE_TARGET_CAP) != 0
         {
-            Some(client.request::<GetFirmwareTarget>(&())?)
+            client.probe_firmware_target(&mut info)?
         } else {
             None
         };
-        Ok((client, RynkBoard { info, capabilities, firmware_target }))
+        Ok((
+            client,
+            RynkBoard {
+                info,
+                capabilities,
+                firmware_target,
+            },
+        ))
+    }
+
+    fn probe_firmware_target(
+        &mut self,
+        info: &mut ErgohavenInfo,
+    ) -> Result<Option<FirmwareTarget>, RynkClientError> {
+        let cmd = GetFirmwareTarget::CMD;
+        let draft = info.caps & FIRMWARE_TARGET_CAP == 0;
+        let seq = self.send::<GetFirmwareTarget>(&())?;
+        let result = self.wait_reply(cmd, seq).and_then(|frame| {
+            match decode_reply::<GetFirmwareTarget>(&frame) {
+                Ok(target) => Ok(Some(target)),
+                Err(RynkClientError::Malformed { .. }) => {
+                    decode_reply::<ergohaven::GetApplicationLayoutState>(&frame).map(|_| None)
+                }
+                // A Magic-only board reuses the draft bit. Older builds do not
+                // know the command. Current builds know it but can lack layouts.
+                Err(RynkClientError::Device {
+                    error: RynkError::UnknownCmd | RynkError::Invalid,
+                    ..
+                }) if draft => Ok(None),
+                Err(error) => Err(error),
+            }
+        });
+        if let (Err(_), Some(session)) = (&result, &self.read_only) {
+            session.record_failed_read(cmd);
+        }
+        let target = result?;
+        if target.is_some() {
+            // Do not offer application-layout writes against a target-only board.
+            info.caps &= !FIRMWARE_TARGET_CAP;
+            if draft {
+                // The older updater image reused both bits later assigned to Magic.
+                if info.caps & DRAFT_USB_MAINTENANCE_CAP != 0 {
+                    info.caps |= USB_MAINTENANCE_CAP;
+                }
+                info.caps &= !(DRAFT_FIRMWARE_TARGET_CAP | DRAFT_USB_MAINTENANCE_CAP);
+            }
+        }
+        Ok(target)
     }
 
     /// The revision `GetErgohavenInfo` leads with, read without the rest.
@@ -549,11 +583,13 @@ impl<T: RynkTransport> RynkClient<T> {
     /// write is still an error; only a missing reply can mean reset succeeded.
     pub(crate) fn enter_bootloader(&mut self) -> Result<(), RynkClientError> {
         let seq = self.send::<command::BootloaderJump>(&())?;
-        match self.wait_reply(command::BootloaderJump::CMD, seq)
+        match self
+            .wait_reply(command::BootloaderJump::CMD, seq)
             .and_then(|frame| decode_reply::<command::BootloaderJump>(&frame))
         {
-            Ok(()) | Err(RynkClientError::Transport(_))
-                | Err(RynkClientError::Timeout { .. }) => Ok(()),
+            Ok(()) | Err(RynkClientError::Transport(_)) | Err(RynkClientError::Timeout { .. }) => {
+                Ok(())
+            }
             Err(error) => Err(error),
         }
     }
@@ -1186,7 +1222,7 @@ pub(crate) mod testing {
     pub(crate) fn handshake(header: RynkHeader, max_payload_size: u16) -> Option<Vec<u8>> {
         match header.cmd {
             Cmd::GetVersion => Some(ok(header, ProtocolVersion::CURRENT)),
-            Cmd::GetErgohavenInfo => Some(ok(header, info(ERGOHAVEN_RYNK_REVISION))),
+            Cmd::GetErgohavenInfo => Some(ok(header, info(ergohaven::ERGOHAVEN_RYNK_REVISION))),
             Cmd::GetCapabilities => Some(ok(header, capabilities(max_payload_size))),
             _ => None,
         }
@@ -1204,14 +1240,21 @@ mod tests {
 
     #[test]
     fn revision_three_connects_without_excluding_revision_two() {
-        let magic = crate::rynk::keycode::MAGIC_REMAP_CAP | DRAFT_USB_MAINTENANCE_CAP;
-        let maintenance = FIRMWARE_TARGET_CAP | USB_MAINTENANCE_CAP;
+        let magic = ergohaven::caps::MAGIC_REMAP | ergohaven::caps::MAGIC_NKRO;
         for (revision, advertised, expected) in [
             (2, magic, magic),
-            (3, DRAFT_FIRMWARE_TARGET_CAP, FIRMWARE_TARGET_CAP),
-            (3, DRAFT_FIRMWARE_TARGET_CAP | DRAFT_USB_MAINTENANCE_CAP, maintenance),
-            (3, FIRMWARE_TARGET_CAP | magic, FIRMWARE_TARGET_CAP | magic),
-            (3, maintenance, maintenance),
+            (3, DRAFT_FIRMWARE_TARGET_CAP, 0),
+            (
+                3,
+                DRAFT_FIRMWARE_TARGET_CAP | DRAFT_USB_MAINTENANCE_CAP,
+                USB_MAINTENANCE_CAP,
+            ),
+            (3, FIRMWARE_TARGET_CAP | magic, magic),
+            (
+                3,
+                FIRMWARE_TARGET_CAP | USB_MAINTENANCE_CAP,
+                USB_MAINTENANCE_CAP,
+            ),
         ] {
             let transport = FakeBoard::new(move |header, _| {
                 vec![match header.cmd {
@@ -1227,15 +1270,58 @@ mod tests {
             let (_, board) = RynkClient::connect(transport.transport(), quick()).unwrap();
             assert_eq!(board.info.revision, revision);
             assert_eq!(board.info.caps, expected);
-            assert_eq!(board.maintenance_only(), expected & USB_MAINTENANCE_CAP != 0);
+            assert_eq!(
+                board.maintenance_only(),
+                expected & USB_MAINTENANCE_CAP != 0
+            );
             assert_eq!(
                 board.firmware_target,
                 (revision == 3).then_some(FirmwareTarget::Peripheral(0))
             );
             assert_eq!(
-                transport.sent().iter().any(|header| header.cmd == GetFirmwareTarget::CMD),
+                transport
+                    .sent()
+                    .iter()
+                    .any(|header| header.cmd == GetFirmwareTarget::CMD),
                 revision == 3
             );
+        }
+    }
+
+    #[test]
+    fn revision_three_keeps_application_layouts_and_magic_distinct_from_firmware_target() {
+        let magic = ergohaven::caps::MAGIC_REMAP | ergohaven::caps::MAGIC_NKRO;
+        for state in [
+            Err(RynkError::UnknownCmd),
+            Err(RynkError::Invalid),
+            Ok(false),
+            Ok(true),
+        ] {
+            let caps = magic | state.map_or(0, |_| ergohaven::caps::APPLICATION_LAYOUTS);
+            let transport = FakeBoard::new(move |header, _| {
+                vec![match header.cmd {
+                    Cmd::GetErgohavenInfo => ok(header, ErgohavenInfo { caps, ..info(3) }),
+                    GetFirmwareTarget::CMD => match state {
+                        Ok(active) => ok(
+                            header,
+                            ergohaven::ApplicationLayoutState {
+                                active,
+                                revision: 0,
+                                rows: 4,
+                                cols: 5,
+                                layers: 16,
+                                encoders: 1,
+                            },
+                        ),
+                        Err(error) => err(header, error),
+                    },
+                    _ => handshake(header, 512).unwrap(),
+                }]
+            });
+            let (_, board) = RynkClient::connect(transport.transport(), quick()).unwrap();
+            assert_eq!(board.info.caps, caps);
+            assert!(!board.maintenance_only());
+            assert_eq!(board.firmware_target, None);
         }
     }
 
@@ -1245,7 +1331,7 @@ mod tests {
         let (client, board) = RynkClient::connect(board.transport(), quick()).unwrap();
         assert_eq!(client.max_payload, 4000);
         assert_eq!(board.capabilities.num_cols, 5);
-        assert_eq!(board.info, info(ERGOHAVEN_RYNK_REVISION));
+        assert_eq!(board.info, info(ergohaven::ERGOHAVEN_RYNK_REVISION));
 
         let old =
             FakeBoard::new(|header, _| vec![ok(header, ProtocolVersion { major: 0, minor: 1 })]);

@@ -1750,7 +1750,7 @@ mod tests {
                 row,col,x:0.0,y:0.0,w:1.0,h:1.0,label:String::new(),rotation:0.0,rotation_x:0.0,rotation_y:0.0,layout_condition:None,
             }).collect(),
             layers:vec![vec![crate::keyboard::KeyBinding::Vial(42);62];16],
-            encoders:Vec::new(),encoder_layers:Vec::new(),
+            encoders:Vec::new(),encoder_layers:Vec::new(),native_encoder_layers:Vec::new(),native_matrix_layers:Vec::new(),
             layer_names:crate::application_layouts::default_layer_names(),
             custom_keycodes:Vec::new(),layout_options:Vec::new(),live_features:Default::default(),supports_rgb:false,lighting_mode:None,firmware:FirmwareProtocol::Vial,
         });
@@ -1770,6 +1770,7 @@ mod tests {
     fn sm62_saved_catalog_fixture() -> crate::application_layouts::DeviceApplicationLayouts {
         use crate::application_layouts::*;
         let mut settings = DeviceApplicationLayouts::default();
+        settings.geometry = ApplicationLayoutGeometry::legacy(8);
         settings.layouts.get_mut("default").unwrap().layers = vec![vec![42; 62]; 16];
         let presets = builtin_application_layout_presets();
         for preset in &presets {

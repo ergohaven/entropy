@@ -569,9 +569,14 @@ impl EntropyApp {
             }
 
             self.draw_main_menu_battery_status(ui, center_x, mid_y);
+            let battery_status_h = if self.main_menu_reserves_battery_status_space() {
+                MAIN_MENU_BATTERY_RESERVED_H
+            } else {
+                0.0
+            };
             let application_selector_hovered = if self.show_main_menu_application_layout_switcher()
             {
-                self.draw_application_layout_switcher(ui, center_x, mid_y + 50.0)
+                self.draw_application_layout_switcher(ui, center_x, mid_y + 50.0 + battery_status_h)
             } else {
                 false
             };
@@ -725,6 +730,56 @@ mod tests {
         });
         assert!(main_menu_reserves_battery_status_space(Some(&info)));
         assert!(!main_menu_reserves_battery_status_space(None));
+    }
+
+    #[test]
+    fn application_selector_clears_battery_values_and_keeps_missing_values_space() {
+        let ctx = egui::Context::default();
+        let mut app = EntropyApp::new_inert_for_test();
+        let key = "offline-profile-battery-spacing".to_owned();
+        app.app_settings.application_layouts.insert(
+            key.clone(),
+            crate::application_layouts::DeviceApplicationLayouts::default(),
+        );
+        app.app_settings.last_application_layout_device_key = Some(key);
+        app.application_layout_editor_active = true;
+        app.layer_count = 1;
+        app.layer_names = vec!["Base".into()];
+        let mut selector_top = None;
+        for battery in [
+            None,
+            Some(crate::hid::BatteryHalves { left: Some(75), right: None }),
+            Some(crate::hid::BatteryHalves { left: Some(75), right: Some(94) }),
+        ] {
+            app.device_about_info = Some(DeviceAboutInfo {
+                supports_battery_halves: true,
+                battery_halves: battery,
+                ..Default::default()
+            });
+            let output = crate::app::discard_texture_deltas(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 650.0))),
+                    ..Default::default()
+                },
+                |ui| app.draw_layout_layer_switcher_and_hints(ui, 6.0, 32.0, 68.0),
+            ));
+            let texts: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text),
+                _ => None,
+            }).collect();
+            let selector = texts.iter().find(|text| text.galley.text() == "Default").unwrap();
+            let top = selector.visual_bounding_rect().top();
+            if let Some(previous) = selector_top {
+                assert_eq!(top, previous, "receiving battery values must not move the selector");
+            }
+            selector_top = Some(top);
+            for value in [75, 94] {
+                let percent = super::about_device_ui::battery_percent_text(app.app_settings.language, Some(value));
+                for text in texts.iter().filter(|text| text.galley.text() == percent) {
+                    assert!(text.visual_bounding_rect().bottom() + 8.0 <= top, "battery and profile rows must be separate");
+                }
+            }
+        }
     }
 
     #[test]

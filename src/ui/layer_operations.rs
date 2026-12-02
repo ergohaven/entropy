@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct LayerSnapshot {
     pub(super) keycodes: Vec<crate::keyboard::KeyBinding>,
     pub(super) encoder_keycodes: Vec<u16>,
+    pub(super) native_encoder_bindings: Vec<crate::keyboard::KeyBinding>,
 }
 
 #[derive(Clone, Debug)]
@@ -37,6 +38,7 @@ fn capture_layer(layout: &KeyboardLayout, layer: usize) -> Option<LayerSnapshot>
         keycodes: (0..layout.keys.len())
             .map(|key_idx| layout.get_key_binding(layer, key_idx))
             .collect(),
+        native_encoder_bindings: (0..layout.encoders.len()).map(|i| layout.get_encoder_binding(layer, i)).collect(),
         encoder_keycodes: (0..layout.encoders.len())
             .map(|encoder_idx| layout.get_encoder_keycode(layer, encoder_idx))
             .collect(),
@@ -216,8 +218,13 @@ fn layer_snapshot_for_paste(
         })
         .unwrap_or(current.encoder_keycodes);
 
+    let native_encoder_bindings = geometry_mapping(&copied.encoder_geometry, &target_encoder_geometry).ok().map(|mapping| {
+        mapping.into_iter().map(|i| copied.snapshot.native_encoder_bindings.get(i).copied()
+            .unwrap_or_else(|| copied.snapshot.encoder_keycodes[i].into())).collect()
+    }).unwrap_or(current.native_encoder_bindings);
     Ok(LayerSnapshot {
         keycodes,
+        native_encoder_bindings,
         encoder_keycodes,
     })
 }
@@ -358,6 +365,7 @@ fn mirrored_layer_snapshot_with_mapping(
     Ok(LayerSnapshot {
         keycodes,
         encoder_keycodes: current.encoder_keycodes,
+        native_encoder_bindings: current.native_encoder_bindings,
     })
 }
 
@@ -565,7 +573,7 @@ impl EntropyApp {
 
     fn paste_selected_layer(&mut self, mut desired: LayerSnapshot) {
         // A layer copied from a board of the other firmware brings its actions.
-        for binding in &mut desired.keycodes {
+        for binding in desired.keycodes.iter_mut().chain(desired.native_encoder_bindings.iter_mut()) {
             match self.board_binding(*binding) {
                 Some(taken) => *binding = taken,
                 None => {
@@ -848,12 +856,13 @@ impl EntropyApp {
                 .enumerate()
                 .filter_map(|(index, binding)| {
                     Self::application_control_for_key(layout, index)
-                        .map(|control| (control, binding.vial_keycode()))
+                        .map(|control| (control, *binding))
                 })
                 .chain(desired.encoder_keycodes.iter().enumerate().filter_map(
                     |(index, keycode)| {
                         Self::application_control_for_encoder(layout, index)
-                            .map(|control| (control, *keycode))
+                            .map(|control| (control, desired.native_encoder_bindings.get(index).copied()
+                                .unwrap_or_else(|| crate::keyboard::KeyBinding::Vial(*keycode))))
                     },
                 ))
                 .collect::<Vec<_>>();
@@ -867,12 +876,11 @@ impl EntropyApp {
         else {
             return true;
         };
-        let Some(old_keycodes) = profile.layers.get(layer).cloned() else {
-            return true;
-        };
+        let Some(codes) = profile.layers.get(layer) else { return true; };
+        let old_keycodes = (0..codes.len()).filter_map(|i| profile.binding(layer, i)).collect();
         let mut count = 0;
         for (control, keycode) in updates {
-            if profile.set_keycode(layer, control, keycode) {
+            if profile.set_binding(layer, control, keycode) {
                 count += 1;
             }
         }
@@ -914,6 +922,13 @@ impl EntropyApp {
         action_key: &'static str,
     ) {
         if self.apply_application_profile_layer_snapshot(layer, &desired, action_key) {
+            return;
+        }
+        if self.rynk_board_connected() && desired.native_encoder_bindings.iter().enumerate().any(|(i, &b)| {
+            !matches!(b, crate::keyboard::KeyBinding::Vial(_))
+                && self.layout.as_ref().is_some_and(|l| l.get_encoder_binding(layer, i) != b)
+        }) {
+            self.status_msg = "Native encoder actions can be copied within application profiles; Default was not changed".into();
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1627,6 +1642,7 @@ mod tests {
                 .collect(),
             layers: vec![bindings(keycodes)],
             encoder_layers: vec![encoder_keycodes.to_vec()],
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: vec![],
             custom_keycodes: vec![],
             layout_options: vec![],
@@ -2745,10 +2761,16 @@ mod tests {
         let old = LayerSnapshot {
             keycodes: bindings(&[1, 2]),
             encoder_keycodes: vec![],
+            native_encoder_bindings: Vec::new(),
+            native_encoder_bindings: Vec::new(),
+            native_encoder_bindings: Vec::new(),
         };
         let desired = LayerSnapshot {
             keycodes: bindings(&[3, 4]),
             encoder_keycodes: vec![],
+            native_encoder_bindings: Vec::new(),
+            native_encoder_bindings: Vec::new(),
+            native_encoder_bindings: Vec::new(),
         };
         let context = LayerWriteContext {
             layer: 0,
@@ -2776,6 +2798,9 @@ mod tests {
         let old = LayerSnapshot {
             keycodes: bindings(&[1, 2]),
             encoder_keycodes: vec![],
+            native_encoder_bindings: Vec::new(),
+            native_encoder_bindings: Vec::new(),
+            native_encoder_bindings: Vec::new(),
         };
         let context = LayerWriteContext {
             layer: 0,
@@ -2783,6 +2808,10 @@ mod tests {
             desired: LayerSnapshot {
                 keycodes: bindings(&[3, 4]),
                 encoder_keycodes: vec![],
+                native_encoder_bindings: Vec::new(),
+            native_encoder_bindings: Vec::new(),
+            native_encoder_bindings: Vec::new(),
+            native_encoder_bindings: Vec::new(),
             },
             action: "Paste".into(),
             total: 2,

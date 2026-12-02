@@ -2185,6 +2185,7 @@ mod tests {
             encoders: vec![],
             layers: vec![vec![keycode.into()]],
             encoder_layers: vec![vec![]],
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: vec!["Layer 0".into()],
             custom_keycodes: vec![],
             layout_options: vec![],
@@ -3058,6 +3059,7 @@ mod tests {
             LayerSnapshot {
                 keycodes: vec![0.into()],
                 encoder_keycodes: Vec::new(),
+                native_encoder_bindings: Vec::new(),
             },
             "layer_actions.fill_none",
         );

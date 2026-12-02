@@ -166,10 +166,23 @@ impl HidDevice {
     }
 
     pub fn probe_application_layout_protocol_version(&self, version: u8) -> Result<bool> {
-        anyhow::ensure!(matches!(version, 7 | 8), "Unsupported application layout protocol");
+        Ok(self.probe_application_layout_geometry(version)?.is_some())
+    }
+
+    pub(crate) fn probe_application_layout_geometry(&self, version: u8) -> Result<Option<crate::application_layouts::ApplicationLayoutGeometry>> {
+        use crate::application_layouts::ApplicationLayoutGeometry as Geometry;
+        anyhow::ensure!(matches!(version, 7 | 8 | 9), "Unsupported application layout protocol");
         // Zero acknowledgement is read-only and never consumes an event.
-        self.usb_send(&[0xE6, version, 0xA5, 0, 0])
-            .map(|response| response[0] == 0xE6 && response[1] == version && response[2] == 0x5A)
+        let response = self.usb_send(&[0xE6, version, 0xA5, 0, 0])?;
+        if response[..3] != [0xe6, version, 0x5a] { return Ok(None); }
+        if version != 9 { return Ok(Geometry::legacy(version)); }
+        static NONCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let nonce = NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let reply = self.usb_send(&Geometry::request(nonce))?;
+        let Some(geometry) = Geometry::capability(&reply, nonce) else { return Ok(None); };
+        let json = self.get_layout_json()?;
+        let layout = crate::keyboard::KeyboardLayout::from_vial_json(&json)?;
+        Ok(geometry.descriptor(&layout))
     }
 
     pub fn get_firmware_version(&self) -> Result<Option<String>> {
@@ -583,11 +596,39 @@ mod tests {
             if transport_error {assert!(result.is_err());} else {assert_eq!(result.unwrap(),reply_version==8);}
             assert_eq!(recorder.requests().len(),1);
             assert_eq!(&recorder.requests()[0][..5],&[0xe6,8,0xa5,0,0]);
-            for denied in [[0xe6,8,0xa5,1,0],[0xe6,8,0xa5,0,1],[0xe6,9,0xa5,0,0],[0xe5,8,0,0,0]] {
+            for denied in [[0xe6,8,0xa5,1,0],[0xe6,8,0xa5,0,1],[0xe6,10,0xa5,0,0],[0xe5,8,0,0,0]] {
                 assert!(hid.usb_send(&denied).is_err());
             }
             assert_eq!(recorder.requests().len(),1,"denied write reached transport");
         }
+        // Generic matrix geometry adds valid v9 reads; it does not admit event
+        // acknowledgements, dirty padding, unknown versions or schema guesses.
+        let (hid, recorder) = HidDevice::test_read_only_device(crate::hid::ReadOnlyHidSession::default());
+        recorder.respond_by(|p| Some(Ok(*p)));
+        for version in [7, 8, 9] {
+            let poll = [0xe6, version, 0xa5, 0, 0];
+            assert_eq!(&hid.usb_send(&poll).unwrap()[..5], &poll);
+            for index in [2, 3, 4] {
+                let mut bad = poll;
+                bad[index] ^= 1;
+                assert!(hid.usb_send(&bad).is_err(), "v{version} poll byte {index}");
+            }
+            let mut padded = [0; 32];
+            padded[..5].copy_from_slice(&poll);
+            padded[31] = 1;
+            assert!(hid.usb_send(&padded).is_err(), "v{version} poll padding");
+        }
+        let query = crate::application_layouts::ApplicationLayoutGeometry::request(0x12345678);
+        assert_eq!(hid.usb_send(&query).unwrap(), query);
+        for index in [1, 2, 3, 8, 31] {
+            let mut bad = query;
+            bad[index] ^= 0x40;
+            assert!(hid.usb_send(&bad).is_err(), "v9 geometry byte {index}");
+        }
+        for version in [0, 6, 10, 255] {
+            assert!(hid.usb_send(&[0xe6, version, 0xa5, 0, 0]).is_err());
+        }
+        assert_eq!(recorder.requests().len(), 4, "malformed/unknown probe reached transport");
     }
 
     #[test]

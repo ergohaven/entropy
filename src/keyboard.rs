@@ -67,7 +67,9 @@ impl PartialEq for KeyBinding {
             }
             (Self::Rmk(a), Self::Rmk(b)) => a == b,
             (Self::Vial(a), Self::Vial(b)) => a == b,
-            (Self::Rynk(a), Self::Rynk(b)) => a == b, // preserve the existing Rynk contract
+            // Firmware equality is for matching, not editor identity. Preserve
+            // every native field (including TapHold timing) in host snapshots.
+            (Self::Rynk(a), Self::Rynk(b)) => crate::rynk::keycode::identical(a, b),
             (
                 Self::VialTapHold {
                     tap: a,
@@ -252,6 +254,12 @@ pub struct KeyboardLayout {
     pub encoders: Vec<PhysicalEncoder>,
     pub layers: Vec<Vec<KeyBinding>>, // layers[layer][key_idx] = key binding
     pub encoder_layers: Vec<Vec<u16>>, // encoder_layers[layer][encoder_visual_idx] = keycode (Vial)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_encoder_layers: Vec<Vec<KeyBinding>>,
+    /// Native backing for the complete matrix, including descriptor holes.
+    /// Visible keys are updated through set_key_binding and overlaid on capture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_matrix_layers: Vec<Vec<KeyBinding>>,
     /// Layer names from descriptor/firmware when available.
     #[serde(default)]
     pub layer_names: Vec<String>,
@@ -591,6 +599,18 @@ fn parse_live_features_from_json(json: &serde_json::Value) -> LiveFeatures {
 }
 
 impl KeyboardLayout {
+    pub fn get_encoder_binding(&self, layer: usize, index: usize) -> KeyBinding {
+        self.native_encoder_layers.get(layer).and_then(|l| l.get(index)).copied()
+            .unwrap_or_else(|| self.get_encoder_keycode(layer, index).into())
+    }
+
+    pub fn set_encoder_binding(&mut self, layer: usize, index: usize, binding: KeyBinding) {
+        self.set_encoder_keycode(layer, index, binding.vial_keycode());
+        if self.native_encoder_layers.len() <= layer {
+            self.native_encoder_layers.resize_with(layer + 1, || vec![KeyBinding::default(); self.encoders.len()]);
+        }
+        if let Some(slot) = self.native_encoder_layers[layer].get_mut(index) { *slot = binding; }
+    }
     pub fn get_keycode(&self, layer: usize, key_idx: usize) -> u16 {
         self.layers
             .get(layer)
@@ -650,6 +670,9 @@ impl KeyboardLayout {
     }
 
     pub fn set_encoder_keycode(&mut self, layer: usize, encoder_visual_idx: usize, keycode: u16) {
+        if let Some(slot) = self.native_encoder_layers.get_mut(layer).and_then(|l| l.get_mut(encoder_visual_idx)) {
+            *slot = keycode.into();
+        }
         if self.encoder_layers.len() <= layer {
             self.encoder_layers
                 .resize_with(layer + 1, || vec![0; self.encoders.len()]);
@@ -875,6 +898,8 @@ impl KeyboardLayout {
             encoders,
             layers: vec![vec![KeyBinding::default(); num_keys]; 4],
             encoder_layers: vec![],
+            native_encoder_layers: Vec::new(),
+            native_matrix_layers: Vec::new(),
             layer_names,
             custom_keycodes,
             layout_options,

@@ -94,8 +94,50 @@ pub(super) fn device_supports_application_layouts(device: &crate::device::Device
     device.application_layout_protocol_version().is_some()
 }
 
+fn is_macropad_profile_device_name(name: &str) -> bool {
+    matches!(name.trim().to_ascii_lowercase().as_str(),
+        "macropad v2" | "macropad v3" | "m4cr0pad v2" | "m4cr0pad v3" | "macropad")
+}
+
 impl EntropyApp {
+    pub(super) fn application_layout_target_geometry(&self) -> Option<crate::application_layouts::ApplicationLayoutGeometry> {
+        use crate::application_layouts::ApplicationLayoutGeometry as Geometry;
+        if let Some(device) = self.selected_device.and_then(|i| self.device_manager.devices().get(i)) {
+            let info = self.device_about_info.as_ref().filter(|info| info.supports_application_layouts
+                && info.path == device.path && info.vendor_id == device.vendor_id && info.product_id == device.product_id)?;
+            let geometry = info.application_layout_geometry.or_else(|| device.application_layout_protocol_version().and_then(Geometry::legacy))?;
+            if device.firmware == FirmwareProtocol::Rynk {
+                return (geometry.native() && geometry.valid()
+                    && self.layout.as_ref().and_then(Geometry::for_layout) == Some(geometry)).then_some(geometry);
+            }
+            return (geometry.valid() && Some(geometry.version()) == device.application_layout_protocol_version()
+                && (!geometry.matrix() || self.layout.as_ref().and_then(Geometry::for_layout) == Some(geometry))).then_some(geometry);
+        }
+        let key = self.app_settings.last_application_layout_device_key.as_ref()?;
+        let saved = self.app_settings.application_layouts.get(key)?.geometry;
+        if let Some(g) = saved.filter(|g| g.valid()) {
+            let namespace_matches = match g.version() {
+                10 => key.starts_with("rynk-"),
+                9 => ["-phenom-0052", "-phenom-0053", "-phenom-0054"].iter().any(|s| key.ends_with(s)),
+                8 => key.ends_with("-sm62") || key.contains("-sm62-owner-"),
+                7 => self.app_settings.last_application_layout_device_name.as_deref().is_some_and(is_macropad_profile_device_name),
+                _ => false,
+            };
+            return namespace_matches.then_some(g);
+        }
+        if key.ends_with("-sm62") || key.rsplit_once("-sm62-owner-").is_some_and(|(_, owner)| owner.len() == 40 && owner.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Geometry::legacy(8);
+        }
+        self.app_settings.last_application_layout_device_name.as_deref().filter(|n| is_macropad_profile_device_name(n)).and_then(|_| Geometry::legacy(7))
+    }
+
     fn connected_application_layout_device_key(&self) -> Option<String> {
+        if let Some(_device) = self.selected_device.and_then(|i| self.device_manager.devices().get(i))
+            .filter(|d| d.firmware == FirmwareProtocol::Rynk) {
+            self.application_layout_target_geometry()?;
+            let info = self.device_about_info.as_ref()?;
+            return Some(format!("rynk-{:016x}", info.keyboard_id));
+        }
         let device = self
             .selected_device
             .and_then(|index| self.device_manager.devices().get(index))
@@ -107,6 +149,7 @@ impl EntropyApp {
                             && info.product_id == device.product_id
                             && info.path == device.path
                     })
+                    && (!device.is_ergohaven_phenom() || self.application_layout_target_geometry().is_some())
             })?;
         // v2 and v3 currently advertise the same Vial UID, but their
         // application profiles must not overwrite one another. Keep the
@@ -301,7 +344,7 @@ impl EntropyApp {
     fn application_layer_seed(&self, layout: &KeyboardLayout) -> [Vec<u16>; crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT] {
         let mut seed=Self::base_application_layers(layout);
         #[cfg(not(target_arch = "wasm32"))]
-        if seed[0].len()==62 {
+        if crate::application_layouts::ApplicationLayoutGeometry::for_layout(layout).is_some_and(|g| g.version() >= 8) {
             for (layer,codes) in seed.iter_mut().enumerate() {
                 if !self.deferred_device_load.layer_status(layer).ready() {
                     codes.fill(crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE);
@@ -318,8 +361,12 @@ impl EntropyApp {
         // Capture the owner context before a caller can change an edit counter.
         #[cfg(not(target_arch = "wasm32"))]
         self.refresh_application_layout_edit_owners(&key);
-        let seed = self.layout.as_ref().filter(|layout| layout.keys.len() == 62 && layout.rows == 10 && layout.cols == 7)
+        let geometry = self.application_layout_target_geometry();
+        let seed = self.layout.as_ref()
             .map(|layout| self.application_layer_seed(layout));
+        let native_seed = self.layout.as_ref().and_then(Self::native_application_layers);
+        let native_names = self.layout.as_ref().map(|l| l.layer_names.clone());
+        let native_library = key.clone();
         let settings = self.app_settings.application_layouts.entry(key).or_insert_with(|| {
             let mut settings = crate::application_layouts::DeviceApplicationLayouts::default();
             if let Some(seed) = seed {
@@ -327,6 +374,13 @@ impl EntropyApp {
             }
             settings
         });
+        if let Some(geometry) = geometry { settings.geometry = Some(geometry); }
+        if let Some(native) = native_seed {
+            let default = settings.layouts.get_mut(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID).unwrap();
+            default.native_layers = native;
+            default.native_library = Some(native_library);
+            if let Some(names) = native_names { default.layer_names = names; }
+        }
         Some(settings)
     }
 
@@ -513,7 +567,7 @@ impl EntropyApp {
         #[cfg(not(target_arch = "wasm32"))]
         if layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID
             && layer < self.layer_count
-            && self.firmware == FirmwareProtocol::Vial
+            && matches!(self.firmware, FirmwareProtocol::Vial | FirmwareProtocol::Rynk)
             && self.connected_application_layout_device_key().as_ref() == Some(&device_key)
             && self
                 .editing_layer_generation
@@ -561,15 +615,7 @@ impl EntropyApp {
         key_index: usize,
     ) -> Option<usize> {
         let key = layout.keys.get(key_index)?;
-        if layout.rows == 10 && layout.cols == 7 && layout.keys.len() == 62 {
-            return crate::application_layouts::SM62_APPLICATION_POSITIONS
-                .iter().position(|&position| position == (key.row, key.col));
-        }
-        match (key.row, key.col) {
-            (0, 2) => Some(12),
-            (1..=4, 0..=2) => Some((usize::from(key.row) - 1) * 3 + usize::from(key.col)),
-            _ => None,
-        }
+        crate::application_layouts::ApplicationLayoutGeometry::for_layout(layout)?.key(key.row, key.col)
     }
 
     pub(super) fn application_control_for_encoder(
@@ -577,21 +623,17 @@ impl EntropyApp {
         visual_index: usize,
     ) -> Option<usize> {
         let encoder = layout.encoders.get(visual_index)?;
-        if encoder.encoder_idx != 0 || encoder.direction > 1 {
-            return None;
-        }
-        Some(13 + usize::from(encoder.direction))
+        crate::application_layouts::ApplicationLayoutGeometry::for_layout(layout)?.encoder(encoder.encoder_idx, encoder.direction)
     }
 
     pub(super) fn base_application_layers(
         layout: &KeyboardLayout,
     ) -> [Vec<u16>;
            crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT] {
-        let controls = if layout.rows == 10 && layout.cols == 7 && layout.keys.len() == 62 {
-            62
-        } else { crate::application_layouts::APPLICATION_LAYOUT_CONTROL_COUNT };
+        let geometry = crate::application_layouts::ApplicationLayoutGeometry::for_layout(layout);
+        let controls = geometry.map_or(crate::application_layouts::APPLICATION_LAYOUT_CONTROL_COUNT, |g| g.controls());
         let mut layers: [Vec<u16>; crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT] =
-            std::array::from_fn(|_| vec![0; controls]);
+            std::array::from_fn(|_| vec![if geometry.is_some_and(|g| g.matrix()) { crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE } else { 0 }; controls]);
         for layer in 0..crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT {
             for (key_index, _) in layout.keys.iter().enumerate() {
                 if let Some(control) = Self::application_control_for_key(layout, key_index) {
@@ -608,6 +650,26 @@ impl EntropyApp {
         layers
     }
 
+    pub(super) fn native_application_layers(layout: &KeyboardLayout) -> Option<Vec<Vec<crate::keyboard::KeyBinding>>> {
+        let g = crate::application_layouts::ApplicationLayoutGeometry::for_layout(layout).filter(|g| g.native())?;
+        if layout.layers.len() != 16 || layout.native_matrix_layers.len() != 16 { return None; }
+        let keys = usize::from(g.rows()) * usize::from(g.cols());
+        let mut layers = Vec::with_capacity(16);
+        for layer in 0..16 {
+            let mut values = layout.native_matrix_layers.get(layer)?.clone();
+            if values.len() != keys { return None; }
+            values.resize(g.controls(), crate::keyboard::KeyBinding::default());
+            for (i, key) in layout.keys.iter().enumerate() {
+                values[g.key(key.row, key.col)?] = *layout.layers.get(layer)?.get(i)?;
+            }
+            for (i, e) in layout.encoders.iter().enumerate() {
+                values[g.encoder(e.encoder_idx, e.direction)?] = layout.get_encoder_binding(layer, i);
+            }
+            layers.push(values);
+        }
+        Some(layers)
+    }
+
     pub(super) fn application_layout_rendered_copy_for_profile(
         layout: &KeyboardLayout,
         profile: Option<&crate::application_layouts::ApplicationLayout>,
@@ -616,16 +678,15 @@ impl EntropyApp {
         let Some(profile) = profile else {
             return rendered;
         };
-        let controls = if layout.rows == 10 && layout.cols == 7 && layout.keys.len() == 62 {
-            62
-        } else {
-            crate::application_layouts::APPLICATION_LAYOUT_CONTROL_COUNT
-        };
+        let Some(geometry) = crate::application_layouts::ApplicationLayoutGeometry::for_layout(layout) else { return rendered; };
+        if geometry.native() && profile.id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID { return rendered; }
+        let controls = geometry.controls();
         // Old persisted profiles may predate the import geometry fence. Refuse
         // the whole incompatible overlay rather than panic or partially map it.
-        if profile.layers.len() != crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT
+        if (!profile.native_layers.is_empty() && (profile.native_layers.len() != 16 || profile.native_layers.iter().any(|l| l.len() != controls)))
+            || profile.layers.len() != crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT
             || profile.layers.iter().any(|layer| layer.len() != controls)
-            || (controls == 62 && profile.encoder_stacks.iter().any(|stack| !stack.is_empty()))
+            || (!geometry.presets() && profile.encoder_stacks.iter().any(|stack| !stack.is_empty()))
         {
             return rendered;
         }
@@ -638,7 +699,7 @@ impl EntropyApp {
                     rendered.set_key_binding(
                         layer,
                         key_index,
-                        crate::keyboard::KeyBinding::Vial(keycodes[control]),
+                        profile.binding(layer, control).unwrap_or(crate::keyboard::KeyBinding::Vial(keycodes[control])),
                     );
                 }
             }
@@ -646,7 +707,7 @@ impl EntropyApp {
                 if let Some(control) =
                     Self::application_control_for_encoder(&rendered, visual_index)
                 {
-                    rendered.set_encoder_keycode(layer, visual_index, keycodes[control]);
+                    rendered.set_encoder_binding(layer, visual_index, profile.binding(layer, control).unwrap_or(keycodes[control].into()));
                 }
             }
         }
@@ -711,6 +772,7 @@ impl EntropyApp {
         keycodes: &[u16],
     ) -> super::layer_operations::LayerSnapshot {
         super::layer_operations::LayerSnapshot {
+            native_encoder_bindings: Vec::new(),
             keycodes: layout
                 .keys
                 .iter()
@@ -738,6 +800,7 @@ impl EntropyApp {
     /// profile. Only an explicit Entropy edit may write a layer back.
     #[cfg(not(target_arch = "wasm32"))]
     fn maybe_sync_default_application_layout_to_device(&mut self) {
+        if self.rynk_board_connected() { return; }
         if self.hid_device.is_none() || !self.deferred_device_load.all_layers_ready() {
             return;
         }
@@ -862,8 +925,7 @@ impl EntropyApp {
         let control = Self::application_control_for_key(layout, key_index)?;
         self.application_layout_settings()
             .and_then(|settings| settings.active_layout())
-            .and_then(|profile| profile.layers.get(self.selected_layer))
-            .map(|keycodes| crate::keyboard::KeyBinding::Vial(keycodes[control]))
+            .and_then(|profile| profile.binding(self.selected_layer, control))
     }
 
     pub(super) fn application_layout_current_encoder_keycode(
@@ -893,6 +955,52 @@ impl EntropyApp {
         Some(self.assign_application_layout_control(self.selected_layer, control, keycode))
     }
 
+    pub(super) fn assign_application_layout_binding(&mut self, key_index: usize, binding: crate::keyboard::KeyBinding) -> Option<bool> {
+        if !self.application_layout_editor_active { return None; }
+        if !self.rynk_board_connected() {
+            return match binding { crate::keyboard::KeyBinding::Vial(code) => self.assign_application_layout_key(key_index, code), _ => Some(false) };
+        }
+        if self.rynk_board_connected() && self.application_layout_settings().is_none_or(|s| s.active_layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) {
+            return None;
+        }
+        let control = Self::application_control_for_key(self.layout.as_ref()?, key_index)?;
+        Some(self.assign_application_layout_binding_control(self.selected_layer, control, binding))
+    }
+
+    fn assign_application_layout_binding_control(&mut self, layer: usize, control: usize, binding: crate::keyboard::KeyBinding) -> bool {
+        let previous = self.application_layout_control_undo_state(layer, control);
+        let changed = self.application_layout_settings_mut()
+            .and_then(|s| s.layouts.get_mut(&s.active_layout_id))
+            .is_some_and(|p| p.set_binding(layer, control, binding));
+        if changed {
+            if let Some(undo) = previous { self.undo_stack.push(undo); }
+            save_app_settings(&self.app_settings);
+        }
+        true
+    }
+
+    pub(super) fn assign_application_layout_encoder_binding(&mut self, visual_index: usize, binding: crate::keyboard::KeyBinding) -> Option<bool> {
+        if !self.application_layout_editor_active { return None; }
+        if !self.rynk_board_connected() {
+            return match binding { crate::keyboard::KeyBinding::Vial(code) => self.assign_application_layout_encoder(visual_index, code), _ => Some(false) };
+        }
+        if self.rynk_board_connected() && self.application_layout_settings().is_none_or(|s| s.active_layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) {
+            if !matches!(binding, crate::keyboard::KeyBinding::Vial(_)) {
+                self.status_msg = "Native encoder actions can be edited in application profiles; Default was not changed".into();
+                return Some(false);
+            }
+            return None;
+        }
+        let control = Self::application_control_for_encoder(self.layout.as_ref()?, visual_index)?;
+        Some(self.assign_application_layout_binding_control(self.selected_layer, control, binding))
+    }
+
+    pub(super) fn application_layout_current_encoder_binding(&self, visual_index: usize) -> Option<crate::keyboard::KeyBinding> {
+        if !self.application_layout_editor_active { return None; }
+        let control = Self::application_control_for_encoder(self.layout.as_ref()?, visual_index)?;
+        self.application_layout_settings()?.active_layout()?.binding(self.selected_layer, control)
+    }
+
     pub(super) fn assign_application_layout_encoder(
         &mut self,
         visual_index: usize,
@@ -901,6 +1009,7 @@ impl EntropyApp {
         if !self.application_layout_editor_active {
             return None;
         }
+        if self.rynk_board_connected() && self.application_layout_settings().is_none_or(|s| s.active_layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) { return None; }
         let control = Self::application_control_for_encoder(self.layout.as_ref()?, visual_index)?;
         Some(self.assign_application_layout_control(self.selected_layer, control, keycode))
     }
@@ -949,12 +1058,7 @@ impl EntropyApp {
         let device_key = self.application_layout_device_key()?;
         let settings = self.app_settings.application_layouts.get(&device_key)?;
         let layout_id = settings.active_layout_id.clone();
-        let old_keycode = *settings
-            .layouts
-            .get(&layout_id)?
-            .layers
-            .get(layer)?
-            .get(control)?;
+        let old_keycode = settings.layouts.get(&layout_id)?.binding(layer, control)?;
         Some(UndoAction::ApplicationLayoutControl {
             device_key,
             layout_id,
@@ -970,7 +1074,7 @@ impl EntropyApp {
         layout_id: &str,
         layer: usize,
         control: usize,
-        old_keycode: u16,
+        old_keycode: crate::keyboard::KeyBinding,
     ) {
         #[cfg(not(target_arch = "wasm32"))]
         self.refresh_application_layout_edit_owners(device_key);
@@ -979,7 +1083,7 @@ impl EntropyApp {
             .application_layouts
             .get_mut(device_key)
             .and_then(|settings| settings.layouts.get_mut(layout_id))
-            .is_some_and(|layout| layout.set_keycode(layer, control, old_keycode));
+            .is_some_and(|layout| layout.set_binding(layer, control, old_keycode));
         if changed {
             save_app_settings(&self.app_settings);
         }
@@ -987,7 +1091,7 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn application_layout_bridge_connected(&self) -> bool {
-        self.qmk_hid_hosts.values().any(|bridge| {
+        self.rynk_hosts.values().any(|b| b.supports_application_layouts()) || self.qmk_hid_hosts.values().any(|bridge| {
             device_supports_application_layouts(bridge.device())
                 && self
                     .device_manager
@@ -1097,78 +1201,22 @@ impl EntropyApp {
                 }
             }
         }
-        for bridge in self.qmk_hid_hosts.values() {
-            for record in bridge.resident_recoveries() {
-                let value=serde_json::json!({"version":1,"device_library":bridge.application_layout_device_key(),"owner_path":bridge.device().path,"owner_serial":bridge.device().serial_number,"record":record});
-                if let Err(e)=super::app_storage::preserve_resident_recovery(&value){self.status_msg=format!("Resident100 raw recovery persistence failed: {e:#}");}
-            }
-        }
-        let recovered_profiles: Vec<_>=self.qmk_hid_hosts.values().filter_map(|bridge| {
-            let generation=bridge.application_layout_publication_generation()?;
-            let key=bridge.application_layout_device_key()?.to_owned();
-            Some((bridge.device().path.clone(),key,generation,self.sm62_rule_owner_key(bridge),bridge.resident_recoveries()))
+        let mut unconfirmed_archives = std::collections::BTreeSet::new();
+        let archives: Vec<_> = self.qmk_hid_hosts.values().filter(|b| b.device().is_ergohaven_sm62()).filter_map(|b| {
+            let generation = b.application_layout_publication_generation()?;
+            let key = b.application_layout_device_key()?.to_owned();
+            Some((b.device().clone(), key, generation, self.sm62_rule_owner_key(b), b.completed_legacy_archive()))
         }).collect();
-        for (path,key,generation,rule_key,records) in recovered_profiles {
-            if self.qmk_hid_hosts.get(&path).and_then(|b|b.application_layout_publication_generation())!=Some(generation) {continue;}
-            let archived_rules = rule_key.as_ref().and_then(|k| self.app_settings.sm62_host_rules.get(k)).cloned().unwrap_or_default();
-            let explicit_ids = self.qmk_hid_hosts.get(&path).and_then(|b|
-                self.application_layout_owner_intents.get(&(path.clone(), b.application_layout_owner_incarnation(), generation))).cloned().unwrap_or_default();
-            // Stage readback in memory; the normalized whole library is persisted
-            // once below, before any owner publication. Saving an intermediate
-            // mapping-version-zero library would retrigger the migration backup.
-            if let Some(settings)=self.app_settings.application_layouts.get_mut(&key) {
-                for record in records {
-                    // A cached readback is not permission to undo a pending
-                    // user deletion, including records adopted under a host ID.
-                    if settings.resident_deleted.iter().any(|(id, (_, deleted))| {
-                        crate::qmk_hid_host::application_layout_identity_matches(id, &record.identity_crc[..20])
-                            || settings.snapshot_for_layout(deleted).device_identity.as_ref()
-                                .is_some_and(|identity| identity.as_slice() == &record.identity_crc[..20])
-                    }) {
-                        continue;
-                    }
-                    let Ok(mut layout)=crate::qmk_hid_host::decode_device_profile(&record) else {continue;};
-                    let recovered_id=layout.id.clone();
-                    // Resolve a known host ID by its forward digest, never invent
-                    // matching metadata by reversing an unknown device identity.
-                    let previous = settings.layouts.values().find(|p|
-                        crate::qmk_hid_host::application_layout_identity_matches(&p.id,&record.identity_crc[..20]))
-                        .or_else(|| settings.layouts.get(&recovered_id)).cloned();
-                    let matches: Vec<_> = archived_rules.values().filter(|rule|
-                        rule.identity.as_slice() == &record.identity_crc[..20] && rule.host_id != "default").collect();
-                    // A live explicit edit wins over archived matching metadata.
-                    // Otherwise restore only a unique rule for this half AND an
-                    // actual currently validated device FULL. No absent profile
-                    // or cached Default is copied into the new attachment.
-                    if matches.len() == 1 && !previous.as_ref().is_some_and(|p| explicit_ids.contains(&p.id)) {
-                        matches[0].restore(settings, &mut layout);
-                    } else if let Some(previous)=previous.as_ref() {
-                        layout.id=previous.id.clone();layout.executable=previous.executable.clone();
-                        layout.application_identities=previous.application_identities.clone();
-                        layout.title_contains=previous.title_contains.clone();layout.category=previous.category;
-                        layout.custom_category_id=previous.custom_category_id.clone();
-                        layout.automatic_switching=previous.automatic_switching;
-                    }
-                    if let Some(previous)=previous.as_ref().filter(|p| p.id == layout.id) {
-                        // Readback changes device data, not the history of
-                        // explicit host edits observed by the current owner.
-                        layout.user_edit_revision=previous.user_edit_revision;
-                    }
-                    if recovered_id!=layout.id && settings.layouts.get(&recovered_id)
-                        .is_some_and(|p|settings.snapshot_for_layout(p).device_raw.is_some()) {
-                        // Retire only the generated duplicate host entry, never
-                        // queue DELETE for the underlying device record.
-                        settings.layouts.remove(&recovered_id);
-                        settings.device_raw_profiles.remove(&recovered_id);
-                        settings.resident_slots.remove(&recovered_id);
-                        if settings.editor_layout_id==recovered_id {settings.editor_layout_id=layout.id.clone();}
-                        if settings.active_layout_id==recovered_id {settings.active_layout_id=layout.id.clone();}
-                    }
-                    if settings.device_raw_profiles.get(&layout.id)==Some(&record.raw) {continue;}
-                    settings.resident_slots.retain(|id,slot|*slot!=record.slot || id==&layout.id);
-                    settings.resident_slots.insert(layout.id.clone(),record.slot);
-                    settings.device_raw_profiles.insert(layout.id.clone(),record.raw);
-                    settings.layouts.insert(layout.id.clone(),layout);
+        for (device, key, generation, rule_key, records) in archives {
+            if !self.device_manager.devices().iter().any(|d| d.permits_hid_target(&device)) { continue; }
+            let Some(records) = records else { unconfirmed_archives.insert(device.path.clone()); continue; };
+            if self.qmk_hid_hosts.get(&device.path).and_then(|b| b.application_layout_publication_generation()) != Some(generation) { continue; }
+            match super::app_storage::migrate_legacy_archive(&mut self.app_settings, &key, &device, &records, rule_key.as_deref()) {
+                Ok(Some(backup)) => self.status_msg = format!("Application profiles migrated ({} legacy records); backup: {}", records.len(), backup.display()),
+                Ok(None) => {},
+                Err(error) => {
+                    unconfirmed_archives.insert(device.path.clone());
+                    self.status_msg = format!("Legacy profile migration unconfirmed; device archive preserved: {error:#}");
                 }
             }
         }
@@ -1215,21 +1263,24 @@ impl EntropyApp {
         {
             self.application_layout_manual_override = None;
         }
-        for device_key in device_keys {
-            let confirmed_deletions:Vec<_>=self.app_settings.application_layouts.get(&device_key).into_iter()
-                .flat_map(|s|s.resident_deleted.keys()).filter(|id|self.qmk_hid_hosts.values().any(|b|
-                    b.application_layout_device_key()==Some(device_key.as_str()) && b.resident_deletion_confirmed(id)))
-                .cloned().collect();
-            if !confirmed_deletions.is_empty() {
-                let before=self.app_settings.clone();
-                let s=self.app_settings.application_layouts.get_mut(&device_key).unwrap();
-                for id in confirmed_deletions {s.resident_deleted.remove(&id);}s.normalize();
-                if let Err(e)=super::app_storage::try_save_app_settings(&self.app_settings) {self.app_settings=before;self.status_msg=format!("Resident100 delete persistence failed: {e:#}");continue;}
+        for (path, bridge) in &self.rynk_hosts {
+            if bridge.supports_application_layouts() && self.device_manager.devices().iter().any(|d| d.path == *path && d.firmware == FirmwareProtocol::Rynk) {
+                let key = bridge.application_layout_device_key();
+                if self.app_settings.application_layouts.contains_key(&key) { device_keys.insert(key); }
             }
+        }
+        for device_key in device_keys {
             let selected = selected_key.as_ref() == Some(&device_key);
+            let geometry = if selected { self.application_layout_target_geometry() } else {
+                self.qmk_hid_hosts.values().find(|b| b.application_layout_device_key() == Some(device_key.as_str()))
+                    .and_then(|b| b.application_layout_geometry())
+                    .or_else(|| self.app_settings.application_layouts.get(&device_key).and_then(|s| s.geometry).filter(|g| g.native()))
+            };
             let seed = selected
                 .then(|| self.layout.as_ref().map(|layout| self.application_layer_seed(layout)))
                 .flatten();
+            let native_seed = selected.then(|| self.layout.as_ref().and_then(Self::native_application_layers)).flatten();
+            let native_names = selected.then(|| self.layout.as_ref().map(|l| l.layer_names.clone())).flatten();
             let foreground_status = self.application_discovery.foreground_status.clone();
             let manual_override_active = self
                 .application_layout_manual_override
@@ -1243,33 +1294,6 @@ impl EntropyApp {
                 });
 
             let installed_presets = crate::app_discovery::installed_builtin_presets();
-            let is_sm62 = seed.as_ref().is_some_and(|layers| layers[0].len() == 62)
-                || self.qmk_hid_hosts.values().any(|bridge| bridge.device().is_ergohaven_sm62()
-                    && bridge.application_layout_device_key() == Some(device_key.as_str()))
-                || self.app_settings.application_layouts.get(&device_key).is_some_and(|settings|
-                    settings.layouts.get("default").is_some_and(|layout| layout.layers[0].len() == 62));
-            let allowed_profiles = is_sm62.then(|| {
-                let mut allowed = std::collections::BTreeSet::from([crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID.to_owned()]);
-                if let Some(settings) = self.app_settings.application_layouts.get(&device_key) {
-                    for layout in settings.layouts.values() {
-                        let snapshot = settings.snapshot_for_layout(layout);
-                        if self.qmk_hid_hosts.values().any(|bridge| {
-                            if bridge.application_layout_device_key() != Some(device_key.as_str())
-                                || !bridge.device().is_ergohaven_sm62()
-                                || !self.device_manager.devices().iter().any(|device| device.permits_hid_target(bridge.device())) {
-                                return false;
-                            }
-                            let Some(generation) = bridge.application_layout_publication_generation() else { return false; };
-                            self.application_layout_owner_intents.get(&(bridge.device().path.clone(), bridge.application_layout_owner_incarnation(), generation))
-                                .is_some_and(|ids| ids.contains(&layout.id))
-                                || bridge.confirms_resident_snapshot_for_generation(&snapshot, generation)
-                        }) {
-                            allowed.insert(layout.id.clone());
-                        }
-                    }
-                }
-                allowed
-            });
             let mut persist = false;
             let (active_layout_followed, active_layout_changed) = {
                 let settings = self
@@ -1278,27 +1302,39 @@ impl EntropyApp {
                     .entry(device_key.clone())
                     .or_insert_with(|| {
                         let mut settings = crate::application_layouts::DeviceApplicationLayouts::default();
-                        if let Some(seed) = seed.as_ref().filter(|s| s[0].len() == 62) {
+                        settings.geometry = geometry;
+                        if let Some(seed) = seed.as_ref() {
                             settings.layouts.get_mut(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID).unwrap().layers = seed.to_vec();
+                        } else if let Some(g) = geometry {
+                            settings.layouts.get_mut(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID).unwrap().layers = vec![vec![crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE; g.controls()]; 16];
                         }
                         settings
                     });
+                if let Some(g) = geometry { if settings.geometry != Some(g) { settings.geometry = Some(g); persist = true; } }
                 persist |= settings.normalize();
                 persist |= settings.provision_builtin_presets(installed_presets.as_ref().ok());
                 persist |=
                     settings.enrich_application_identities(&self.application_discovery.available);
-                if let Some(seed) = seed {
+                if let Some(native) = native_seed {
+                    let default = settings.layouts.get_mut(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID).unwrap();
+                    if default.native_layers != native { default.native_layers = native.clone(); persist = true; }
+                    if default.native_library.as_ref() != Some(&device_key) { default.native_library = Some(device_key.clone()); persist = true; }
+                    if let Some(names) = native_names { if default.layer_names != names { default.layer_names = names; persist = true; } }
+                    for profile in settings.layouts.values_mut().filter(|p| p.id != crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) {
+                        if profile.seed_native_layers(&native) {
+                            profile.native_library = Some(device_key.clone()); persist = true;
+                        }
+                    }
+                }
+                if let Some(seed) = seed.filter(|_| !geometry.is_some_and(|g| g.native())) {
                     for layout in settings.layouts.values_mut() {
                         if !settings.device_raw_profiles.contains_key(&layout.id) {
                             persist |= layout.seed_unset_keycodes(seed.clone());
                         }
                     }
                 }
-                let resolved = if let Some(allowed) = allowed_profiles.as_ref() {
-                    resolve_authorized_layout_for_runtime(settings, &foreground_status.state, manual_override_active, allowed)
-                } else {
-                    resolve_layout_for_runtime(settings, &foreground_status.state, manual_override_active)
-                };
+                // The Entropy library is now authority for every supported board.
+                let resolved = resolve_layout_for_runtime(settings, &foreground_status.state, manual_override_active);
                 let focused_layout_is_configured =
                     should_follow_focused_layout(settings, &resolved, &foreground_status.state);
                 let previous_active_layout_id = settings.active_layout_id.clone();
@@ -1320,26 +1356,17 @@ impl EntropyApp {
             if selected {
                 self.maybe_sync_default_application_layout_to_device();
             }
-            let settings=&self.app_settings.application_layouts[&device_key];
-            let mut library:Vec<_>=settings.resident_deleted.values().map(|(slot,p)|{
-                let mut s=settings.snapshot_for_layout(p);s.resident_slot=Some(*slot);s.active=false;s
-            }).collect();
-            library.extend(settings.layouts.values()
-                .filter(|p|p.id!=crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID)
-                .filter(|p|p.layers.len()==16 && p.layers.iter().all(|l|l.len()==62))
-                .map(|p|settings.snapshot_for_layout(p))
-                .filter(|p|p.layers.iter().all(|l|l.len()==62 && (p.device_identity.is_some() || !l.contains(&crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE))) && p.encoder_stacks.iter().all(|s|s.is_empty() || (2..=4).contains(&s.len()))));
             let snapshot = self.app_settings.application_layouts[&device_key]
                 .active_layout()
                 .map(|layout| {
                     let prepared=self.app_settings.application_layouts[&device_key].snapshot_for_layout(layout);
                     // Ownership and semantic identity are separate: background
                     // Default releases the overlay, but is still Default.
-                    if (layout.layers[0].len()==62 || connected_selected_key.as_ref() != Some(&device_key))
+                    if (geometry.is_some_and(|g| g.version() >= 8) || connected_selected_key.as_ref() != Some(&device_key))
                         && layout.id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID
                     {
                         crate::application_layouts::ApplicationLayoutSnapshot::firmware_default()
-                    } else if layout.layers[0].len()==62 && prepared.device_identity.is_none() && layout.layers.iter().any(|l|l.contains(&crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE)) {
+                    } else if geometry.is_some_and(|g| if g.native() { layout.native_layers.len() != 16 || layout.native_layers.iter().any(|l| l.len() != g.controls()) } else if g.matrix() { !g.complete(&layout.layers) } else { g.version() == 8 && layout.layers.iter().any(|l|l.contains(&crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE)) }) && prepared.device_identity.is_none() {
                         crate::application_layouts::ApplicationLayoutSnapshot::firmware_default()
                     } else {
                         prepared
@@ -1359,39 +1386,7 @@ impl EntropyApp {
                 self.selected_key = None;
                 self.selected_encoder = None;
             }
-            // Archive only matching rules with explicit current-owner intent or
-            // verified device provenance. This does not authorize publication.
-            let rule_updates: Vec<_> = self.qmk_hid_hosts.values().filter_map(|bridge| {
-                if bridge.application_layout_device_key() != Some(device_key.as_str()) { return None; }
-                let stable_key = self.sm62_rule_owner_key(bridge)?;
-                let generation = bridge.application_layout_publication_generation()?;
-                let intents = self.application_layout_owner_intents.get(&(bridge.device().path.clone(), bridge.application_layout_owner_incarnation(), generation));
-                let settings = &self.app_settings.application_layouts[&device_key];
-                let rules: Vec<_> = settings.layouts.values().filter(|p| p.id != "default").filter_map(|p| {
-                    let snapshot = settings.snapshot_for_layout(p);
-                    if !intents.is_some_and(|ids| ids.contains(&p.id))
-                        && !bridge.confirms_resident_snapshot_for_generation(&snapshot, generation) { return None; }
-                    let identity = snapshot.device_identity.unwrap_or_else(|| crate::qmk_hid_host::application_layout_identity_digest(&p.id));
-                    Some(crate::application_layouts::Sm62HostRule::capture(settings, p, identity))
-                }).collect();
-                let deleted: Vec<_> = settings.resident_deleted.iter().map(|(id, (_, p))| {
-                    (id.clone(), settings.snapshot_for_layout(p).device_identity)
-                }).collect();
-                Some((stable_key, rules, deleted))
-            }).collect();
-            for (stable_key, rules, deleted) in rule_updates {
-                let archive = self.app_settings.sm62_host_rules.entry(stable_key).or_default();
-                let before = archive.clone();
-                archive.retain(|id, rule| !deleted.iter().any(|(deleted_id, identity)|
-                    id == deleted_id || identity.as_ref() == Some(&rule.identity)));
-                for rule in rules {
-                    archive.retain(|id, old| old.identity != rule.identity || id == &rule.host_id);
-                    archive.insert(rule.host_id.clone(), rule);
-                }
-                persist |= *archive != before;
-            }
-            let durable_library=self.app_settings.application_layouts[&device_key].layouts.get("default")
-                .is_some_and(|p|p.layers[0].len()==62);
+            let durable_library = geometry.is_some_and(|g| g.version() >= 8);
             let persistence_current=durable_library && self.persisted_application_libraries.get(&device_key)
                 .is_some_and(|proof|proof.matches(&self.app_settings.application_layouts[&device_key]));
             if persist || (durable_library && !persistence_current) {
@@ -1410,6 +1405,15 @@ impl EntropyApp {
                 }
             }
 
+            for (path, bridge) in &self.rynk_hosts {
+                if bridge.supports_application_layouts() && bridge.application_layout_device_key() == device_key
+                    && self.device_manager.devices().iter().any(|d| d.path == *path && d.firmware == FirmwareProtocol::Rynk) {
+                    if let Some(g) = geometry.filter(|g| g.native()) {
+                        bridge.publish_application_layout(snapshot.clone(), g);
+                        if let Some(error) = bridge.application_layout_error() { self.status_msg = error; }
+                    }
+                }
+            }
             for bridge in self.qmk_hid_hosts.values().filter(|bridge| {
                 bridge.supports_application_layouts()
                     && bridge.application_layout_device_key() == Some(device_key.as_str())
@@ -1420,23 +1424,9 @@ impl EntropyApp {
                         .any(|device| device.permits_hid_target(bridge.device()))
             }) {
                 if let Some(generation) = publication_generations.get(&bridge.device().path) {
-                    let authorized = |profile: &crate::application_layouts::ApplicationLayoutSnapshot| {
-                        // R1 gates publication, not the existing tombstone lifecycle.
-                        // Owner-scoped deletion authorization is the separate R2 seam.
-                        !profile.active || profile.profile_id.as_ref().is_some_and(|id| {
-                            self.application_layout_owner_intents.get(&(bridge.device().path.clone(), bridge.application_layout_owner_incarnation(), *generation))
-                                .is_some_and(|ids| ids.contains(id))
-                                || bridge.confirms_resident_snapshot_for_generation(profile, *generation)
-                        })
-                    };
-                    let mut owner_snapshot = snapshot.clone();
-                    if bridge.device().is_ergohaven_sm62() {
-                        let owner_library = library.iter().filter(|p| authorized(p)).cloned().collect();
-                        bridge.publish_resident_library_for_generation(owner_library,*generation);
-                        if owner_snapshot.active && !authorized(&owner_snapshot) {
-                            owner_snapshot = crate::application_layouts::ApplicationLayoutSnapshot::firmware_default();
-                        }
-                    }
+                    let owner_snapshot = if bridge.device().is_ergohaven_sm62() && unconfirmed_archives.contains(&bridge.device().path) {
+                        crate::application_layouts::ApplicationLayoutSnapshot::firmware_default()
+                    } else { snapshot.clone() };
                     bridge.publish_application_layout_snapshot_for_generation(
                         owner_snapshot,
                         *generation,
@@ -1596,6 +1586,28 @@ pub(super) fn app_layout_text(
 mod tests {
     use super::*;
     include!("runtime_read_first_fixture.inc");
+    #[test]
+    fn host_managed_partial_archive_cannot_adopt_or_replace_host_draft() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = name_review_device_app(true);
+        let device = app.device_manager.devices()[0].clone();
+        let key = app.application_layout_device_key().unwrap();
+        let mut bridge = crate::qmk_hid_host::QmkHidHostBridge::test_inert(device.clone(), Default::default(), None, crate::qmk_hid_host::HostProtocol::Selected(false));
+        bridge.bind_selected_application_layout_device(key.clone());
+        bridge.test_set_device_inventory_for_host_id("draft");
+        // The shared inventory fixture now completes a real correlated scan.
+        // This negative deliberately appends an unvalidated partial record.
+        bridge.test_add_resident_recovery();
+        app.qmk_hid_hosts.insert(device.path.clone(), bridge);
+        let s = app.app_settings.application_layouts.get_mut(&key).unwrap();
+        let mut draft = s.layouts["default"].clone(); draft.id = "draft".into(); draft.name = "Unsaved author draft".into();
+        draft.layers[0][0] = 123; draft.user_edit_revision = 4;
+        s.layouts.insert("draft".into(), draft.clone());
+        app.update_application_layout_runtime_with(Default::default());
+        assert_eq!(app.app_settings.application_layouts[&key].layouts["draft"], draft);
+        assert!(app.app_settings.application_layouts[&key].device_raw_profiles.is_empty(), "partial archive was adopted");
+    }
+
     include!("host_lease_runtime_regression.rs");
     include!("foreground_wake_regression.rs");
     include!("latest_base_composition_tests.rs");
@@ -1820,6 +1832,7 @@ mod tests {
                 .map(|_| vec![crate::keyboard::KeyBinding::Vial(0x0027)])
                 .collect(),
             encoder_layers: Vec::new(),
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: crate::application_layouts::default_layer_names(),
             custom_keycodes: Vec::new(),
             layout_options: Vec::new(),
@@ -1830,10 +1843,35 @@ mod tests {
         }
     }
 
+    fn macropad_application_test_layout() -> KeyboardLayout {
+        let mut layout = indicator_test_layout();
+        // The v7 descriptor includes one encoder, represented by both turns.
+        // Keep the smaller indicator fixture unchanged for its other callers.
+        layout.encoders = (0..2).map(|direction| crate::keyboard::PhysicalEncoder {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+            label: "Encoder".into(),
+            encoder_idx: 0,
+            direction,
+            rotation: 0.0,
+            rotation_x: 0.0,
+            rotation_y: 0.0,
+            layout_condition: None,
+        }).collect();
+        layout.encoder_layers = vec![vec![0; 2]; crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT];
+        assert_eq!(
+            crate::application_layouts::ApplicationLayoutGeometry::for_layout(&layout),
+            crate::application_layouts::ApplicationLayoutGeometry::legacy(7),
+        );
+        layout
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn existing_default_tap_dance_is_selected_for_standalone_keymap_write() {
-        let layout = indicator_test_layout();
+        let layout = macropad_application_test_layout();
         let mut default_keycodes =
             [0xffff; crate::application_layouts::APPLICATION_LAYOUT_CONTROL_COUNT];
         default_keycodes[0] = 0x5700; // Vial TD0
@@ -1976,16 +2014,19 @@ mod tests {
             app.selected_layer = 3;
             app.selected_key = Some((1, 0));
             let original_layout = app.layout.as_ref().unwrap().layers.clone();
-            app.update_application_layout_runtime_with(
-                crate::app_discovery::ApplicationDiscoverySnapshot {
+            let discovery = crate::app_discovery::ApplicationDiscoverySnapshot {
                     foreground: Some(foreground.clone()),
                     foreground_status: crate::app_discovery::ForegroundStatus {
                         backend: "synthetic OS boundary".into(),
                         state: crate::app_discovery::ForegroundState::Focused(foreground),
                     },
                     ..Default::default()
-                },
-            );
+                };
+            // The real owner completes archive negotiation asynchronously,
+            // including after selected-to-background HID handoff. Keep ticking
+            // the real runtime within the original transmission deadline.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            app.update_application_layout_runtime_with(discovery.clone());
             assert_eq!(
                 app.app_settings.application_layouts[&key].active_layout_id, profile,
                 "connected Macropad must follow foreground with K04 selected={select_k04}"
@@ -1999,6 +2040,12 @@ mod tests {
                 // Application mappings are stable, not fixed Firefox/user roles.
                 expected.resident_slot = app.app_settings.application_layouts[&key].resident_slots.get(&profile).copied();
             }
+            while sm62 && app.qmk_hid_hosts[&macropad.path].test_application_layout_snapshot() != expected {
+                assert!(std::time::Instant::now() < deadline,
+                    "real SM62 owner did not publish resolved profile after archive negotiation");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                app.update_application_layout_runtime_with(discovery.clone());
+            }
             assert_eq!(
                 app.qmk_hid_hosts[&macropad.path].test_application_layout_snapshot(),
                 expected
@@ -2009,7 +2056,6 @@ mod tests {
             );
             assert_eq!(app.layout.as_ref().unwrap().layers, original_layout);
             let expected_packets = expected.packets();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while !expected_packets.iter().all(|packet| {
                 macro_packets.requests().iter().any(|request| {
                     request.starts_with(if packet[0] == 0xe3 {
@@ -2121,7 +2167,7 @@ mod tests {
         let cursor=packets.requests().len();
         app.update_application_layout_runtime_with(discovery.clone());
         assert_eq!(app.app_settings.application_layouts[&key].active_layout_id,id);
-        runtime_fixture_wait_select(&packets,cursor,&raw);
+        runtime_fixture_wait_ram(&packets,cursor,&raw);
         app.app_settings=crate::app::app_storage::load_app_settings();
         assert_eq!(app.app_settings.application_layout_bindings[&key],(device.vendor_id,device.product_id,device.serial_number.clone()));
         let archived=serde_json::to_value(&app.app_settings.application_layouts[&key].layouts).unwrap();
@@ -2170,7 +2216,7 @@ mod tests {
                 profile.executable="firefox".into();
                 profile.automatic_switching=true;
                 app.update_application_layout_runtime_with(discovery.clone());
-                runtime_fixture_wait_select(&rec,cursor,&own_raw);
+                runtime_fixture_wait_ram(&rec,cursor,&own_raw);
                 let mut alias=fresh.clone();alias.path=format!("{}/src/device.rs",env!("CARGO_MANIFEST_DIR"));
                 let mut devices=app.device_manager.devices().to_vec();devices.push(alias);
                 let cursor=rec.requests().len();
@@ -3121,15 +3167,12 @@ mod tests {
     }
 
     #[test]
-    fn resident_stack_ui_runtime_publishes_complete_profiles_and_retains_delete_intent() {
+    fn host_ram_stack_runtime_executes_selected_profile_and_preserves_host_deletion() {
         let _storage=crate::app::app_storage::ScopedTempConfig::new();
         let mut app=name_review_device_app(true);
         let key=app.application_layout_device_key().unwrap();
-        let device=app.device_manager.devices()[0].clone();
-        let mut bridge=crate::qmk_hid_host::QmkHidHostBridge::test_inert(device.clone(),Default::default(),None,crate::qmk_hid_host::HostProtocol::Selected(false));
-        bridge.bind_selected_application_layout_device(key.clone());
-        bridge.set_selected_application_layout_support(true);
-        app.qmk_hid_hosts.insert(device.path.clone(),bridge);
+        let path=r1_attach_inert_owner(&mut app);
+        r1_confirm_empty_archive(&mut app,&path);
         let s=app.application_layout_settings_mut().unwrap();
         let id=s.create_for_application(&crate::application_layouts::DetectedApplication{executable:"stack-runtime".into(),..Default::default()});
         let p=s.layouts.get_mut(&id).unwrap();
@@ -3142,42 +3185,66 @@ mod tests {
         }
         let stacks=p.encoder_stacks.clone();
         app.update_application_layout_runtime_with(Default::default());
-        assert!(app.qmk_hid_hosts[&device.path].resident_sync_status(&id).is_some(),"complete stack profile silently omitted from ordinary library");
-        app.app_settings.application_layouts.get_mut(&key).unwrap().remove(&id);
+        assert!(!app.qmk_hid_hosts[&path].test_published_snapshot().active,"inactive host profile was executed");
+        assert_eq!(super::super::app_storage::load_app_settings().application_layouts[&key].layouts[&id].encoder_stacks,stacks);
+        assert!(app.activate_application_layout(&id));
         app.update_application_layout_runtime_with(Default::default());
-        assert!(app.qmk_hid_hosts[&device.path].resident_sync_status(&id).is_some(),"stack-bearing persisted deletion rejected");
+        let snapshot=r1_assert_active_ram(&app,&path,&id);
+        assert_eq!(snapshot.encoder_stacks.as_slice(),stacks.as_slice(),"selected RAM snapshot lost a stack action");
+        assert!(app.app_settings.application_layouts.get_mut(&key).unwrap().remove(&id));
+        app.update_application_layout_runtime_with(Default::default());
+        assert!(!app.qmk_hid_hosts[&path].test_published_snapshot().active,"deleted host selection remained active");
         let saved=super::super::app_storage::load_app_settings();
+        assert!(!saved.application_layouts[&key].layouts.contains_key(&id));
         assert_eq!(saved.application_layouts[&key].resident_deleted[&id].1.encoder_stacks,stacks);
+        assert!(app.qmk_hid_hosts[&path].test_published_library().is_empty(),"host deletion was uploaded to the read-only archive");
     }
 
     #[test]
-    fn resident100_ui_runtime_publishes_disabled_inactive_profiles_but_not_unready_inheritance() {
-        let _storage=crate::app::app_storage::ScopedTempConfig::new();let mut app=name_review_device_app(true);
+    fn host_ram_runtime_retains_disabled_library_and_fences_unready_inheritance_and_partial_archive() {
+        let _storage=crate::app::app_storage::ScopedTempConfig::new();
+        let mut app=name_review_device_app(true);
         let key=app.application_layout_device_key().unwrap();
-        let device=app.device_manager.devices()[0].clone();
-        let mut bridge=crate::qmk_hid_host::QmkHidHostBridge::test_inert(device.clone(),Default::default(),None,crate::qmk_hid_host::HostProtocol::Selected(false));
-        bridge.bind_selected_application_layout_device(key.clone());bridge.set_selected_application_layout_support(true);app.qmk_hid_hosts.insert(device.path.clone(),bridge);
+        let path=r1_attach_inert_owner(&mut app);
+        r1_confirm_empty_archive(&mut app,&path);
         let s=app.application_layout_settings_mut().unwrap();
-        for i in 0..100 {let id=s.create_for_application(&crate::application_layouts::DetectedApplication{executable:format!("ui-bg-{i}"),..Default::default()});s.layouts.get_mut(&id).unwrap().automatic_switching=false;}
-        let id=s.layouts.keys().find(|id|id.starts_with("ui_bg")||id.starts_with("ui-bg")).cloned().unwrap_or_else(||s.layouts.keys().find(|id|id.as_str()!="default").unwrap().clone());
+        let mut ids=Vec::new();
+        for i in 0..100 {
+            let id=s.create_for_application(&crate::application_layouts::DetectedApplication{executable:format!("ui-bg-{i}"),..Default::default()});
+            s.layouts.get_mut(&id).unwrap().automatic_switching=false;ids.push(id);
+        }
+        let id=ids[0].clone();
         app.update_application_layout_runtime_with(Default::default());
-        assert!(app.qmk_hid_hosts[&device.path].resident_sync_status(&id).is_some(),"ordinary runtime must publish inactive disabled apps");
+        assert!(!app.qmk_hid_hosts[&path].test_published_snapshot().active,"disabled inactive library was executed");
+        let saved=super::super::app_storage::load_app_settings();
+        assert_eq!(saved.application_layouts[&key].layouts.len(),101,"inactive host profiles were dropped");
+        for id in &ids {assert!(!saved.application_layouts[&key].layouts[id].automatic_switching);}
+        assert!(app.activate_application_layout(&id));
         app.app_settings.application_layouts.get_mut(&key).unwrap().layouts.get_mut(&id).unwrap().layers[15][61]=0xffff;
         app.deferred_device_load.set_layer_status(15,DeferredLoadStatus::NotLoaded);
         app.update_application_layout_runtime_with(Default::default());
-        assert_eq!(app.qmk_hid_hosts[&device.path].resident_sync_status(&id),None,"unconfirmed inherited Default must not freeze FULL");
+        assert!(!app.qmk_hid_hosts[&path].test_published_snapshot().active,"unconfirmed inheritance was frozen into active RAM");
         app.deferred_device_load.set_layer_status(15,DeferredLoadStatus::Loaded);
         app.update_application_layout_runtime_with(Default::default());
-        assert!(app.qmk_hid_hosts[&device.path].resident_sync_status(&id).is_some());
-        app.app_settings.application_layouts.get_mut(&key).unwrap().remove(&id);
+        let ready=r1_assert_active_ram(&app,&path,&id);
+        assert_ne!(ready.layers[15][61],0xffff);
+        let receipts=app.application_layout_settings().unwrap().host_archive_migrations.clone();
+        app.qmk_hid_hosts[&path].test_add_resident_recovery();
         app.update_application_layout_runtime_with(Default::default());
-        assert!(app.qmk_hid_hosts[&device.path].resident_sync_status(&id).is_some(),"UI must publish persisted tombstone intent until device confirmation");
-        app.qmk_hid_hosts[&device.path].test_add_resident_recovery();
+        assert!(!app.qmk_hid_hosts[&path].test_published_snapshot().active,"partial archive bypassed migration admission");
+        assert_eq!(app.application_layout_settings().unwrap().host_archive_migrations,receipts,"partial data was certified as a complete migration");
+        let partial=app.qmk_hid_hosts[&path].resident_recoveries().into_iter().find(|r|r.slot==99).unwrap();
+        assert_eq!(partial.raw,vec![1,2,3]);assert!(partial.validation.is_some());
+        app.qmk_hid_hosts[&path].test_set_valid_device_inventory();
         app.update_application_layout_runtime_with(Default::default());
-        let recovery=super::super::app_storage::app_settings_path().with_file_name("resident100-recovery");
-        assert!(recovery.exists(),"raw recoveries must be persisted atomically by ordinary UI runtime");
-        let paths:Vec<_>=std::fs::read_dir(recovery).unwrap().map(|p|p.unwrap().path()).collect();assert_eq!(paths.len(),1);
-        let saved:serde_json::Value=serde_json::from_slice(&std::fs::read(&paths[0]).unwrap()).unwrap();assert_eq!(saved["record"]["raw"],serde_json::json!([1,2,3]));
+        let raw=include_bytes!("../qmk_hid_host/resident_stack_max_full.bin");
+        runtime_fixture_assert_archive_backup(&app,&key,raw);
+        assert!(app.app_settings.application_layouts.get_mut(&key).unwrap().remove(&id));
+        app.update_application_layout_runtime_with(Default::default());
+        let saved=super::super::app_storage::load_app_settings();
+        assert!(saved.application_layouts[&key].resident_deleted.contains_key(&id),"host deletion intent was lost");
+        assert!(!saved.application_layouts[&key].layouts.contains_key(&id));
+        assert!(app.qmk_hid_hosts[&path].test_published_library().is_empty());
     }
 
     #[test]
@@ -5744,7 +5811,7 @@ mod tests {
         assert_eq!(app.selected_layer, 3);
         assert!(app.application_layout_manual_override.is_none());
 
-        let base = indicator_test_layout();
+        let base = macropad_application_test_layout();
         let main_rendered = app.application_layout_rendered_copy(&base);
         let indicator_rendered = app.application_layout_active_rendered_copy(&base);
 

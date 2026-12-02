@@ -181,6 +181,7 @@ Repeat"
                 0x7C7A,
                 "Alt repeats the last pressed key".into(),
             ),
+            ("Clear\nEEPROM".into(), 0x7C03, "Reset saved key assignments and settings to factory defaults and restart the keyboard".into()),
         ]
     }
 
@@ -219,7 +220,12 @@ Repeat"
                     continue;
                 }
             }
-            rows.push(self.vial_row(tab, special, value, label, crate::i18n::tr_text(lang, &tip)));
+            let row = self.vial_row(tab, special, value, label, crate::i18n::tr_text(lang, &tip));
+            rows.push(if value == 0x7C03 {
+                row.with_aliases("EE_CLR")
+            } else {
+                row
+            });
         }
 
         if self.supports_mouse_keys {
@@ -334,6 +340,29 @@ Repeat"
                 *value,
                 format!("{top}\n{bottom}"),
                 crate::i18n::tr_text(lang, tip),
+            ));
+        }
+
+        let dynamic_macros = crate::i18n::tr_catalog(lang, "key_picker_text.dynamic_macros");
+        for (value, tooltip_key) in [
+            (0x7C53, "key_picker_text.dynamic_macro_record_1"),
+            (0x7C54, "key_picker_text.dynamic_macro_record_2"),
+            (0x7C55, "key_picker_text.dynamic_macro_stop"),
+            (0x7C56, "key_picker_text.dynamic_macro_play_1"),
+            (0x7C57, "key_picker_text.dynamic_macro_play_2"),
+        ] {
+            let Some(kc) = crate::keycode::find_keycode(value) else {
+                continue;
+            };
+            if !self.vial_keycode_supported(kc) {
+                continue;
+            }
+            rows.push(self.vial_row(
+                tab,
+                dynamic_macros,
+                value,
+                kc.label,
+                crate::i18n::tr_catalog(lang, tooltip_key),
             ));
         }
 

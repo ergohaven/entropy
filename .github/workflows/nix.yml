@@ -18,13 +18,14 @@ permissions:
 jobs:
   plan:
     name: Validate release contracts
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v0.')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v0.')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.prepare_release == 'true')
     runs-on: ubuntu-latest
     outputs:
       run: 'true'
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Test workflow contracts
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v

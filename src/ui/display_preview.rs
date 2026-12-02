@@ -1007,8 +1007,8 @@ impl EntropyApp {
         let keycode = layout.get_encoder_keycode(layer, index);
         (
             keycode,
-            compact_label(crate::app::keycode_label_with_macro_names(
-                keycode,
+            compact_label(crate::app::key_binding_label_with_macro_names(
+                layout.get_encoder_binding(layer, index),
                 &layout.custom_keycodes,
                 &self.layer_names,
                 &self.keycode_picker.macro_names,
@@ -1804,6 +1804,7 @@ mod tests {
             encoders: vec![],
             layers: vec![vec![keycode.into()]],
             encoder_layers: vec![vec![]],
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: vec!["Layer 0".into()],
             custom_keycodes: vec![],
             layout_options: vec![],

@@ -4,9 +4,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use rmk_types_rynk::protocol::rynk::{command::Endpoint, Cmd};
-
-use super::client::GetFirmwareTarget;
+use rmk_types_rynk::protocol::rynk::Cmd;
 
 #[derive(Clone, Default)]
 pub(crate) struct ReadOnlyRynkSession {
@@ -20,6 +18,8 @@ struct ReadOnlyRynkLedger {
 }
 
 static READ_ONLY_RYNK_SESSION: OnceLock<ReadOnlyRynkSession> = OnceLock::new();
+
+pub(crate) fn is_enforced() -> bool { READ_ONLY_RYNK_SESSION.get().is_some() }
 
 /// Makes every Rynk request this process sends from now on read-only. There
 /// is no way back: the process is expected to exit when its read is done.
@@ -101,6 +101,6 @@ pub(crate) fn is_read_cmd(cmd: Cmd) -> bool {
             | Cmd::GetSetting
             | Cmd::GetLayoutOption
             | Cmd::GetWriteStatus
-            | GetFirmwareTarget::CMD
+            | Cmd::GetApplicationLayoutState
     )
 }

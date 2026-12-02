@@ -300,6 +300,11 @@ type TestHidResponder =
     Box<dyn FnMut(&[u8; MSG_LEN]) -> Option<Result<[u8; MSG_LEN], String>> + Send>;
 
 #[cfg(test)]
+mod test_read_completion;
+#[cfg(test)]
+pub(crate) use test_read_completion::TestReadCompletionGuard;
+
+#[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct TestHidRecorder {
     host_output: std::sync::Arc<crate::qmk_hid_host::HostOutputOwner>,
@@ -366,6 +371,17 @@ impl TestHidRecorder {
             bail!("HID device disconnected");
         }
         Ok(())
+    }
+
+    /// Latest archive work cursor; unrelated settings polls do not imply progress.
+    pub(crate) fn profile_read_cursor(&self) -> Option<[u8; MSG_LEN]> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .rev()
+            .find(|packet| packet[..2] == [0xef, 9] && matches!(packet[2], 3 | 6 | 7))
+            .copied()
     }
 
     pub(crate) fn requests(&self) -> Vec<[u8; MSG_LEN]> {
@@ -589,23 +605,16 @@ impl SharedHidOutput {
     }
 
     pub(crate) fn write_application_layout_event_state(&self, data: &[u8]) -> Result<bool> {
-        anyhow::ensure!(matches!(data, [0xe8, 7 | 8, _, _, _, _, _, _, 0..=3]), "Invalid execution state");
+        anyhow::ensure!(matches!(data, [0xe8, 7 | 8 | 9, _, _, _, _, _, _, 0..=3]), "Invalid execution state");
         if let Some(lease)=self.host_lease.as_ref() {
             lease.try_request(|| self.write_output_report_unordered(data)).map(|sent| sent.is_some())
         } else { self.write_output_report_unordered(data).map(|_|true) }
     }
 
-    /// Stage packets share the exact settings/unlock pause and serialized owner.
-    pub(crate) fn try_write_application_layout_stage(&self,data:&[u8])->Result<bool> {
-        anyhow::ensure!(matches!(data,[0xec,8,2,..]|[0xed|0xee,8,..] if data.len()==32),"Invalid stage output");
-        if let Some(lease)=self.host_lease.as_ref(){lease.try_request(||self.write_output_report_unordered(data)).map(|sent|sent.is_some())}
-        else{self.write_output_report_unordered(data).map(|_|true)}
-    }
-
     /// Request/reply on the existing serialized owner, never a second HID open.
     pub(crate) fn poll_application_layout_event(&self, data: &[u8]) -> Result<Option<[u8; MSG_LEN]>> {
-        anyhow::ensure!(matches!(data, [0xe6, 7 | 8, 0xa5, _, _]) ||
-            (data.len() == 32 && matches!(data[..4], [0xeb, 8, 0xa5, 1 | 2]) && data[8..].iter().all(|b| *b == 0)) ||
+        anyhow::ensure!(matches!(data, [0xe6, 7 | 8 | 9, 0xa5, _, _]) ||
+            (data.len() == 32 && (matches!(data[..4], [0xeb, 8, 0xa5, 1 | 2 | 3]) || data[..4] == [0xeb, 9, 0xa5, 1]) && data[8..].iter().all(|b| *b == 0)) ||
             is_resident09_request(data) ||
             matches!(data, [0xef, 8, 0..=2, 0..=2, ..] if data.len() == 32), "Invalid runtime query");
         let request = || match &self.backend {
@@ -1342,18 +1351,21 @@ fn is_keymap_read_request(data: &[u8]) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn is_resident09_request(p: &[u8]) -> bool {
-    if !matches!(p,[0xef,9,0..=6,0..=99,..] if p.len()==32) {return false;}
+    if p.len() != 32 || p[..2] != [0xef,9] || p[2] > 7
+        || p[3] >= crate::application_layouts::SM62_RESIDENT_SLOT_LIMIT { return false; }
     match p[2] {
         3 => p[8..].iter().all(|b|*b==0),
         6 => (1..=20).contains(&p[10]) && p[11..].iter().all(|b|*b==0),
-        _ => true,
+        7 => p[3] == 0 && p[8..].iter().all(|b| *b == 0),
+        0 => true,
+        _ => false,
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn is_application_layout_capability_probe(data: &[u8]) -> bool {
-    matches!(data, [0xE6, 7 | 8, 0xA5, 0, 0, rest @ ..] if rest.iter().all(|b| *b == 0))
-        || (data.len() == 32 && matches!(data[..4], [0xeb, 8, 0xa5, 1 | 2]) && data[8..].iter().all(|b| *b == 0))
+    matches!(data, [0xE6, 7 | 8 | 9, 0xA5, 0, 0, rest @ ..] if rest.iter().all(|b| *b == 0))
+        || (data.len() == 32 && (matches!(data[..4], [0xeb, 8, 0xa5, 1 | 2 | 3]) || data[..4] == [0xeb, 9, 0xa5, 1]) && data[8..].iter().all(|b| *b == 0))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2017,21 +2029,32 @@ fn response_matches_command(command: &[u8], resp: &[u8; MSG_LEN]) -> bool {
         | CMD_VIA_LIGHTING_SAVE
         | CMD_VIA_MACRO_SET_BUFFER => resp[0] == cmd,
         CMD_VIA_VIAL_PREFIX => response_matches_vial_command(command, resp),
+        0xEB if command.len() == 32 && command[..4] == [0xeb,9,0xa5,1] => {
+            resp[..4] == [0xeb,9,0x5a,1] && resp[4..8] == command[4..8]
+                || resp.as_slice() == command // old echo is rejected by capability validation
+        }
         0xEF => {
             if is_resident09_request(command) {
                 return resp[..2]==command[..2] && resp[2]==command[2]|128
                     && if command[2]==6 {resp[3..10]==command[3..10] && resp[10]<=command[10] && resp[11]<=8 && resp[12+usize::from(resp[10])..].iter().all(|b|*b==0)}
-                    else {resp[3]<=8 && resp[4..8]==command[4..8] && (command[2]==3 || resp[8..]==command[8..])};
+                    else {resp[3]<=8 && resp[4..8]==command[4..8] && (matches!(command[2],3|7) || resp[8..]==command[8..])};
             }
             matches!(command, [0xef, 8, 0..=2, 0..=2, ..] if command.len() == MSG_LEN)
                 && resp[..2] == command[..2]
                 && resp[2] == command[2] | 0x80 && resp[3] <= 1
                 && resp[4..] == command[4..]
         }
-        0xE6 if matches!(command, [0xe6, 7 | 8, 0xa5, _, _, ..]) => {
-            resp[0] == 0xE6
-                && resp[1] == command[1]
-                && resp[2] == 0x5A
+        0xE6 if matches!(command, [0xe6, 7 | 8 | 9, 0xa5, _, _, ..]) => {
+            (resp[0] == 0xE6 && resp[1] == command[1] && resp[2] == 0x5A)
+                // Legacy firmware echoes an unknown command, or changes only
+                // its opcode to VIA's 0xff. This is a correlated negative reply
+                // to a read-only capability probe, not a broken HID stream.
+                // Runtime event requests must still receive the live 0x5a ACK.
+                || (is_application_layout_capability_probe(command)
+                    && command.len() <= MSG_LEN
+                    && matches!(resp[0], 0xe6 | 0xff)
+                    && resp[1..command.len()] == command[1..]
+                    && resp[command.len()..].iter().all(|byte| *byte == 0))
         }
         0xD7 => {
             command.len() == MSG_LEN && command[..3] == [0xd7, 0x62, 3]
@@ -2662,6 +2685,70 @@ mod tests {
         assert!(response_matches_command(&request, &response));
         response[2] = 0;
         assert!(!response_matches_command(&request, &response));
+    }
+
+    #[test]
+    fn application_layout_legacy_echo_is_exact_read_only_and_never_a_capability_grant() {
+        for version in [7, 8, 9] {
+            let request = [0xe6, version, 0xa5, 0, 0];
+            let mut echo = [0; MSG_LEN];
+            echo[..request.len()].copy_from_slice(&request);
+            assert!(response_matches_command(&request, &echo));
+            assert_ne!(echo[..3], [0xe6, version, 0x5a]);
+            assert!(response_matches_command(&echo, &echo));
+            // Poll acknowledgements may consume events; never treat their echo as absence.
+            let mut consuming = request;
+            consuming[3] = 1;
+            let mut consuming_echo = [0; MSG_LEN];
+            consuming_echo[..consuming.len()].copy_from_slice(&consuming);
+            assert!(!response_matches_command(&consuming, &consuming_echo));
+            for index in 0..MSG_LEN {
+                let mut unrelated = echo;
+                unrelated[index] ^= 1;
+                assert!(
+                    !response_matches_command(&request, &unrelated),
+                    "accepted mutated byte {index}"
+                );
+            }
+            let mut supported = [0; MSG_LEN];
+            supported[..3].copy_from_slice(&[0xe6, version, 0x5a]);
+            assert!(response_matches_command(&request, &supported));
+            supported[1] = 42;
+            assert!(!response_matches_command(&request, &supported));
+        }
+        let mut unrelated = [0; MSG_LEN];
+        unrelated[..5].copy_from_slice(&[0xe6, 9, 0xa5, 0, 0]);
+        assert!(!response_matches_command(
+            &[CMD_VIA_GET_PROTOCOL_VERSION],
+            &unrelated
+        ));
+        assert!(!response_matches_command(
+            &[CMD_VIA_VIAL_PREFIX, CMD_VIAL_GET_SIZE],
+            &unrelated
+        ));
+    }
+
+    #[test]
+    fn legacy_application_layout_probe_rejection_is_correlated_not_a_timeout() {
+        for version in [7, 8, 9] {
+            let request = [0xe6, version, 0xa5, 0, 0];
+            for opcode in [0xe6, 0xff] {
+                let mut reply = [0; MSG_LEN];
+                reply[..request.len()].copy_from_slice(&request);
+                reply[0] = opcode;
+                assert!(response_matches_command(&request, &reply), "legacy response {opcode:#x}, protocol {version}");
+                reply[1] = version + 1;
+                assert!(!response_matches_command(&request, &reply));
+                reply[1] = version;
+                reply[31] = 1;
+                assert!(!response_matches_command(&request, &reply));
+            }
+            let runtime_request = [0xe6, version, 0xa5, 1, 0];
+            let mut runtime_echo = [0; MSG_LEN];
+            runtime_echo[..runtime_request.len()].copy_from_slice(&runtime_request);
+            assert!(!response_matches_command(&runtime_request, &runtime_echo));
+            assert!(!response_matches_command(&request, &[0; MSG_LEN]));
+        }
     }
 
     #[test]

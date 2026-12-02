@@ -29,6 +29,7 @@ pub(crate) struct RynkHostBridge {
     clear_on_stop: Arc<AtomicBool>,
     layout_snapshot: Arc<AtomicU8>,
     thread: Option<JoinHandle<()>>,
+    application: Arc<Mutex<NativeApplicationPublication>>,
 }
 
 impl RynkHostBridge {
@@ -56,6 +57,7 @@ impl RynkHostBridge {
             stop: Arc::new(AtomicBool::new(false)),
             clear_on_stop: Arc::new(AtomicBool::new(true)),
             layout_snapshot: Arc::new(AtomicU8::new(u8::MAX)),
+            application: Arc::new(Mutex::new(NativeApplicationPublication::default())),
         };
         let mut bridge = Self {
             mode,
@@ -65,6 +67,7 @@ impl RynkHostBridge {
             clear_on_stop: worker.clear_on_stop.clone(),
             layout_snapshot: worker.layout_snapshot.clone(),
             thread: None,
+            application: worker.application.clone(),
         };
         bridge.thread = thread::Builder::new()
             .name("rynk-host-data".into())
@@ -72,6 +75,32 @@ impl RynkHostBridge {
             .map_err(|error| log::warn!("Rynk host-data bridge did not start: {error}"))
             .ok();
         bridge
+    }
+
+    pub(crate) fn supports_application_layouts(&self) -> bool {
+        self.link.board().info.revision >= 3
+            && self.link.board().info.caps & caps::APPLICATION_LAYOUTS != 0
+    }
+
+    pub(crate) fn application_layout_device_key(&self) -> String {
+        format!("rynk-{:016x}", u64::from_le_bytes(self.link.board().info.keyboard_uid))
+    }
+
+    pub(crate) fn publish_application_layout(&self, mut snapshot: crate::application_layouts::ApplicationLayoutSnapshot,
+        geometry: crate::application_layouts::ApplicationLayoutGeometry) {
+        if !self.supports_application_layouts() || !geometry.native() { return; }
+        snapshot.geometry = geometry;
+        let mut publication = self.application.lock().unwrap_or_else(|e| e.into_inner());
+        if publication.snapshot.as_ref() != Some(&snapshot) {
+            publication.snapshot = Some(snapshot);
+            publication.generation = publication.generation.wrapping_add(1);
+            publication.error = None;
+            self.wake.wake();
+        }
+    }
+
+    pub(crate) fn application_layout_error(&self) -> Option<String> {
+        self.application.lock().unwrap_or_else(|e| e.into_inner()).error.clone()
     }
 
     pub(crate) fn mode(&self) -> HostDataMode {
@@ -206,17 +235,61 @@ struct RynkBridgeWorker {
     stop: Arc<AtomicBool>,
     clear_on_stop: Arc<AtomicBool>,
     layout_snapshot: Arc<AtomicU8>,
+    application: Arc<Mutex<NativeApplicationPublication>>,
+}
+
+#[derive(Default)]
+struct NativeApplicationPublication {
+    snapshot: Option<crate::application_layouts::ApplicationLayoutSnapshot>,
+    generation: u64,
+    error: Option<String>,
 }
 
 impl RynkBridgeWorker {
     fn run(self) {
         let mode = board_mode(self.mode, self.link.board().info.caps);
-        if mode.is_empty() {
-            return;
-        }
+        let native = self.link.board().info.revision >= 3 && self.link.board().info.caps & caps::APPLICATION_LAYOUTS != 0;
+        if mode.is_empty() && !native { return; }
+        let mut applied = None;
+        let mut active_revision = None;
+        let mut next_profile_tick = Instant::now();
+        let mut last_attempted_generation = None;
         let _subscription = self.desktop.subscribe(mode, &self.wake);
         let mut sent = Sent::default();
         while !self.stop.load(Ordering::Relaxed) {
+            // A changed profile uses the publication wake immediately. Only
+            // keepalives and retries of the same generation use the timer.
+            let pending_profile = if native {
+                let p = self.application.lock().unwrap_or_else(|e| e.into_inner());
+                (last_attempted_generation != Some(p.generation) || Instant::now() >= next_profile_tick)
+                    .then(|| (p.generation, p.snapshot.clone()))
+            } else { None };
+            if let Some((generation, wanted)) = pending_profile {
+                last_attempted_generation = Some(generation);
+                let desired_active = wanted.as_ref().is_some_and(|s| s.active
+                    && s.profile_id.as_deref() != Some(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID));
+                let result = if applied != Some(generation) {
+                    if desired_active {
+                        publish_native_profile(&self.link, wanted.unwrap(), self.application.clone(), generation, self.stop.clone())
+                    } else {
+                        deactivate_native_profile(&self.link).map(|_| None)
+                    }
+                } else if let Some(revision) = active_revision.filter(|_| desired_active) {
+                    keepalive_native_profile(&self.link, revision).map(|_| Some(revision))
+                } else { Ok(None) };
+                match result {
+                    Ok(revision) => { active_revision = revision; applied = Some(generation); self.application.lock().unwrap_or_else(|e| e.into_inner()).error = None; }
+                    Err(error) => {
+                        applied = None;
+                        active_revision = None;
+                        // Any uncertain transfer/lease is revoked, never blessed
+                        // as applied by a successful transport send alone.
+                        if self.clear_on_stop.load(Ordering::Relaxed) { let _ = deactivate_native_profile(&self.link); }
+                        self.application.lock().unwrap_or_else(|e| e.into_inner()).error = Some(format!("Application layout not applied: {error}"));
+                    }
+                }
+                next_profile_tick = Instant::now() + Duration::from_millis(700);
+            }
             let snapshot = self.desktop.snapshot();
             for (slot, update) in sent.updates(mode, (self.clock)(), &snapshot) {
                 if let HostDataUpdate::KeyboardLayout(layout) = update {
@@ -231,8 +304,9 @@ impl RynkBridgeWorker {
             }
             // Layout and media news wake the bridge; the minute is checked
             // once a second, as the Vial bridges do.
-            self.wake.wait(BRIDGE_IDLE_RECHECK);
+            self.wake.wait(if native { Duration::from_millis(100) } else { BRIDGE_IDLE_RECHECK });
         }
+        if native && self.clear_on_stop.load(Ordering::Relaxed) { let _ = deactivate_native_profile(&self.link); }
         if mode.media && self.clear_on_stop.load(Ordering::Relaxed) {
             // Nothing plays once Entropy stops telling the board, as over Vial.
             for (slot, update) in [
@@ -243,6 +317,129 @@ impl RynkBridgeWorker {
             }
         }
     }
+}
+
+fn native_invalid() -> RynkClientError {
+    RynkClientError::Device { cmd: 0x7E60, error: rmk_types_rynk::protocol::rynk::RynkError::Invalid }
+}
+
+fn deactivate_native_profile(link: &Arc<RynkLink>) -> Result<(), RynkClientError> {
+    use rmk_types_rynk::protocol::rynk::ergohaven as app;
+    link.run(|client| {
+        client.request::<app::DeactivateApplicationLayout>(&())?;
+        if client.request::<app::GetApplicationLayoutState>(&())?.active { return Err(native_invalid()); }
+        Ok(())
+    })
+}
+
+fn keepalive_native_profile(link: &Arc<RynkLink>, revision: u32) -> Result<(), RynkClientError> {
+    use rmk_types_rynk::protocol::rynk::ergohaven as app;
+    link.run(move |client| {
+        client.request::<app::KeepaliveApplicationLayout>(&app::ApplicationLayoutRevision { revision })?;
+        let state = client.request::<app::GetApplicationLayoutState>(&())?;
+        if !state.active || state.revision != revision { return Err(native_invalid()); }
+        Ok(())
+    })
+}
+
+// Match the client's maximum in-flight frame count; its byte budget can split
+// these groups further. Check supersession between groups, before committing.
+const NATIVE_PROFILE_REQUEST_GROUP: usize = 32;
+
+fn send_native_profile_requests<E: rmk_types_rynk::protocol::rynk::command::Endpoint>(
+    client: &mut crate::rynk::client::RynkClient<crate::rynk::link::BoxedTransport>,
+    requests: Vec<E::Request>, current: &impl Fn() -> bool,
+) -> Result<(), RynkClientError> {
+    for requests in requests.chunks(NATIVE_PROFILE_REQUEST_GROUP) {
+        if !current() { return Err(native_invalid()); }
+        // BLE concatenates the existing COBS frames into bounded windows,
+        // instead of paying a Bluetooth round trip for every small update.
+        // Non-pipelining transports retain their request/reply ordering.
+        client.request_all::<E>(requests)?;
+    }
+    Ok(())
+}
+
+/// The existing profile snapshot is published on the existing serialized link.
+/// No persistent key, encoder, setting or CommitWrites endpoint participates.
+fn publish_native_profile(
+    link: &Arc<RynkLink>, snapshot: crate::application_layouts::ApplicationLayoutSnapshot,
+    publication: Arc<Mutex<NativeApplicationPublication>>, generation: u64, stop: Arc<AtomicBool>,
+) -> Result<Option<u32>, RynkClientError> {
+    use rmk_types_rynk::action::EncoderAction;
+    use rmk_types_rynk::protocol::rynk::ergohaven as app;
+    static NEXT_REVISION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let started = Instant::now();
+    let g = snapshot.geometry;
+    if !g.native() || !g.valid() || snapshot.native_layers.len() != 16
+        || snapshot.native_layers.iter().any(|l| l.len() != g.controls())
+        || snapshot.layer_names.len() != 16 || snapshot.encoder_stacks.iter().any(|s| !s.is_empty()) {
+        return Err(native_invalid());
+    }
+    let magic = crate::rynk::keycode::magic_keycodes(link.board().info.caps);
+    let mut layers = Vec::with_capacity(16);
+    for layer in &snapshot.native_layers {
+        let mut actions = Vec::with_capacity(g.controls());
+        for &binding in layer {
+            let action = crate::rynk::keycode::binding_action(binding).map_err(|_| native_invalid())?;
+            crate::rynk::keycode::check_magic_action(action, magic).map_err(|_| native_invalid())?;
+            actions.push(action);
+        }
+        layers.push(actions);
+    }
+    let revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
+    let max_payload = usize::from(link.board().capabilities.max_payload_size);
+    link.run(move |client| {
+        let current = || !stop.load(Ordering::Relaxed)
+            && publication.lock().unwrap_or_else(|e| e.into_inner()).generation == generation;
+        if !current() { return Err(native_invalid()); }
+        let state = client.request::<app::GetApplicationLayoutState>(&())?;
+        if (state.rows,state.cols,state.layers,state.encoders) != (g.rows(),g.cols(),16,g.encoders()) { return Err(native_invalid()); }
+        let request = app::ApplicationLayoutRevision { revision };
+        client.request::<app::BeginApplicationLayout>(&request)?;
+        let keys = usize::from(g.rows()) * usize::from(g.cols());
+        let flattened: Vec<_> = layers.iter().flat_map(|l| l[..keys].iter().copied()).collect();
+        let mut key_requests = Vec::new();
+        let mut start = 0;
+        while start < flattened.len() {
+            if !current() { return Err(native_invalid()); }
+            let mut count = 8.min(flattened.len()-start);
+            let data = loop {
+                let data = app::ApplicationLayoutKeys { revision, start: start as u16,
+                    actions: flattened[start..start+count].try_into().map_err(|_| native_invalid())? };
+                if postcard::to_slice(&data, &mut [0u8; 512]).map_err(|_| native_invalid())?.len() <= max_payload { break data; }
+                if count == 1 { return Err(native_invalid()); }
+                count -= 1;
+            };
+            key_requests.push(data);
+            start += count;
+        }
+        send_native_profile_requests::<app::SetApplicationLayoutKeys>(client, key_requests, &current)?;
+        let mut encoder_requests = Vec::new();
+        let mut name_requests = Vec::with_capacity(16);
+        for (layer, actions) in layers.iter().enumerate() {
+            for encoder_id in 0..g.encoders() {
+                if !current() { return Err(native_invalid()); }
+                let at = keys + usize::from(encoder_id)*2;
+                encoder_requests.push(app::ApplicationLayoutEncoder {
+                    revision, layer: layer as u8, encoder_id,
+                    action: EncoderAction { counter_clockwise: actions[at], clockwise: actions[at+1] },
+                });
+            }
+            let name = crate::application_layouts::application_layout_name_bytes(&snapshot.layer_names[layer]);
+            name_requests.push(app::ApplicationLayoutLayerName {
+                revision, layer: layer as u8, name: name.try_into().map_err(|_| native_invalid())?,
+            });
+        }
+        send_native_profile_requests::<app::SetApplicationLayoutEncoder>(client, encoder_requests, &current)?;
+        send_native_profile_requests::<app::SetApplicationLayoutLayerName>(client, name_requests, &current)?;
+        if !current() { return Err(native_invalid()); }
+        client.request::<app::CommitApplicationLayout>(&request)?;
+        let confirmed = client.request::<app::GetApplicationLayoutState>(&())?;
+        if !current() || !confirmed.active || confirmed.revision != revision { return Err(native_invalid()); }
+        log::debug!("Rynk application profile {revision} committed in {:?}", started.elapsed());
+        Ok(Some(revision))
+    })
 }
 
 /// What of `mode` a board with `board_caps` takes. The firmware has nothing

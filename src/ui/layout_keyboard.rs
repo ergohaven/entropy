@@ -519,6 +519,7 @@ impl EntropyApp {
                         label,
                         self.app_settings.show_shifted_number_symbols,
                         self.app_settings.key_legend_layout,
+                        fallback_binding,
                     );
                     draw_key_label_dimmed(
                         painter,
@@ -543,6 +544,7 @@ impl EntropyApp {
                     ),
                     self.app_settings.show_shifted_number_symbols,
                     self.app_settings.key_legend_layout,
+                    binding,
                 );
                 draw_key_label(painter, draw_rect, &label, dark, key.rotation.to_radians());
             }
@@ -571,6 +573,12 @@ impl EntropyApp {
             .replace('\n', " ")
         };
         let encoder_label = |layer_idx: usize, visual_idx: usize, kc: u16| -> (String, bool) {
+            let binding = layout.get_encoder_binding(layer_idx, visual_idx);
+            if !matches!(binding, crate::keyboard::KeyBinding::Vial(_)) {
+                return (key_binding_label_with_macro_names(binding, &encoder_custom_keycodes,
+                    &encoder_layer_names, &encoder_macro_names, &encoder_tap_dance_names,
+                    encoder_key_legend_layout).replace('\n', " "), false);
+            }
             match kc {
                 0x0000 => (String::new(), false),
                 0x0001 => {

@@ -292,6 +292,39 @@ impl KeycodePicker {
                     .unwrap_or(u16::MAX)
             });
         }
+        if tab == KeycodeTab::Custom {
+            // Presentation only. Require the complete named mode group; legacy
+            // descriptors and same-caption unrelated keys keep their order.
+            let mode_names = [
+                "EH_NORMAL",
+                "EH_SNP",
+                "EH_SCR",
+                "EH_TXT",
+                "EH_L_NORMAL",
+                "EH_L_SNP",
+                "EH_L_SCR",
+                "EH_L_TXT",
+                "EH_R_NORMAL",
+                "EH_USR1",
+                "EH_USR2",
+                "EH_USR3",
+            ];
+            if mode_names
+                .iter()
+                .all(|name| entries.iter().any(|entry| entry.0 == *name))
+            {
+                let mut modes = Vec::with_capacity(mode_names.len());
+                for name in mode_names {
+                    let index = entries
+                        .iter()
+                        .position(|entry| entry.0 == name)
+                        .expect("advertised distinct mode retained");
+                    modes.push(entries.remove(index));
+                }
+                modes.append(&mut entries);
+                entries = modes;
+            }
+        }
         entries
             .into_iter()
             .map(|(name, label, title, value)| {

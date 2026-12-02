@@ -99,6 +99,23 @@ impl EntropyApp {
             ));
         }
         let layer_count = normalize_reported_layer_count(capabilities.num_layers as usize);
+        // Capability and live geometry, never a board-model allowlist.
+        let application_layout_geometry = if info.caps & caps::APPLICATION_LAYOUTS != 0 && info.revision >= 3 {
+            use rmk_types_rynk::protocol::rynk::ergohaven as app;
+            let state = session.link().request::<app::GetApplicationLayoutState>(())
+                .map_err(|e| rynk_failed("Application layout state", e))?;
+            let geometry = crate::application_layouts::ApplicationLayoutGeometry::for_layout(&layout)
+                .filter(|g| state.rows == g.rows() && state.cols == g.cols()
+                    && state.encoders == g.encoders() && state.layers == 16 && layer_count == 16);
+            if geometry.is_some() && state.active && !crate::rynk::read_only::is_enforced() {
+                session.link().request::<app::DeactivateApplicationLayout>(())
+                    .map_err(|e| rynk_failed("Restore Default", e))?;
+                let restored = session.link().request::<app::GetApplicationLayoutState>(())
+                    .map_err(|e| rynk_failed("Confirm Default", e))?;
+                if restored.active { return Err("Keyboard did not restore Default".into()); }
+            }
+            geometry
+        } else { None };
         layout.layers =
             vec![vec![crate::keyboard::KeyBinding::default(); layout.keys.len()]; layer_count];
 
@@ -114,6 +131,8 @@ impl EntropyApp {
                 }
             }
         }
+
+        layout.native_matrix_layers = keymap.iter().map(|l| l.iter().copied().map(keycode::key_binding).collect()).collect();
 
         if layout.layer_names.len() < layer_count {
             let start = layout.layer_names.len();
@@ -165,6 +184,10 @@ impl EntropyApp {
             let encoders = session
                 .encoders(layer_count as u8, layout.encoder_count() as u8)
                 .map_err(failed(language, "Encoder read"))?;
+            layout.native_encoder_layers = encoders.iter().map(|actions| layout.encoders.iter().map(|e| {
+                let a = &actions[e.encoder_idx as usize];
+                keycode::key_binding(if e.direction == 0 { a.counter_clockwise } else { a.clockwise })
+            }).collect()).collect();
             for (layer, actions) in encoders.into_iter().enumerate() {
                 let keycodes: Vec<_> = actions
                     .into_iter()
@@ -311,6 +334,8 @@ impl EntropyApp {
             info.caps & host_screen == host_screen,
         );
         let about_info = DeviceAboutInfo {
+            supports_application_layouts: application_layout_geometry.is_some(),
+            application_layout_geometry,
             manufacturer: dev.manufacturer.clone(),
             product: dev.name.clone(),
             vendor_id: dev.vendor_id,

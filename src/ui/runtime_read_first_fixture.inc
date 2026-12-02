@@ -40,6 +40,7 @@ fn runtime_fixture_hid_identity(
             },
             0xe6 => { r.fill(0); r[..3].copy_from_slice(&[0xe6,version,0x5a]); },
             0xeb => {
+                if p[3] == 3 { return Some(Ok(*p)); } // legacy schema2 peer
                 if resident.is_empty() { return Some(Ok(*p)); } // correlated unsupported
                 r[2]=0x5a;
                 if p[3]==2 {
@@ -56,6 +57,10 @@ fn runtime_fixture_hid_identity(
                     3 => { r[8..].fill(0);r[3]=if let Some(k)=key {r[8..].copy_from_slice(&k);0}else{1}; },
                     6 => { let raw=&record.expect("READ of absent slot").1;let offset=u16::from_le_bytes([p[8],p[9]]) as usize;let n=raw.len().saturating_sub(offset).min(20);r[10]=n as u8;r[11]=0;r[12..].fill(0);r[12..12+n].copy_from_slice(&raw[offset..offset+n]); },
                     0|2 => { r[3]=if key.as_ref().is_some_and(|k|k[..]==p[8..32]) {0}else{1}; },
+                    // This schema2 peer predates compact CATALOG. An exact,
+                    // correlated BAD_ARGUMENT selects the real ENUM fallback;
+                    // opcode 7 is a read-only query, not STORE or DELETE.
+                    7 => { r[3]=2;r[8..].fill(0); },
                     _ => panic!("read-first fixture must not STORE/DELETE: {}",p[2]),
                 }
             },
@@ -172,14 +177,14 @@ fn runtime_fixture_connect(app: &mut EntropyApp, device: &crate::device::Device,
 }
 
 fn runtime_fixture_adopt(app: &mut EntropyApp, path: &str, key: &str, id: &str, raw: &[u8], rec: &crate::hid::TestHidRecorder) -> String {
-    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+    let mut completion=crate::hid::TestReadCompletionGuard::new(std::time::Duration::from_secs(15));
     let adopted_id = loop {
         app.update_application_layout_runtime_with(Default::default());
         if let Some(found) = app.app_settings.application_layouts.get(key)
             .and_then(|s|s.device_raw_profiles.iter().find(|(_, bytes)| bytes.as_slice()==raw)) {
             break found.0.clone();
         }
-        assert!(std::time::Instant::now()<deadline,
+        assert!(completion.is_live(rec.profile_read_cursor()),
             "actual ENUM/READ never adopted {id} on {path}; actual IDs={:?}; recent packets={:02x?}",
             app.app_settings.application_layouts.get(key).map(|s|s.device_raw_profiles.keys().cloned().collect::<Vec<_>>()),
             rec.requests().into_iter().rev().take(4).collect::<Vec<_>>());
@@ -191,9 +196,80 @@ fn runtime_fixture_adopt(app: &mut EntropyApp, path: &str, key: &str, id: &str, 
     assert!(!requests.iter().any(|p|p[0]==5||p[..2]==[0xfe,0x0b]||p[..2]==[0xef,9]&&matches!(p[2],1|4)),"adoption mutated device data");
     adopted_id
 }
-fn runtime_fixture_wait_select(rec: &crate::hid::TestHidRecorder, cursor: usize, raw: &[u8]) {
+fn runtime_fixture_assert_archive_backup(app: &EntropyApp, key: &str, raw: &[u8]) -> serde_json::Value {
+    let library=&app.app_settings.application_layouts[key];
+    let expected_raw=serde_json::to_value(raw).unwrap();
+    let mut expected_identity=raw[43..63].to_vec();
+    expected_identity.extend_from_slice(&runtime_fixture_crc(raw).to_le_bytes());
+    let backups:Vec<serde_json::Value>=library.host_archive_migrations.values().map(|path|
+        serde_json::from_slice(&std::fs::read(path).expect("durable migration receipt lost its backup")).unwrap()).collect();
+    let backup=backups.iter().find(|value|value["records"].as_array().is_some_and(|records|
+        records.iter().any(|record|record["raw"]==expected_raw))).expect("complete raw archive absent from durable backup");
+    assert_eq!(backup["kind"],"host-managed-complete-legacy-archive");
+    assert_eq!(backup["device_library"],key);
+    let record=backup["records"].as_array().unwrap().iter().find(|r|r["raw"]==expected_raw).unwrap();
+    assert_eq!(record["identity_crc"],serde_json::to_value(expected_identity).unwrap());
+    assert!(record["validation"].is_null());
+    assert!(backup["previous_host_settings"]["application_layouts"].is_object());
+    assert_eq!(crate::app::app_storage::load_app_settings().application_layouts[key],*library,
+        "RAM publication preceded durable host-library persistence");
+    backup.clone()
+}
+
+// Host-managed firmware never SELECTs archive slots. Require a fresh, complete
+// mode1 RAM transfer of the exact adopted FULL instead, not merely a BEGIN/CRC.
+fn runtime_fixture_wait_ram(rec: &crate::hid::TestHidRecorder, cursor: usize, raw: &[u8]) {
     let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
-    loop {if rec.requests()[cursor..].iter().any(|p|p[..3]==[0xef,9,2]&&p[8..28]==raw[43..63]&&p[28..32]==runtime_fixture_crc(raw).to_le_bytes()){break;}
-        assert!(std::time::Instant::now()<deadline,"no fresh SELECT for confirmed device FULL");std::thread::sleep(std::time::Duration::from_millis(5));
+    loop {
+        let requests=rec.requests();
+        let packets=&requests[cursor..];
+        assert!(!packets.iter().any(|p|p[..2]==[0xef,9]&&matches!(p[2],1|2|4)),
+            "host-managed activation mutated or selected an archive slot");
+        for (start,begin) in packets.iter().enumerate().filter(|(_,p)|p[..3]==[0xec,8,1]) {
+            if begin[16..20]!=runtime_fixture_crc(raw).to_le_bytes() {continue;}
+            let size=usize::from(u16::from_le_bytes([begin[8],begin[9]]));
+            let count=usize::from(u16::from_le_bytes([begin[12],begin[13]]));
+            if usize::from(u16::from_le_bytes([begin[10],begin[11]]))!=raw.len()
+                || count!=size.div_ceil(24) {continue;}
+            let mut data=Vec::new();
+            let mut committed=false;
+            for p in &packets[start+1..] {
+                if p[..2]==[0xed,8]&&p[2..6]==begin[4..8] {
+                    if usize::from(u16::from_le_bytes([p[6],p[7]]))!=data.len()/24 {break;}
+                    data.extend_from_slice(&p[8..]);
+                } else if p[..2]==[0xee,8]&&p[2..6]==begin[4..8] {
+                    committed=usize::from(u16::from_le_bytes([p[6],p[7]]))==count
+                        && p[8..12]==begin[20..24] && data.len()==count*24;
+                    break;
+                }
+            }
+            if !committed || data.len()<size {continue;}
+            data.truncate(size);
+            if runtime_fixture_crc(&data).to_le_bytes()!=begin[20..24] {continue;}
+            let decoded=if begin[3]==0 {data} else if begin[3]==1 {
+                let mut decoded=Vec::new();
+                let mut pos=0;
+                let mut valid=true;
+                while pos<data.len() {
+                    let tag=data[pos];pos+=1;
+                    if tag<128 {
+                        let n=usize::from(tag)+1;
+                        if pos+n>data.len() || decoded.len()+n>raw.len() {valid=false;break;}
+                        decoded.extend_from_slice(&data[pos..pos+n]);pos+=n;
+                    } else {
+                        let n=usize::from(tag)-128+3;
+                        if pos+2>data.len() || decoded.len()+n>raw.len() {valid=false;break;}
+                        let distance=usize::from(u16::from_le_bytes([data[pos],data[pos+1]]));pos+=2;
+                        if distance==0 || distance>decoded.len() {valid=false;break;}
+                        for _ in 0..n {decoded.push(decoded[decoded.len()-distance]);}
+                    }
+                }
+                if !valid || pos!=data.len() {continue;}
+                decoded
+            } else {continue;};
+            if decoded==raw {return;}
+        }
+        assert!(std::time::Instant::now()<deadline,"no fresh mode1 RAM COMMIT for confirmed device FULL");
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }

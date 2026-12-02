@@ -19,6 +19,17 @@ fn validate_portable_application_layout(source: &ApplicationLayout) -> Result<()
     {
         bail!("Invalid application layout dimensions or encoder stacks");
     }
+    if !source.native_layers.is_empty() {
+        let width = source.layers.first().map_or(0, Vec::len);
+        if source.native_library.is_none() || source.native_layers.len() != 16
+            || source.native_layers.iter().any(|l| l.len() != width)
+            || source.native_layers.iter().flatten().any(|&b| crate::rynk::keycode::binding_action(b).is_err()) {
+            bail!("Invalid native application profile; nothing was written");
+        }
+        // Native resource IDs are meaningful only inside the source library;
+        // import enforces that namespace rather than destroying native actions.
+        return Ok(());
+    }
     // Dynamic resources use global/device IDs. Only the fixed Prev/Next codes
     // verified in display_preview.rs::preview_key_icon are exempt; adjacent
     // custom codes remain rejected, not an entire QMK custom range.
@@ -88,15 +99,17 @@ impl EntropyApp {
         // The namespace is produced by Device::application_layout_storage_key,
         // including while editing a retained offline device. The source profile
         // (or an already-corrupted target profile) cannot choose target geometry.
-        let sm62 = self.selected_device.and_then(|index| self.device_manager.devices().get(index)).map_or_else(
-            || key.ends_with("-sm62") || key.rsplit_once("-sm62-owner-").is_some_and(|(model, owner)| {
-                !model.is_empty() && owner.len() == 40 && owner.bytes().all(|byte| byte.is_ascii_hexdigit())
-            }),
-            |device| device.is_ergohaven_sm62(),
-        );
-        let controls = if sm62 { 62 } else { crate::application_layouts::APPLICATION_LAYOUT_CONTROL_COUNT };
+        let geometry = self.application_layout_target_geometry().context("Target application geometry is unconfirmed")?;
+        let controls = geometry.controls();
+        if !source.native_layers.is_empty() && (!geometry.native() || source.native_library.as_deref() != Some(key.as_str())) {
+            bail!("Native application profiles require the same device library; nothing was written");
+        }
+        if geometry.native() && source.native_layers.is_empty() {
+            bail!("A native application profile must contain complete native actions; nothing was written");
+        }
         if source.layers.iter().any(|layer| layer.len() != controls)
-            || (sm62 && source.encoder_stacks.iter().any(|stack| !stack.is_empty()))
+            || (!geometry.presets() && source.encoder_stacks.iter().any(|stack| !stack.is_empty()))
+            || (geometry.matrix() && !geometry.native() && !geometry.complete(&source.layers))
         {
             bail!("Application layout geometry does not match the target device; nothing was written");
         }
@@ -107,6 +120,8 @@ impl EntropyApp {
             .and_then(|settings| settings.layouts.get_mut(id))
             .context("Application target no longer exists")?;
         target.layers = source.layers;
+        target.native_layers = source.native_layers;
+        target.native_library = source.native_library;
         target.layer_names = source.layer_names;
         target.encoder_stacks = source.encoder_stacks;
         target.bump_revision();

@@ -825,7 +825,6 @@ mod tests {
     use flash::profiles::*;
 
     use crate::rynk::client::testing::{handshake, info, ok, FakeBoard};
-    use rmk_types_rynk::protocol::rynk::ergohaven::ERGOHAVEN_RYNK_REVISION;
     use rmk_types_rynk::protocol::rynk::{Cmd, FirmwareVersion};
 
     fn fixture() -> (EntropyApp, FakeBoard) {
@@ -844,7 +843,8 @@ mod tests {
         });
         let board = FakeBoard::new(|h, _| {
             if h.cmd == Cmd::GetErgohavenInfo {
-                let mut value = info(ERGOHAVEN_RYNK_REVISION);
+                // The released 0.3.0 image has a fixed primary and no target endpoint.
+                let mut value = info(2);
                 value.firmware = FirmwareVersion {
                     major: 0,
                     minor: 3,

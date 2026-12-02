@@ -509,6 +509,7 @@ impl EntropyApp {
         let Some(title) = tab.get("name").and_then(serde_json::Value::as_str) else {
             return false;
         };
+        let title = title.trim();
         let words = Self::settings_title_words(title);
         let identifies_touchpad = words
             .iter()
@@ -517,7 +518,9 @@ impl EntropyApp {
             .iter()
             .any(|word| matches!(word.as_str(), "left" | "right"));
 
-        identifies_touchpad && !identifies_side
+        // Full dynamic groups own their fields, including gestures and timeout
+        // settings absent from the legacy fixed editor. Never load both states.
+        identifies_touchpad && !identifies_side && !Self::is_module_settings_title(title)
     }
 
     pub(super) fn touchpad_setting_field(
@@ -1589,7 +1592,11 @@ impl EntropyApp {
     }
 
     fn is_module_settings_title(title: &str) -> bool {
-        if title.eq_ignore_ascii_case("Qube display") || title.eq_ignore_ascii_case("Encoders") {
+        if title.eq_ignore_ascii_case("Qube display")
+            || title.eq_ignore_ascii_case("Encoders")
+            || title.eq_ignore_ascii_case("Touchpad settings")
+            || title.eq_ignore_ascii_case("Trackpad settings")
+        {
             return true;
         }
         let words = Self::settings_title_words(title);
@@ -2066,7 +2073,7 @@ impl EntropyApp {
                             layout: board.layout && self.app_settings.layout_sync_enabled,
                             media: board.media,
                         };
-                        if mode.is_empty() {
+                        if mode.is_empty() && !self.app_settings.application_layouts.keys().any(|k| k.starts_with("rynk-")) {
                             continue;
                         }
                         let mut board_open = opens
@@ -2086,7 +2093,7 @@ impl EntropyApp {
             if !self.app_settings.layout_sync_enabled {
                 mode.layout = false;
             }
-            if !mode.is_empty() {
+            if !mode.is_empty() || link.board().info.caps & rmk_types_rynk::protocol::rynk::ergohaven::caps::APPLICATION_LAYOUTS != 0 {
                 desired.insert(device.path.clone(), (link, mode));
             }
         }
@@ -2146,11 +2153,11 @@ impl EntropyApp {
             .iter()
             .position(|known| known.identity.matches(device));
         match index {
-            Some(index) if mode.is_empty() => {
+            Some(index) if mode.is_empty() && !session_link.is_some_and(|l| l.board().info.caps & rmk_types_rynk::protocol::rynk::ergohaven::caps::APPLICATION_LAYOUTS != 0) => {
                 boards.remove(index);
             }
             Some(index) if boards[index] != board => boards[index] = board,
-            None if !mode.is_empty() => boards.push(board),
+            None if !mode.is_empty() || session_link.is_some_and(|l| l.board().info.caps & rmk_types_rynk::protocol::rynk::ergohaven::caps::APPLICATION_LAYOUTS != 0) => boards.push(board),
             _ => return,
         }
         save_app_settings(&self.app_settings);
@@ -2285,6 +2292,9 @@ impl EntropyApp {
                 })
             });
             let binding = profile_bindings.get(&path).cloned();
+            let selected_geometry = self.device_about_info.as_ref()
+                .filter(|info| info.path == device.path && info.vendor_id == device.vendor_id && info.product_id == device.product_id)
+                .and_then(|info| info.application_layout_geometry);
             let bridge = self
                 .qmk_hid_hosts
                 .entry(path)
@@ -2293,6 +2303,7 @@ impl EntropyApp {
                 bridge.bind_application_layout_device(key);
             }
             if let Some(supported) = selected_support {
+                bridge.set_selected_application_layout_geometry(selected_geometry);
                 bridge.set_selected_application_layout_support(supported);
             }
         }
@@ -3018,6 +3029,7 @@ mod tests {
                 .collect(),
             layers: Vec::new(),
             encoder_layers: Vec::new(),
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: Vec::new(),
             custom_keycodes: Vec::new(),
             layout_options: Vec::new(),
