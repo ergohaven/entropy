@@ -192,7 +192,8 @@ impl EntropyApp {
     /// Shared ownership gate for shortcuts on pages behind app modals.
     pub(super) fn modal_or_popup_open(&self, ctx: &egui::Context) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let import_pending = self.import_pending() || self.entlayout_losses_prompt.is_some();
+        let import_pending = self.import_pending() || self.entlayout_losses_prompt.is_some()
+            || self.cross_keyboard_import.is_some();
         #[cfg(target_arch = "wasm32")]
         let import_pending = false;
         self.application_categories_open
@@ -648,8 +649,27 @@ impl EntropyApp {
                     return;
                 }
             }
+            match self.maybe_open_cross_keyboard_import(&path) {
+                Ok(true) => {
+                    self.pending_entlayout_import_path = None;
+                    self.import_progress_started_at = None;
+                    return;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.pending_entlayout_import_path = None;
+                    self.gui_entlayout_preparation = None;
+                    self.cross_keyboard_import = None;
+                    self.report_import_failure("status_messages.layout_import_failed_title", format!("{error:#}"));
+                    self.import_progress_started_at = None;
+                    return;
+                }
+            }
             self.pending_entlayout_import_path = None;
-            match self.import_entlayout_from_path(&path) {
+            let result = self.import_entlayout_from_path(&path);
+            // A consented transfer is one attempt, never a reusable write token.
+            self.cross_keyboard_import = None;
+            match result {
                 Ok(report) => {
                     self.status_msg = crate::i18n::tr_catalog(
                         self.app_settings.language,
@@ -2710,6 +2730,9 @@ impl eframe::App for EntropyApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.draw_entlayout_losses_prompt(ctx);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        self.draw_cross_keyboard_import(ctx);
 
         self.draw_close_to_tray_prompt(ctx);
 

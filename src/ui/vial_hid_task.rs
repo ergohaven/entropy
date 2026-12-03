@@ -109,6 +109,16 @@ impl EntropyApp {
             if layer < 16 {
                 self.confirmed_firmware_layer_names |= 1u16 << layer;
             }
+            // Publish the same verified name to both existing caches. Default
+            // reconciliation reads layout.layer_names, not just self.layer_names;
+            // leaving it stale can restore an old label after a successful import.
+            let actual = crate::hid::HidDevice::normalized_qmk_setting_string(names[layer].trim());
+            if let Some(name) = self.layer_names.get_mut(layer) {
+                *name = actual.clone();
+            }
+            if let Some(name) = self.layout.as_mut().and_then(|l| l.layer_names.get_mut(layer)) {
+                *name = actual;
+            }
         }
         Vec::new()
     }

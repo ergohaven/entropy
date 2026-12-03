@@ -12,6 +12,17 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[path = "entlayout_mapping.rs"]
+mod physical_mapping;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "entlayout_transfer.rs"]
+mod transfer;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "entlayout_preview.rs"]
+mod preview;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use preview::CrossKeyboardImport;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "entlayout_backup.rs"]
 pub(super) mod backup_durability;
@@ -102,16 +113,26 @@ fn prepare_host_application_library(defaults: crate::application_layouts::Device
     known: Option<crate::application_layouts::DeviceApplicationLayouts>, device: &crate::device::Device,
     records: &[crate::qmk_hid_host::RecoveredRecord]) -> Result<crate::application_layouts::DeviceApplicationLayouts> {
     let mut library = known.unwrap_or_else(|| defaults.clone());
-    if let Some(authored) = library.layouts.get("default") {
+    if let Some(authored) = library.layouts.get_mut("default") {
         let physical = &defaults.layouts["default"];
-        let inherited = authored.layers.len() == physical.layers.len()
-            && authored.layers.iter().zip(&physical.layers).all(|(a, p)| a.len() == p.len()
-                && a.iter().zip(p).all(|(a, p)| *a == crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE || a == p));
-        anyhow::ensure!(inherited && authored.name == physical.name
-            && authored.layer_names == physical.layer_names && authored.encoder_stacks == physical.encoder_stacks,
-            "Export would replace author data in profile default; backup refused");
+        anyhow::ensure!(authored.layers.len() == physical.layers.len()
+            && authored.layers.iter().zip(&physical.layers).all(|(a, p)| a.len() == p.len()),
+            "Default profile geometry differs from the confirmed keyboard; backup refused");
+        // The host Default may contain newer authoring than the standalone
+        // firmware baseline (including pending edits or an earlier import).
+        // Preserve it just like every other host profile; only UNSET inherits
+        // confirmed physical cells. The GUI bundle already retains the separate
+        // baseline keymap, so a backup need not replace either representation.
+        for (authored, physical) in authored.layers.iter_mut().zip(&physical.layers) {
+            for (authored, physical) in authored.iter_mut().zip(physical) {
+                if *authored == crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE {
+                    *authored = *physical;
+                }
+            }
+        }
+    } else {
+        library.layouts.insert("default".into(), defaults.layouts["default"].clone());
     }
-    library.layouts.insert("default".into(), defaults.layouts["default"].clone());
     let archive = crate::application_layouts::DeviceApplicationLayouts::legacy_archive_key(device, records)?;
     if !library.host_archive_migrations.contains_key(&archive) {
         library.merge_legacy_archive(records, None)?;
@@ -1064,6 +1085,7 @@ struct EntLayoutSourceCustomKeycode {
     title: String,
 }
 
+#[derive(Clone)]
 struct EntLayoutImportMapping {
     exact_layout: bool,
     key_mapping: Vec<Option<usize>>,
@@ -1545,7 +1567,11 @@ impl EntropyApp {
             // Validate source structure/resources before any capability/backup
             // probing. This does not consume one-shot loss consent.
             let bundle = self.read_entlayout_import_source(path)?;
-            self.validate_entlayout_file_with_capability(&bundle, false)?;
+            if self.entlayout_requires_transfer(&bundle)? {
+                transfer::validate_transfer_source(&bundle)?;
+            } else {
+                self.validate_entlayout_file_with_capability(&bundle, false)?;
+            }
             if self.hid_write_task_active() { return Ok(false); }
             self.confirm_import_macro_cache()?;
             self.confirm_uncertain_layer_names()?;
@@ -1753,6 +1779,9 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn begin_entlayout_import(&mut self, path: std::path::PathBuf) {
+        if !self.cross_keyboard_import_accepted(&path) {
+            self.cross_keyboard_import = None;
+        }
         // Remember which connection this import belongs to; the deferred write
         // in handle_pending_imports re-checks it before touching the device.
         self.pending_entlayout_import_path = Some((path, self.connection_generation));
@@ -1777,6 +1806,7 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn read_entlayout_import_source(&self, path: &Path) -> Result<EntLayoutFile> {
+        if let Some(source) = self.confirmed_cross_keyboard_source(path) { return Ok(source); }
         let lang = self.app_settings.language;
         let data = std::fs::read_to_string(path).with_context(|| crate::i18n::tr_catalog_format(
             lang, "entlayout.failed_to_read", &[("path", &path.display().to_string())]))?;
@@ -1809,7 +1839,14 @@ impl EntropyApp {
             .entlayout_losses_accepted
             .take()
             .is_some_and(|accepted| accepted == path);
-        let mut bundle = self.read_entlayout_import_source(path)?;
+        let mut bundle = if self.cross_keyboard_import_accepted(path) {
+            self.confirmed_cross_keyboard_document(path)?
+        } else {
+            let source = self.read_entlayout_import_source(path)?;
+            anyhow::ensure!(!self.entlayout_requires_transfer(&source)?,
+                "Cross-keyboard import requires a reviewed transfer preview");
+            source
+        };
         // Reject malformed documents before even read-only preparation. Resolve
         // cold capability only after schema/resource validation, before backup.
         self.validate_entlayout_file_with_capability(&bundle, false)?;
@@ -1833,13 +1870,14 @@ impl EntropyApp {
         // keep the direct-apply wrapper's defense without scanning this map again.
         let (firmware_failures, mapping, portable_settings) =
             self.apply_entlayout_after_rynk_preflight(&bundle)?;
-        let report = self.entlayout_import_report(
+        let mut report = self.entlayout_import_report(
             &bundle,
             &backup.path,
             &firmware_failures,
             &mapping,
             &portable_settings,
         );
+        if let Some(notes) = self.cross_keyboard_import_notes() { report.push_str(&notes); }
         // Keep the published backup path available through report construction.
         drop(backup);
         Ok(report)
@@ -2984,10 +3022,7 @@ impl EntropyApp {
             self.app_settings.language,
             "entlayout.connect_target_keyboard",
         ))?;
-        let matching_geometry = (bundle.keyboard.layout_hash == entlayout_hash(layout)
-            || entlayout_matches_offset_alternatives(bundle, layout))
-            && bundle_source_key_count(bundle) == layout.keys.len()
-            && bundle_source_encoder_count(bundle) == layout.encoders.len();
+        let matching_geometry = entlayout_geometry_matches(bundle, layout);
         let exact_layout = matching_geometry && bundle.keyboard.layers == layout.layers.len();
 
         if matching_geometry {
@@ -2998,11 +3033,9 @@ impl EntropyApp {
             });
         }
 
-        Ok(EntLayoutImportMapping {
-            exact_layout: false,
-            key_mapping: universal_key_mapping(bundle, layout),
-            encoder_mapping: universal_encoder_mapping(bundle, layout),
-        })
+        let key_mapping = universal_key_mapping(bundle, layout);
+        let encoder_mapping = universal_encoder_mapping(bundle, layout, &key_mapping);
+        Ok(EntLayoutImportMapping { exact_layout: false, key_mapping, encoder_mapping })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -4211,6 +4244,7 @@ impl EntropyApp {
         let limits = self.entlayout_keycode_import_limits();
         // Rynk boards take every native action and combo layers.
         let rynk_target = self.entlayout_target_is_rynk();
+        let preserve_opaque_rynk_resources = rynk_target && self.portable_import_active();
         let target = self.entlayout_native_target();
         let supports_rmk_native_key_actions =
             self.keycode_picker.supports_rmk_native_key_actions || rynk_target;
@@ -4521,7 +4555,7 @@ impl EntropyApp {
             return Ok((failures, portable_settings_report));
         }
 
-        if entmacro_count(&bundle.data.macros) > 0 && self.keycode_picker.macro_count > 0 {
+        if !preserve_opaque_rynk_resources && entmacro_count(&bundle.data.macros) > 0 && self.keycode_picker.macro_count > 0 {
             if let Err(err) = (|| -> Result<()> {
                 let mut macro_texts = entmacro_bytecode(&bundle.data.macros)?;
                 macro_texts.resize(self.keycode_picker.macro_count, Vec::new());
@@ -4570,7 +4604,7 @@ impl EntropyApp {
                 .combos
                 .entries
                 .iter()
-                .take(self.combo_entries.len())
+                .take(if preserve_opaque_rynk_resources { 0 } else { self.combo_entries.len() })
                 .enumerate()
             {
                 let Some(combo) = remap_entcombo_entry(combo, bundle, &layout, limits) else {
@@ -4680,7 +4714,7 @@ impl EntropyApp {
                 .key_overrides
                 .entries
                 .iter()
-                .take(self.key_override_entries.len())
+                .take(if preserve_opaque_rynk_resources { 0 } else { self.key_override_entries.len() })
                 .enumerate()
             {
                 let Some(ko) = remap_entkey_override_entry(ko, bundle, &layout, limits) else {
@@ -4778,6 +4812,10 @@ impl EntropyApp {
     ) -> Result<()> {
         let limits = self.entlayout_keycode_import_limits();
         let rynk_target = self.entlayout_target_is_rynk();
+        #[cfg(not(target_arch = "wasm32"))]
+        let preserve_opaque_rynk_resources = rynk_target && self.portable_import_active();
+        #[cfg(target_arch = "wasm32")]
+        let preserve_opaque_rynk_resources = false;
         let target = self.entlayout_native_target();
         let supports_rmk_native_key_actions =
             self.keycode_picker.supports_rmk_native_key_actions || rynk_target;
@@ -5030,7 +5068,7 @@ impl EntropyApp {
             return Ok(());
         }
 
-        if apply_macros {
+        if apply_macros && !preserve_opaque_rynk_resources {
             self.keycode_picker.reset_macro_editor();
             self.keycode_picker.macro_texts = entmacro_bytecode(&bundle.data.macros)?;
             self.keycode_picker.macro_texts.resize(
@@ -5346,111 +5384,87 @@ fn map_layer_index(source_idx: usize, target_len: usize) -> Option<usize> {
     (source_idx < target_len).then_some(source_idx)
 }
 
+fn entlayout_geometry_matches(bundle: &EntLayoutFile, layout: &KeyboardLayout) -> bool {
+    (bundle.keyboard.layout_hash == entlayout_hash(layout)
+        || entlayout_matches_offset_alternatives(bundle, layout))
+        && bundle_source_key_count(bundle) == layout.keys.len()
+        && bundle_source_encoder_count(bundle) == layout.encoders.len()
+}
+
 fn universal_key_mapping(bundle: &EntLayoutFile, layout: &KeyboardLayout) -> Vec<Option<usize>> {
     let Some(source) = bundle.data.source_layout.as_ref() else {
-        let len = bundle_source_key_count(bundle);
-        return (0..len)
-            .map(|idx| (idx < layout.keys.len()).then_some(idx))
-            .collect();
+        // Historical files without geometry can still be mapped manually. Array
+        // order and electrical matrix coordinates are not physical identities.
+        return vec![None; bundle_source_key_count(bundle)];
     };
-    let source_points: Vec<_> = source.keys.iter().map(source_key_point).collect();
-    let target_points: Vec<_> = layout.keys.iter().map(target_key_point).collect();
-    let (source_bounds, target_bounds) =
-        (points_bounds(&source_points), points_bounds(&target_points));
-    let mut used = vec![false; layout.keys.len()];
-    source
-        .keys
-        .iter()
-        .zip(source_points.iter().copied())
-        .map(|(source_key, source_point)| {
-            let normalized = normalize_point(source_point, source_bounds);
-            let mut best: Option<(usize, f32)> = None;
-            for (target_idx, target_key) in layout.keys.iter().enumerate() {
-                if used[target_idx] {
-                    continue;
-                }
-                let target_normalized = normalize_point(target_points[target_idx], target_bounds);
-                let mut score = point_distance_squared(normalized, target_normalized);
-                let size_penalty = ((source_key.w - target_key.w).abs()
-                    + (source_key.h - target_key.h).abs())
-                    * 0.03;
-                score += size_penalty;
-                if source_key.label == target_key.label {
-                    score *= 0.65;
-                }
-                if source_key.row == target_key.row && source_key.col == target_key.col {
-                    score *= 0.75;
-                }
-                if best
-                    .map(|(_, best_score)| score < best_score)
-                    .unwrap_or(true)
-                {
-                    best = Some((target_idx, score));
-                }
-            }
-            let (target_idx, score) = best?;
-            let threshold = if source.keys.len() == layout.keys.len() {
-                0.045
-            } else {
-                0.032
-            };
-            if score <= threshold {
-                used[target_idx] = true;
-                Some(target_idx)
-            } else {
-                None
-            }
-        })
-        .collect()
+    // Bound registration work on the GUI thread. Larger definitions remain
+    // available for explicit manual mapping, never an arbitrary partial guess.
+    if source.keys.len() > 256 || layout.keys.len() > 256 {
+        return vec![None; source.keys.len()];
+    }
+    let source_keys: Vec<_> = source.keys.iter().map(|key| {
+        let (x, y) = source_key_point(key);
+        physical_mapping::KeyGeometry { x, y, w: key.w, h: key.h, label: key.label.clone() }
+    }).collect();
+    let target_keys: Vec<_> = layout.keys.iter().map(|key| {
+        let (x, y) = target_key_point(key);
+        physical_mapping::KeyGeometry { x, y, w: key.w, h: key.h, label: key.label.clone() }
+    }).collect();
+    physical_mapping::match_keys(&source_keys, &target_keys)
 }
 
 fn universal_encoder_mapping(
     bundle: &EntLayoutFile,
     layout: &KeyboardLayout,
+    key_mapping: &[Option<usize>],
 ) -> Vec<Option<usize>> {
     let Some(source) = bundle.data.source_layout.as_ref() else {
-        let len = bundle_source_encoder_count(bundle);
-        return (0..len)
-            .map(|idx| (idx < layout.encoders.len()).then_some(idx))
-            .collect();
+        return vec![None; bundle_source_encoder_count(bundle)];
     };
-    let source_points: Vec<_> = source.encoders.iter().map(source_encoder_point).collect();
-    let target_points: Vec<_> = layout.encoders.iter().map(target_encoder_point).collect();
-    let (source_bounds, target_bounds) =
-        (points_bounds(&source_points), points_bounds(&target_points));
-    let mut used = vec![false; layout.encoders.len()];
-    source
-        .encoders
-        .iter()
-        .zip(source_points.iter().copied())
-        .map(|(source_encoder, source_point)| {
-            let normalized = normalize_point(source_point, source_bounds);
-            let mut best: Option<(usize, f32)> = None;
-            for (target_idx, target_encoder) in layout.encoders.iter().enumerate() {
-                if used[target_idx] || source_encoder.direction != target_encoder.direction {
-                    continue;
-                }
-                let target_normalized = normalize_point(target_points[target_idx], target_bounds);
-                let mut score = point_distance_squared(normalized, target_normalized);
-                if source_encoder.encoder_idx == target_encoder.encoder_idx {
-                    score *= 0.8;
-                }
-                if best
-                    .map(|(_, best_score)| score < best_score)
-                    .unwrap_or(true)
-                {
-                    best = Some((target_idx, score));
-                }
-            }
-            let (target_idx, score) = best?;
-            if score <= 0.05 {
-                used[target_idx] = true;
-                Some(target_idx)
-            } else {
-                None
-            }
-        })
-        .collect()
+    // Encoders are matched as physical groups, not as independent CW/CCW
+    // entries. Nearby matched keys anchor them to the same part of the board.
+    let source_groups: Vec<_> = source.encoders.iter().map(|e| e.encoder_idx)
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let target_groups: Vec<_> = layout.encoders.iter().map(|e| e.encoder_idx)
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let mut candidates = Vec::new();
+    for &source_group in &source_groups {
+        let Some(encoder) = source.encoders.iter().find(|e| e.encoder_idx == source_group) else { continue; };
+        let point = source_encoder_point(encoder);
+        let anchor = source.keys.iter().enumerate().filter_map(|(index, key)| {
+            let target = key_mapping.get(index).copied().flatten().and_then(|i| layout.keys.get(i))?;
+            let source_point = source_key_point(key);
+            let pitch = key.w.min(key.h).max(0.01);
+            let distance = point_distance_squared(point, source_point) / (pitch * pitch);
+            Some((distance, source_point, target_key_point(target), target.w.min(target.h) / pitch))
+        }).min_by(|a,b| a.0.total_cmp(&b.0));
+        let Some((distance, source_anchor, target_anchor, scale)) = anchor else { continue; };
+        if distance > 9.0 { continue; }
+        let predicted = (target_anchor.0 + (point.0 - source_anchor.0) * scale,
+            target_anchor.1 + (point.1 - source_anchor.1) * scale);
+        for &target_group in &target_groups {
+            let Some(target) = layout.encoders.iter().find(|e| e.encoder_idx == target_group) else { continue; };
+            let source_directions: std::collections::BTreeSet<_> = source.encoders.iter()
+                .filter(|e| e.encoder_idx == source_group).map(|e| e.direction).collect();
+            let target_directions: std::collections::BTreeSet<_> = layout.encoders.iter()
+                .filter(|e| e.encoder_idx == target_group).map(|e| e.direction).collect();
+            if source_directions != target_directions { continue; }
+            let pitch = target.w.min(target.h).max(0.01);
+            let score = point_distance_squared(predicted, target_encoder_point(target)) / (pitch * pitch);
+            if score <= 0.25 { candidates.push((score, source_group, target_group)); }
+        }
+    }
+    candidates.sort_by(|a,b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let mut result = vec![None; source.encoders.len()];
+    for &(score, source_group, target_group) in &candidates {
+        if candidates.iter().any(|&(other, s, t)| (s == source_group || t == target_group)
+            && (s,t) != (source_group,target_group) && other <= score + 0.08) { continue; }
+        for (index, encoder) in source.encoders.iter().enumerate().filter(|(_,e)| e.encoder_idx == source_group) {
+            result[index] = layout.encoders.iter().position(|target|
+                target.encoder_idx == target_group && target.direction == encoder.direction);
+        }
+    }
+    result
 }
 
 fn source_key_point(key: &EntLayoutSourceKey) -> (f32, f32) {

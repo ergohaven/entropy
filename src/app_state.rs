@@ -5788,6 +5788,8 @@ pub struct EntropyApp {
     /// device B that connected in the meantime.
     pub(crate) pending_entlayout_import_path: Option<(std::path::PathBuf, u64)>,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) cross_keyboard_import: Option<super::entlayout::CrossKeyboardImport>,
+    #[cfg(not(target_arch = "wasm32"))]
     /// An `.entlayout` import a Rynk board would lose part of, waiting for the
     /// user: the path and connection generation as pending, and what goes.
     pub(crate) entlayout_losses_prompt: Option<(std::path::PathBuf, u64, String)>,
