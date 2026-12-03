@@ -52,7 +52,7 @@ impl DeviceIdentity {
 
         serial_number.is_empty()
             && self.manufacturer == normalized_device_identity(&device.manufacturer)
-            && self.product_name == normalized_device_identity(&device.name)
+            && self.product_name == normalized_device_identity(device.storage_name())
     }
 }
 
@@ -94,6 +94,26 @@ fn describe_devices(devices: &[Device]) -> String {
 }
 
 impl Device {
+    /// Explicit firmware product marker, never inferred from USB or shared PID alone.
+    pub(crate) fn is_named_k03_qube(&self) -> bool {
+        self.product_id == 0x0070 && self.named_classic_qube().is_some()
+    }
+    /// Firmware markers are board-scoped; standalone shares these product IDs.
+    pub(crate) fn classic_qube_names(&self) -> Option<(&'static str, &'static str, &'static str)> {
+        let profile = self.classic_qube_profile()?;
+        Some((profile.caption, profile.storage, profile.asset?))
+    }
+    pub(crate) fn classic_qube_profile(&self) -> Option<&'static crate::qube_profile::QubeProfile> {
+        crate::qube_profile::classic_candidate(self.vendor_id, self.product_id, self.firmware, self.is_bluetooth_transport())
+    }
+    pub(crate) fn named_classic_qube(&self) -> Option<&'static str> {
+        self.classic_qube_profile().filter(|p| p.matches_caption(&self.name)).map(|p| p.caption)
+    }
+    /// Keep pre-rename user settings/cache namespaces, not transport diagnostics.
+    pub(crate) fn storage_name(&self) -> &str {
+        self.classic_qube_profile().filter(|p| p.matches_caption(&self.name))
+            .map_or(self.name.as_str(), |p| p.storage)
+    }
     /// The dedicated customization page implements only these two protocols.
     /// Other LCD/OLED devices keep their definition-driven settings routes;
     /// QSID numbers are firmware-local and cannot identify this protocol.
@@ -346,7 +366,7 @@ impl Device {
             product_id: self.product_id,
             serial_number: normalized_device_identity(&self.serial_number),
             manufacturer: normalized_device_identity(&self.manufacturer),
-            product_name: normalized_device_identity(&self.name),
+            product_name: normalized_device_identity(self.storage_name()),
             bluetooth: self.is_bluetooth_transport(),
         }
     }
@@ -371,11 +391,33 @@ impl Device {
             self.product_id,
             self.manufacturer,
             self.serial_number,
-            self.name
+            self.storage_name()
         )
     }
 
+    /// K03 standalone and Qube share VID/PID and the USB product string.
+    /// Only the connected board's explicit model metadata qualifies this label;
+    /// USB transport, screen capabilities and six encoders alone do not.
+    pub(crate) fn definition_product_name(&self, definition: &serde_json::Value) -> Option<&'static str> {
+        // The release asset is also present on descriptor-sharing half boards.
+        // Display fields are advertised only by the actual Qube dongle.
+        let qube_display = definition.get("settings").and_then(serde_json::Value::as_array)
+            .is_some_and(|groups| groups.iter().any(|group| {
+                group.get("name").and_then(serde_json::Value::as_str) == Some("Qube display")
+                    && group.get("fields").and_then(serde_json::Value::as_array)
+                        .is_some_and(|fields| [336, 337, 338].into_iter().all(|id| {
+                            fields.iter().any(|field| field.get("qsid").and_then(serde_json::Value::as_u64) == Some(id))
+                        }))
+            }));
+        let (caption, _, asset) = self.classic_qube_names()?;
+        (qube_display
+            && definition.pointer("/firmware/name").and_then(serde_json::Value::as_str) == Some("RMK")
+            && definition.pointer("/entropy/firmwareUpdate/asset").and_then(serde_json::Value::as_str) == Some(asset))
+            .then_some(caption)
+    }
+
     pub fn display_name_with_transport(&self, display_name: &str) -> String {
+        if let Some(caption) = self.named_classic_qube() { return caption.to_owned(); }
         // Keep the firmware-reported model name for storage and device identity,
         // but expose the short product name requested by the desktop UI.
         if self.vendor_id == ERGOHAVEN_VENDOR_ID {
@@ -393,7 +435,9 @@ impl Device {
         let display_name = display_name.trim();
         if self.is_bluetooth_transport() {
             format!("{display_name} (Bluetooth)")
-        } else if self.is_k04_qube() {
+        } else if self.is_k04_qube()
+            || self.classic_qube_names().is_some_and(|(caption, _, _)| display_name == caption)
+        {
             display_name.to_owned()
         } else {
             format!("{display_name} (USB)")

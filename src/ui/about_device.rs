@@ -418,12 +418,20 @@ fn device_about_rows(
             lang,
             "Устройство",
             "Product",
-            "USB product string",
-            "USB product string",
+            if info.definition_product_name.is_some() {
+                "Модель из дескриптора прошивки"
+            } else {
+                "USB product string"
+            },
+            if info.definition_product_name.is_some() {
+                "Model from the firmware board definition"
+            } else {
+                "USB product string"
+            },
             text_or_unknown(crate::device::product_display_name(
                 info.vendor_id,
                 info.product_id,
-                &info.product,
+                info.definition_product_name.unwrap_or(&info.product),
             )),
         ),
         match info.rynk {
@@ -873,7 +881,8 @@ impl EntropyApp {
 
         let title = about_title(
             lang,
-            crate::device::product_display_name(info.vendor_id, info.product_id, &info.product),
+            crate::device::product_display_name(info.vendor_id, info.product_id,
+                info.definition_product_name.unwrap_or(&info.product)),
         );
         let rows = device_about_rows(lang, &info, &self.firmware_update_check);
         let firmware_update_supported = info.firmware_update_target.is_some();
@@ -1176,6 +1185,19 @@ mod tests {
             asset,
             relation: VersionRelation::UpdateAvailable,
         })
+    }
+
+    #[test]
+    fn k03_qube_presentation_about_distinguishes_model_from_usb_metadata() {
+        let info = DeviceAboutInfo {
+            vendor_id: 0xE126, product_id: 0x0070,
+            product: "K:03".into(), definition_product_name: Some("K03 (Qube)"),
+            ..Default::default()
+        };
+        let rows = device_about_rows(crate::i18n::Language::English, &info, &FirmwareUpdateCheckState::Unsupported);
+        assert_eq!(rows[1].value, "K03 (Qube)");
+        assert_eq!(rows[1].tooltip, "Model from the firmware board definition");
+        assert_eq!(info.product, "K:03");
     }
 
     #[test]

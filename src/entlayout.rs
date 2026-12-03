@@ -7218,6 +7218,86 @@ mod tests {
     }
 
     #[test]
+    fn velvet_auto_layer_portable_legacy_roundtrip_and_exact_new_contract_guards() {
+        let old: serde_json::Value = serde_json::from_str(include_str!("ui/test_fixtures/velvet_named_qube_universal_definition.json")).unwrap();
+        let new: serde_json::Value = serde_json::from_str(include_str!("ui/test_fixtures/velvet_final_qube_definition.json")).unwrap();
+        let snapshot = |definition: &serde_json::Value, value: u16| {
+            let ids: Vec<u16> = definition["settings"].as_array().unwrap().iter()
+                .flat_map(|g| g["fields"].as_array().unwrap()).map(|f| f["qsid"].as_u64().unwrap() as u16).collect();
+            let mut app = module_app();
+            app.module_settings = EntropyApp::module_settings_from_definition(definition, &ids);
+            app.module_settings.values = app.module_settings.fields.iter()
+                .map(|field| (field.qsid,(field.min + value).min(field.max))).collect();
+            app.supported_qmk_settings = ids;
+            app.entlayout_portable_settings_snapshot()
+        };
+        let legacy = snapshot(&old,1); let target = snapshot(&new,0);
+        let plan = plan_entlayout_portable_settings_import(&legacy,&target,&[]);
+        assert_eq!(plan.compatible.len(),legacy.len());
+        assert_eq!(plan.report.incompatible,0); assert_eq!(plan.report.unsupported,0);
+        assert!(!plan.compatible.iter().any(|s| matches!(s.qsid,335|339)));
+        let source = snapshot(&new,1);
+        let plan = plan_entlayout_portable_settings_import(&source,&target,&[]);
+        assert_eq!(plan.compatible.len(),source.len());
+        for id in [334,335,339] { assert_eq!(plan.compatible.iter().filter(|s|s.qsid==id).count(),1); }
+        let old_target = snapshot(&old,0);
+        let back = plan_entlayout_portable_settings_import(&source,&old_target,&[]);
+        assert_eq!(back.report.unsupported,2); assert_eq!(back.report.incompatible,0);
+        let mut malformed = new.clone();
+        for g in malformed["settings"].as_array_mut().unwrap() { for f in g["fields"].as_array_mut().unwrap() { if f["qsid"]==339 { f["max"]=99.into(); } } }
+        let malformed = snapshot(&malformed,0);
+        let bad = plan_entlayout_portable_settings_import(&source,&malformed,&[]);
+        assert_eq!(bad.report.incompatible,1);
+        assert!(!bad.compatible.iter().any(|s|s.qsid==339));
+    }
+
+    #[test]
+    fn k03_qube_global_preset_contract_rejects_legacy_slots_and_roundtrips_new_owner() {
+        let old:serde_json::Value=serde_json::from_str(include_str!("ui/test_fixtures/k03_qube_definition.json")).unwrap();
+        let new:serde_json::Value=serde_json::from_str(include_str!("ui/test_fixtures/k03_qube_global_definition.json")).unwrap();
+        let snapshot=|definition:&serde_json::Value,ids:Vec<u16>,value:u16| {
+            let mut app=module_app();app.module_settings=EntropyApp::module_settings_from_definition(definition,&ids);
+            app.module_settings.values=ids.iter().map(|id|(*id,value)).collect();app.supported_qmk_settings=ids;app.entlayout_portable_settings_snapshot()
+        };
+        let legacy=snapshot(&old,(341..352).step_by(2).collect(),3);
+        assert_eq!(legacy.len(),6);
+        let target=snapshot(&new,vec![352],0);assert_eq!(target.len(),1);
+        let old_plan=plan_entlayout_portable_settings_import(&legacy,&target,&[]);
+        assert!(old_plan.compatible.is_empty());assert_eq!(old_plan.report.unsupported,6);
+        let source=snapshot(&new,vec![352],4);
+        let plan=plan_entlayout_portable_settings_import(&source,&target,&[]);
+        assert_eq!(plan.compatible.len(),1);assert_eq!(plan.compatible[0].qsid,352);assert_eq!(plan.compatible[0].value,4);
+        let same=plan_entlayout_portable_settings_import(&source,&source,&[]);assert!(same.compatible.is_empty());assert_eq!(same.report.imported,1);
+        let mut malformed_definition=new.clone();
+        malformed_definition["settings"].as_array_mut().unwrap().iter_mut().find(|g|g["name"]=="Encoders").unwrap()["fields"][0]["variants"].as_array_mut().unwrap().reverse();
+        let malformed=snapshot(&malformed_definition,vec![352],0);
+        let bad=plan_entlayout_portable_settings_import(&source,&malformed,&[]);assert!(bad.compatible.is_empty());assert_eq!(bad.report.incompatible,1);
+    }
+
+    #[test]
+    fn imperial_qube_global_preset_contract_rejects_legacy_slots_and_roundtrips_new_owner() {
+        let old:serde_json::Value=serde_json::from_str(include_str!("ui/test_fixtures/imperial_qube_definition.json")).unwrap();
+        let new:serde_json::Value=serde_json::from_str(include_str!("ui/test_fixtures/imperial_qube_global_definition.json")).unwrap();
+        let snapshot=|definition:&serde_json::Value,ids:Vec<u16>,value:u16| {
+            let mut app=module_app();app.module_settings=EntropyApp::module_settings_from_definition(definition,&ids);
+            app.module_settings.values=ids.iter().map(|id|(*id,value)).collect();app.supported_qmk_settings=ids;app.entlayout_portable_settings_snapshot()
+        };
+        let legacy=snapshot(&old,(341..344).step_by(2).collect(),3);
+        assert_eq!(legacy.len(),2);
+        let target=snapshot(&new,vec![352],0);assert_eq!(target.len(),1);
+        let old_plan=plan_entlayout_portable_settings_import(&legacy,&target,&[]);
+        assert!(old_plan.compatible.is_empty());assert_eq!(old_plan.report.unsupported,2);
+        let source=snapshot(&new,vec![352],4);
+        let plan=plan_entlayout_portable_settings_import(&source,&target,&[]);
+        assert_eq!(plan.compatible.len(),1);assert_eq!(plan.compatible[0].qsid,352);assert_eq!(plan.compatible[0].value,4);
+        let same=plan_entlayout_portable_settings_import(&source,&source,&[]);assert!(same.compatible.is_empty());assert_eq!(same.report.imported,1);
+        let mut malformed_definition=new.clone();
+        malformed_definition["settings"].as_array_mut().unwrap().iter_mut().find(|g|g["name"]=="Encoders").unwrap()["fields"][0]["variants"].as_array_mut().unwrap().reverse();
+        let malformed=snapshot(&malformed_definition,vec![352],0);
+        let bad=plan_entlayout_portable_settings_import(&source,&malformed,&[]);assert!(bad.compatible.is_empty());assert_eq!(bad.report.incompatible,1);
+    }
+
+    #[test]
     fn entlayout_module_snapshot_exports_loaded_k04_both_sides() {
         let definition: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/k04-vial-b4709ab9.json")).unwrap();

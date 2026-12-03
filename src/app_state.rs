@@ -656,6 +656,9 @@ pub(crate) enum MacroExtKeycodesDisabledReason {
 pub(crate) struct DeviceAboutInfo {
     pub(crate) manufacturer: String,
     pub(crate) product: String,
+    /// Presentation only, qualified by the connected board definition.
+    /// Never replaces the bus product string or name-based storage keys.
+    pub(crate) definition_product_name: Option<&'static str>,
     pub(crate) vendor_id: u16,
     pub(crate) product_id: u16,
     pub(crate) path: String,
@@ -2041,6 +2044,7 @@ pub(crate) struct ModuleSettingsGroup {
 
 impl ModuleSettingsGroup {
     pub(crate) fn is_global_encoder_settings(&self) -> bool {
+        if self.is_k03_global_encoder_step() { return true; }
         self.kind == ModuleSettingsGroupKind::Other
             && self.title.eq_ignore_ascii_case("Encoders")
             && self.fields.len() == 2
@@ -2050,6 +2054,14 @@ impl ModuleSettingsGroup {
                         && field.kind == ModuleSettingKind::Select
                 })
             })
+    }
+
+    pub(crate) fn is_k03_global_encoder_step(&self) -> bool {
+        self.kind == ModuleSettingsGroupKind::Other && self.title == "Encoders"
+            && self.fields.len() == 1 && self.fields[0].qsid == 352
+            && self.fields[0].title == "Encoder steps"
+            && self.fields[0].kind == ModuleSettingKind::Select && self.fields[0].width == 1
+            && self.fields[0].variants == ["1", "2", "3", "4", "5", "6", "7", "8"]
     }
 
     pub(crate) fn module_selector_field(&self) -> Option<&ModuleSettingField> {
