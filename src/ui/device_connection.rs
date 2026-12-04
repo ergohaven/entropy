@@ -215,6 +215,10 @@ impl EntropyApp {
         }
         self.selected_device = None;
         self.clear_connected_keyboard_state("");
+        // Explicit device selection leaves the previously open settings page.
+        // Keep the offline profile library, but return navigation to connection.
+        self.settings_tab = SettingsTab::AppSettings;
+        self.main_menu_tab = MainMenuTab::Keyboard;
         self.connect_state = ConnectState::SelectingDevice;
         self.start_device_scan();
     }
