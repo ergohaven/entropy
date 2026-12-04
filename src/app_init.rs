@@ -299,6 +299,7 @@ impl EntropyApp {
             import_report_title: String::new(),
             import_report_body: String::new(),
             pending_entlayout_import_path: None,
+            cross_keyboard_import: None,
             entlayout_losses_prompt: None,
             entlayout_losses_accepted: None,
             pending_file_dialog: None,

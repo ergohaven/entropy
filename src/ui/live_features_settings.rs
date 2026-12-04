@@ -437,6 +437,7 @@ mod tests {
             encoders: Vec::new(),
             layers: Vec::new(),
             encoder_layers: Vec::new(),
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: Vec::new(),
             custom_keycodes: vec![crate::keyboard::CustomKeycode {
                 name: "LG_SYNC".to_owned(),

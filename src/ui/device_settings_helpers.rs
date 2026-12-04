@@ -2073,7 +2073,7 @@ impl EntropyApp {
                             layout: board.layout && self.app_settings.layout_sync_enabled,
                             media: board.media,
                         };
-                        if mode.is_empty() {
+                        if mode.is_empty() && !self.app_settings.application_layouts.keys().any(|k| k.starts_with("rynk-")) {
                             continue;
                         }
                         let mut board_open = opens
@@ -2093,7 +2093,7 @@ impl EntropyApp {
             if !self.app_settings.layout_sync_enabled {
                 mode.layout = false;
             }
-            if !mode.is_empty() {
+            if !mode.is_empty() || link.board().info.caps & rmk_types_rynk::protocol::rynk::ergohaven::caps::APPLICATION_LAYOUTS != 0 {
                 desired.insert(device.path.clone(), (link, mode));
             }
         }
@@ -2153,11 +2153,11 @@ impl EntropyApp {
             .iter()
             .position(|known| known.identity.matches(device));
         match index {
-            Some(index) if mode.is_empty() => {
+            Some(index) if mode.is_empty() && !session_link.is_some_and(|l| l.board().info.caps & rmk_types_rynk::protocol::rynk::ergohaven::caps::APPLICATION_LAYOUTS != 0) => {
                 boards.remove(index);
             }
             Some(index) if boards[index] != board => boards[index] = board,
-            None if !mode.is_empty() => boards.push(board),
+            None if !mode.is_empty() || session_link.is_some_and(|l| l.board().info.caps & rmk_types_rynk::protocol::rynk::ergohaven::caps::APPLICATION_LAYOUTS != 0) => boards.push(board),
             _ => return,
         }
         save_app_settings(&self.app_settings);
@@ -3029,6 +3029,7 @@ mod tests {
                 .collect(),
             layers: Vec::new(),
             encoder_layers: Vec::new(),
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: Vec::new(),
             custom_keycodes: Vec::new(),
             layout_options: Vec::new(),

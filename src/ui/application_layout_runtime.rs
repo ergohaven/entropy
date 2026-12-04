@@ -106,6 +106,10 @@ impl EntropyApp {
             let info = self.device_about_info.as_ref().filter(|info| info.supports_application_layouts
                 && info.path == device.path && info.vendor_id == device.vendor_id && info.product_id == device.product_id)?;
             let geometry = info.application_layout_geometry.or_else(|| device.application_layout_protocol_version().and_then(Geometry::legacy))?;
+            if device.firmware == FirmwareProtocol::Rynk {
+                return (geometry.native() && geometry.valid()
+                    && self.layout.as_ref().and_then(Geometry::for_layout) == Some(geometry)).then_some(geometry);
+            }
             return (geometry.valid() && Some(geometry.version()) == device.application_layout_protocol_version()
                 && (!geometry.matrix() || self.layout.as_ref().and_then(Geometry::for_layout) == Some(geometry))).then_some(geometry);
         }
@@ -113,6 +117,7 @@ impl EntropyApp {
         let saved = self.app_settings.application_layouts.get(key)?.geometry;
         if let Some(g) = saved.filter(|g| g.valid()) {
             let namespace_matches = match g.version() {
+                10 => key.starts_with("rynk-"),
                 9 => ["-phenom-0052", "-phenom-0053", "-phenom-0054"].iter().any(|s| key.ends_with(s)),
                 8 => key.ends_with("-sm62") || key.contains("-sm62-owner-"),
                 7 => self.app_settings.last_application_layout_device_name.as_deref().is_some_and(is_macropad_profile_device_name),
@@ -127,6 +132,12 @@ impl EntropyApp {
     }
 
     fn connected_application_layout_device_key(&self) -> Option<String> {
+        if let Some(_device) = self.selected_device.and_then(|i| self.device_manager.devices().get(i))
+            .filter(|d| d.firmware == FirmwareProtocol::Rynk) {
+            self.application_layout_target_geometry()?;
+            let info = self.device_about_info.as_ref()?;
+            return Some(format!("rynk-{:016x}", info.keyboard_id));
+        }
         let device = self
             .selected_device
             .and_then(|index| self.device_manager.devices().get(index))
@@ -353,6 +364,9 @@ impl EntropyApp {
         let geometry = self.application_layout_target_geometry();
         let seed = self.layout.as_ref()
             .map(|layout| self.application_layer_seed(layout));
+        let native_seed = self.layout.as_ref().and_then(Self::native_application_layers);
+        let native_names = self.layout.as_ref().map(|l| l.layer_names.clone());
+        let native_library = key.clone();
         let settings = self.app_settings.application_layouts.entry(key).or_insert_with(|| {
             let mut settings = crate::application_layouts::DeviceApplicationLayouts::default();
             if let Some(seed) = seed {
@@ -361,6 +375,12 @@ impl EntropyApp {
             settings
         });
         if let Some(geometry) = geometry { settings.geometry = Some(geometry); }
+        if let Some(native) = native_seed {
+            let default = settings.layouts.get_mut(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID).unwrap();
+            default.native_layers = native;
+            default.native_library = Some(native_library);
+            if let Some(names) = native_names { default.layer_names = names; }
+        }
         Some(settings)
     }
 
@@ -547,7 +567,7 @@ impl EntropyApp {
         #[cfg(not(target_arch = "wasm32"))]
         if layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID
             && layer < self.layer_count
-            && self.firmware == FirmwareProtocol::Vial
+            && matches!(self.firmware, FirmwareProtocol::Vial | FirmwareProtocol::Rynk)
             && self.connected_application_layout_device_key().as_ref() == Some(&device_key)
             && self
                 .editing_layer_generation
@@ -630,6 +650,26 @@ impl EntropyApp {
         layers
     }
 
+    pub(super) fn native_application_layers(layout: &KeyboardLayout) -> Option<Vec<Vec<crate::keyboard::KeyBinding>>> {
+        let g = crate::application_layouts::ApplicationLayoutGeometry::for_layout(layout).filter(|g| g.native())?;
+        if layout.layers.len() != 16 || layout.native_matrix_layers.len() != 16 { return None; }
+        let keys = usize::from(g.rows()) * usize::from(g.cols());
+        let mut layers = Vec::with_capacity(16);
+        for layer in 0..16 {
+            let mut values = layout.native_matrix_layers.get(layer)?.clone();
+            if values.len() != keys { return None; }
+            values.resize(g.controls(), crate::keyboard::KeyBinding::default());
+            for (i, key) in layout.keys.iter().enumerate() {
+                values[g.key(key.row, key.col)?] = *layout.layers.get(layer)?.get(i)?;
+            }
+            for (i, e) in layout.encoders.iter().enumerate() {
+                values[g.encoder(e.encoder_idx, e.direction)?] = layout.get_encoder_binding(layer, i);
+            }
+            layers.push(values);
+        }
+        Some(layers)
+    }
+
     pub(super) fn application_layout_rendered_copy_for_profile(
         layout: &KeyboardLayout,
         profile: Option<&crate::application_layouts::ApplicationLayout>,
@@ -639,10 +679,12 @@ impl EntropyApp {
             return rendered;
         };
         let Some(geometry) = crate::application_layouts::ApplicationLayoutGeometry::for_layout(layout) else { return rendered; };
+        if geometry.native() && profile.id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID { return rendered; }
         let controls = geometry.controls();
         // Old persisted profiles may predate the import geometry fence. Refuse
         // the whole incompatible overlay rather than panic or partially map it.
-        if profile.layers.len() != crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT
+        if (!profile.native_layers.is_empty() && (profile.native_layers.len() != 16 || profile.native_layers.iter().any(|l| l.len() != controls)))
+            || profile.layers.len() != crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT
             || profile.layers.iter().any(|layer| layer.len() != controls)
             || (!geometry.presets() && profile.encoder_stacks.iter().any(|stack| !stack.is_empty()))
         {
@@ -657,7 +699,7 @@ impl EntropyApp {
                     rendered.set_key_binding(
                         layer,
                         key_index,
-                        crate::keyboard::KeyBinding::Vial(keycodes[control]),
+                        profile.binding(layer, control).unwrap_or(crate::keyboard::KeyBinding::Vial(keycodes[control])),
                     );
                 }
             }
@@ -665,7 +707,7 @@ impl EntropyApp {
                 if let Some(control) =
                     Self::application_control_for_encoder(&rendered, visual_index)
                 {
-                    rendered.set_encoder_keycode(layer, visual_index, keycodes[control]);
+                    rendered.set_encoder_binding(layer, visual_index, profile.binding(layer, control).unwrap_or(keycodes[control].into()));
                 }
             }
         }
@@ -730,6 +772,7 @@ impl EntropyApp {
         keycodes: &[u16],
     ) -> super::layer_operations::LayerSnapshot {
         super::layer_operations::LayerSnapshot {
+            native_encoder_bindings: Vec::new(),
             keycodes: layout
                 .keys
                 .iter()
@@ -757,6 +800,7 @@ impl EntropyApp {
     /// profile. Only an explicit Entropy edit may write a layer back.
     #[cfg(not(target_arch = "wasm32"))]
     fn maybe_sync_default_application_layout_to_device(&mut self) {
+        if self.rynk_board_connected() { return; }
         if self.hid_device.is_none() || !self.deferred_device_load.all_layers_ready() {
             return;
         }
@@ -881,8 +925,7 @@ impl EntropyApp {
         let control = Self::application_control_for_key(layout, key_index)?;
         self.application_layout_settings()
             .and_then(|settings| settings.active_layout())
-            .and_then(|profile| profile.layers.get(self.selected_layer))
-            .map(|keycodes| crate::keyboard::KeyBinding::Vial(keycodes[control]))
+            .and_then(|profile| profile.binding(self.selected_layer, control))
     }
 
     pub(super) fn application_layout_current_encoder_keycode(
@@ -912,6 +955,52 @@ impl EntropyApp {
         Some(self.assign_application_layout_control(self.selected_layer, control, keycode))
     }
 
+    pub(super) fn assign_application_layout_binding(&mut self, key_index: usize, binding: crate::keyboard::KeyBinding) -> Option<bool> {
+        if !self.application_layout_editor_active { return None; }
+        if !self.rynk_board_connected() {
+            return match binding { crate::keyboard::KeyBinding::Vial(code) => self.assign_application_layout_key(key_index, code), _ => Some(false) };
+        }
+        if self.rynk_board_connected() && self.application_layout_settings().is_none_or(|s| s.active_layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) {
+            return None;
+        }
+        let control = Self::application_control_for_key(self.layout.as_ref()?, key_index)?;
+        Some(self.assign_application_layout_binding_control(self.selected_layer, control, binding))
+    }
+
+    fn assign_application_layout_binding_control(&mut self, layer: usize, control: usize, binding: crate::keyboard::KeyBinding) -> bool {
+        let previous = self.application_layout_control_undo_state(layer, control);
+        let changed = self.application_layout_settings_mut()
+            .and_then(|s| s.layouts.get_mut(&s.active_layout_id))
+            .is_some_and(|p| p.set_binding(layer, control, binding));
+        if changed {
+            if let Some(undo) = previous { self.undo_stack.push(undo); }
+            save_app_settings(&self.app_settings);
+        }
+        true
+    }
+
+    pub(super) fn assign_application_layout_encoder_binding(&mut self, visual_index: usize, binding: crate::keyboard::KeyBinding) -> Option<bool> {
+        if !self.application_layout_editor_active { return None; }
+        if !self.rynk_board_connected() {
+            return match binding { crate::keyboard::KeyBinding::Vial(code) => self.assign_application_layout_encoder(visual_index, code), _ => Some(false) };
+        }
+        if self.rynk_board_connected() && self.application_layout_settings().is_none_or(|s| s.active_layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) {
+            if !matches!(binding, crate::keyboard::KeyBinding::Vial(_)) {
+                self.status_msg = "Native encoder actions can be edited in application profiles; Default was not changed".into();
+                return Some(false);
+            }
+            return None;
+        }
+        let control = Self::application_control_for_encoder(self.layout.as_ref()?, visual_index)?;
+        Some(self.assign_application_layout_binding_control(self.selected_layer, control, binding))
+    }
+
+    pub(super) fn application_layout_current_encoder_binding(&self, visual_index: usize) -> Option<crate::keyboard::KeyBinding> {
+        if !self.application_layout_editor_active { return None; }
+        let control = Self::application_control_for_encoder(self.layout.as_ref()?, visual_index)?;
+        self.application_layout_settings()?.active_layout()?.binding(self.selected_layer, control)
+    }
+
     pub(super) fn assign_application_layout_encoder(
         &mut self,
         visual_index: usize,
@@ -920,6 +1009,7 @@ impl EntropyApp {
         if !self.application_layout_editor_active {
             return None;
         }
+        if self.rynk_board_connected() && self.application_layout_settings().is_none_or(|s| s.active_layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) { return None; }
         let control = Self::application_control_for_encoder(self.layout.as_ref()?, visual_index)?;
         Some(self.assign_application_layout_control(self.selected_layer, control, keycode))
     }
@@ -968,12 +1058,7 @@ impl EntropyApp {
         let device_key = self.application_layout_device_key()?;
         let settings = self.app_settings.application_layouts.get(&device_key)?;
         let layout_id = settings.active_layout_id.clone();
-        let old_keycode = *settings
-            .layouts
-            .get(&layout_id)?
-            .layers
-            .get(layer)?
-            .get(control)?;
+        let old_keycode = settings.layouts.get(&layout_id)?.binding(layer, control)?;
         Some(UndoAction::ApplicationLayoutControl {
             device_key,
             layout_id,
@@ -989,7 +1074,7 @@ impl EntropyApp {
         layout_id: &str,
         layer: usize,
         control: usize,
-        old_keycode: u16,
+        old_keycode: crate::keyboard::KeyBinding,
     ) {
         #[cfg(not(target_arch = "wasm32"))]
         self.refresh_application_layout_edit_owners(device_key);
@@ -998,7 +1083,7 @@ impl EntropyApp {
             .application_layouts
             .get_mut(device_key)
             .and_then(|settings| settings.layouts.get_mut(layout_id))
-            .is_some_and(|layout| layout.set_keycode(layer, control, old_keycode));
+            .is_some_and(|layout| layout.set_binding(layer, control, old_keycode));
         if changed {
             save_app_settings(&self.app_settings);
         }
@@ -1006,7 +1091,7 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn application_layout_bridge_connected(&self) -> bool {
-        self.qmk_hid_hosts.values().any(|bridge| {
+        self.rynk_hosts.values().any(|b| b.supports_application_layouts()) || self.qmk_hid_hosts.values().any(|bridge| {
             device_supports_application_layouts(bridge.device())
                 && self
                     .device_manager
@@ -1178,15 +1263,24 @@ impl EntropyApp {
         {
             self.application_layout_manual_override = None;
         }
+        for (path, bridge) in &self.rynk_hosts {
+            if bridge.supports_application_layouts() && self.device_manager.devices().iter().any(|d| d.path == *path && d.firmware == FirmwareProtocol::Rynk) {
+                let key = bridge.application_layout_device_key();
+                if self.app_settings.application_layouts.contains_key(&key) { device_keys.insert(key); }
+            }
+        }
         for device_key in device_keys {
             let selected = selected_key.as_ref() == Some(&device_key);
             let geometry = if selected { self.application_layout_target_geometry() } else {
                 self.qmk_hid_hosts.values().find(|b| b.application_layout_device_key() == Some(device_key.as_str()))
                     .and_then(|b| b.application_layout_geometry())
+                    .or_else(|| self.app_settings.application_layouts.get(&device_key).and_then(|s| s.geometry).filter(|g| g.native()))
             };
             let seed = selected
                 .then(|| self.layout.as_ref().map(|layout| self.application_layer_seed(layout)))
                 .flatten();
+            let native_seed = selected.then(|| self.layout.as_ref().and_then(Self::native_application_layers)).flatten();
+            let native_names = selected.then(|| self.layout.as_ref().map(|l| l.layer_names.clone())).flatten();
             let foreground_status = self.application_discovery.foreground_status.clone();
             let manual_override_active = self
                 .application_layout_manual_override
@@ -1221,7 +1315,18 @@ impl EntropyApp {
                 persist |= settings.provision_builtin_presets(installed_presets.as_ref().ok());
                 persist |=
                     settings.enrich_application_identities(&self.application_discovery.available);
-                if let Some(seed) = seed {
+                if let Some(native) = native_seed {
+                    let default = settings.layouts.get_mut(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID).unwrap();
+                    if default.native_layers != native { default.native_layers = native.clone(); persist = true; }
+                    if default.native_library.as_ref() != Some(&device_key) { default.native_library = Some(device_key.clone()); persist = true; }
+                    if let Some(names) = native_names { if default.layer_names != names { default.layer_names = names; persist = true; } }
+                    for profile in settings.layouts.values_mut().filter(|p| p.id != crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) {
+                        if profile.seed_native_layers(&native) {
+                            profile.native_library = Some(device_key.clone()); persist = true;
+                        }
+                    }
+                }
+                if let Some(seed) = seed.filter(|_| !geometry.is_some_and(|g| g.native())) {
                     for layout in settings.layouts.values_mut() {
                         if !settings.device_raw_profiles.contains_key(&layout.id) {
                             persist |= layout.seed_unset_keycodes(seed.clone());
@@ -1261,7 +1366,7 @@ impl EntropyApp {
                         && layout.id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID
                     {
                         crate::application_layouts::ApplicationLayoutSnapshot::firmware_default()
-                    } else if geometry.is_some_and(|g| if g.matrix() { !g.complete(&layout.layers) } else { g.version() == 8 && layout.layers.iter().any(|l|l.contains(&crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE)) }) && prepared.device_identity.is_none() {
+                    } else if geometry.is_some_and(|g| if g.native() { layout.native_layers.len() != 16 || layout.native_layers.iter().any(|l| l.len() != g.controls()) } else if g.matrix() { !g.complete(&layout.layers) } else { g.version() == 8 && layout.layers.iter().any(|l|l.contains(&crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE)) }) && prepared.device_identity.is_none() {
                         crate::application_layouts::ApplicationLayoutSnapshot::firmware_default()
                     } else {
                         prepared
@@ -1300,6 +1405,15 @@ impl EntropyApp {
                 }
             }
 
+            for (path, bridge) in &self.rynk_hosts {
+                if bridge.supports_application_layouts() && bridge.application_layout_device_key() == device_key
+                    && self.device_manager.devices().iter().any(|d| d.path == *path && d.firmware == FirmwareProtocol::Rynk) {
+                    if let Some(g) = geometry.filter(|g| g.native()) {
+                        bridge.publish_application_layout(snapshot.clone(), g);
+                        if let Some(error) = bridge.application_layout_error() { self.status_msg = error; }
+                    }
+                }
+            }
             for bridge in self.qmk_hid_hosts.values().filter(|bridge| {
                 bridge.supports_application_layouts()
                     && bridge.application_layout_device_key() == Some(device_key.as_str())
@@ -1718,6 +1832,7 @@ mod tests {
                 .map(|_| vec![crate::keyboard::KeyBinding::Vial(0x0027)])
                 .collect(),
             encoder_layers: Vec::new(),
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: crate::application_layouts::default_layer_names(),
             custom_keycodes: Vec::new(),
             layout_options: Vec::new(),

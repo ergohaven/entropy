@@ -106,7 +106,11 @@ impl RynkSession {
         direction: u8,
         keycode: u16,
     ) -> Result<()> {
-        let action = keycode::binding_action(KeyBinding::Vial(keycode))?;
+        self.set_encoder_binding(layer, idx, direction, KeyBinding::Vial(keycode))
+    }
+
+    pub(crate) fn set_encoder_binding(&self, layer: u8, idx: u8, direction: u8, binding: KeyBinding) -> Result<()> {
+        let action = keycode::binding_action(binding)?;
         keycode::check_magic_action(action, self.magic_keycodes())?;
         self.link.run(move |client| {
             let request = GetEncoderRequest {

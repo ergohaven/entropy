@@ -256,7 +256,9 @@ jobs:
         run: python3 scripts/release_candidate.py fetch --run-id "${{ needs.plan.outputs.candidate_run_id }}" --artifact-id "${{ needs.plan.outputs.candidate_artifact_id }}" --output "$RUNNER_TEMP/candidate"
       - name: Verify and stage the unchanged public file inventory
         run: python3 scripts/release_candidate.py stage --candidate "$RUNNER_TEMP/candidate" --output dist/release
-      - name: Verify stored draft bytes, publish and read back public downloads
+      - name: Publish and verify public downloads, then update Homebrew
         env:
           GH_TOKEN: ${{ secrets.ERGOHAVEN_RELEASE_TOKEN }}
-        run: python3 scripts/release_candidate.py publish --candidate "$RUNNER_TEMP/candidate"
+        run: |
+          python3 scripts/release_candidate.py publish --candidate "$RUNNER_TEMP/candidate"
+          python3 scripts/update_homebrew.py --tag "${{ needs.plan.outputs.tag }}" --publish

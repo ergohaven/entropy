@@ -741,6 +741,7 @@ mod tests {
                 key_conditions.len()
             ]],
             encoder_layers: vec![vec![0; 2]],
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: vec![],
             custom_keycodes: vec![],
             layout_options: vec![],

@@ -8,7 +8,7 @@ impl EntropyApp {
         }
 
         if let Some(binding) = self.keycode_picker.result.take() {
-            let native_target_supported = if self.application_layout_editor_active
+            let native_target_supported = if (self.application_layout_editor_active && !self.rynk_board_connected())
                 || self.key_override_pick_target.is_some()
                 || self.alt_repeat_pick_target.is_some()
             {
@@ -19,7 +19,7 @@ impl EntropyApp {
                         self.keycode_picker.supports_rmk_native_combo_output
                     }
                     Some((_, ComboPickField::Trigger(_))) => false,
-                    None => self.selected_key.is_some(),
+                    None => self.selected_key.is_some() || (self.rynk_board_connected() && self.application_layout_editor_active && self.selected_encoder.is_some()),
                 }
             };
             if binding.is_vial_native() && !native_target_supported {
@@ -80,7 +80,9 @@ impl EntropyApp {
             } else if let Some((layer, encoder_visual_idx)) = self.selected_encoder {
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.application_layout_editor_active {
-                    self.assign_application_layout_encoder(encoder_visual_idx, kc_value);
+                    if self.assign_application_layout_encoder_binding(encoder_visual_idx, binding).is_none() {
+                        self.assign_encoder_keycode(ctx, layer, encoder_visual_idx, kc_value);
+                    }
                 } else if !self.assign_encoder_keycode(ctx, layer, encoder_visual_idx, kc_value) {
                     self.keycode_picker.result = Some(binding);
                     return;
@@ -95,7 +97,9 @@ impl EntropyApp {
             } else if let Some((layer, ki)) = self.selected_key {
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.application_layout_editor_active {
-                    self.assign_application_layout_key(ki, kc_value);
+                    if self.assign_application_layout_binding(ki, binding).is_none() {
+                        self.assign_key_binding(ctx, layer, ki, binding);
+                    }
                 } else if !self.assign_key_binding(ctx, layer, ki, binding) {
                     self.keycode_picker.result = Some(binding);
                     return;
@@ -201,6 +205,7 @@ impl EntropyApp {
     ) {
         let current_binding = key_target
             .and_then(|key_index| self.application_layout_current_key_binding(key_index))
+            .or_else(|| encoder_target.and_then(|i| self.application_layout_current_encoder_binding(i)))
             .or_else(|| {
                 self.layout.as_ref().and_then(|layout| {
                     key_target
@@ -223,7 +228,8 @@ impl EntropyApp {
         self.keycode_picker.open = true;
         self.keycode_picker.result = None;
         self.keycode_picker
-            .rmk_native_key_actions_allowed_for_target = key_target.is_some();
+            .rmk_native_key_actions_allowed_for_target = key_target.is_some()
+                || (self.rynk_board_connected() && self.application_layout_editor_active && encoder_target.is_some());
         self.keycode_picker.reset_search();
         self.keycode_picker.layer_names = if self.application_layout_editor_active {
             self.application_layout_editor_layer_names()
@@ -475,7 +481,7 @@ impl EntropyApp {
         ki: usize,
         binding: crate::keyboard::KeyBinding,
     ) -> bool {
-        if let Some(assigned) = self.assign_application_layout_key(ki, binding.vial_keycode()) {
+        if let Some(assigned) = self.assign_application_layout_binding(ki, binding) {
             return assigned;
         }
         self.assign_key_binding_with_mode(ctx, layer, ki, binding, false)
@@ -783,7 +789,7 @@ impl EntropyApp {
                     .and_then(|settings| settings.layouts.get_mut(&layout_id))
                 {
                     for (control, keycode) in old_keycodes.into_iter().enumerate() {
-                        profile.set_keycode(layer, control, keycode);
+                        profile.set_binding(layer, control, keycode);
                     }
                     save_app_settings(&self.app_settings);
                     self.refresh_layer_picker_content_flags();
@@ -1221,6 +1227,7 @@ mod tests {
                 .collect(),
             layers: vec![keycodes.iter().copied().map(Into::into).collect()],
             encoder_layers: vec![encoder_keycodes.to_vec()],
+            native_encoder_layers: Vec::new(), native_matrix_layers: Vec::new(),
             layer_names: vec![],
             custom_keycodes: vec![],
             layout_options: vec![],
@@ -1407,6 +1414,7 @@ mod tests {
                     crate::keyboard::KeyBinding::Vial(0x0008),
                 ],
                 encoder_keycodes: vec![],
+                native_encoder_bindings: Vec::new(),
             },
             "layer_actions.paste",
         );

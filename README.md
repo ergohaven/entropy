@@ -88,6 +88,25 @@ launching the app.
 
 ### macOS installation and updates
 
+With Homebrew, install the app from Ergohaven's tap:
+
+```sh
+brew install --cask ergohaven/tap/entropy
+```
+
+Homebrew selects the Apple Silicon or Intel DMG automatically. To update, quit
+Entropy with **⌘Q**, then run:
+
+```sh
+brew update
+brew upgrade --cask ergohaven/tap/entropy
+```
+
+Homebrew does not bypass Gatekeeper. If macOS blocks the first launch, follow
+the **Open Anyway** instructions below. Existing layouts and settings are kept.
+
+For a manual installation:
+
 Use `macos-arm64` for Apple Silicon or `macos-x86_64` for Intel. Self-signing
 preserves the app's permission identity across updates; it does **not** remove
 Gatekeeper warnings or provide Apple notarization.

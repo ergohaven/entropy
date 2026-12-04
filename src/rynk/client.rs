@@ -444,7 +444,7 @@ impl<T: RynkTransport> RynkClient<T> {
             });
         }
         let revision = client.probe_revision()?;
-        if revision != ERGOHAVEN_RYNK_REVISION {
+        if !matches!(revision, 2 | 3) {
             return Err(RynkClientError::RevisionMismatch {
                 board: Some(revision),
                 host: ERGOHAVEN_RYNK_REVISION,

@@ -3834,14 +3834,14 @@ pub(super) enum UndoAction {
         device_key: String,
         layout_id: String,
         layer: usize,
-        old_keycodes: Vec<u16>,
+        old_keycodes: Vec<crate::keyboard::KeyBinding>,
     },
     ApplicationLayoutControl {
         device_key: String,
         layout_id: String,
         layer: usize,
         control: usize,
-        old_keycode: u16,
+        old_keycode: crate::keyboard::KeyBinding,
     },
     Key {
         layer: usize,
@@ -5787,6 +5787,8 @@ pub struct EntropyApp {
     /// the firmware write so an import picked for device A is not applied to a
     /// device B that connected in the meantime.
     pub(crate) pending_entlayout_import_path: Option<(std::path::PathBuf, u64)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) cross_keyboard_import: Option<super::entlayout::CrossKeyboardImport>,
     #[cfg(not(target_arch = "wasm32"))]
     /// An `.entlayout` import a Rynk board would lose part of, waiting for the
     /// user: the path and connection generation as pending, and what goes.

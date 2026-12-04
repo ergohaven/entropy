@@ -82,7 +82,7 @@ tasks:
       - rm -rf dist target/appimage target/nfpm target/repro
 
   icons:
-    desc: Regenerate the hicolor icon set from assets/entropy.ico (run when the logo changes)
+    desc: Generate Windows, macOS and Linux icons from assets/entropy.png (requires Pillow)
     cmds:
       - scripts/generate_icons.sh
 
