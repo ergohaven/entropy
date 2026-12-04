@@ -2762,14 +2762,10 @@ mod tests {
             keycodes: bindings(&[1, 2]),
             encoder_keycodes: vec![],
             native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
         };
         let desired = LayerSnapshot {
             keycodes: bindings(&[3, 4]),
             encoder_keycodes: vec![],
-            native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
             native_encoder_bindings: Vec::new(),
         };
         let context = LayerWriteContext {
@@ -2799,8 +2795,6 @@ mod tests {
             keycodes: bindings(&[1, 2]),
             encoder_keycodes: vec![],
             native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
         };
         let context = LayerWriteContext {
             layer: 0,
@@ -2809,9 +2803,6 @@ mod tests {
                 keycodes: bindings(&[3, 4]),
                 encoder_keycodes: vec![],
                 native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
             },
             action: "Paste".into(),
             total: 2,
