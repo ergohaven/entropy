@@ -720,10 +720,11 @@ mod tests {
     }
 
     #[test]
-    fn retired_ruen_and_reserved_slots_are_not_new_assignments() {
+    fn rmk_ruen_retirement_preserves_advertised_qmk_helpers() {
         use crate::action_support::FirmwareFamily;
         use crate::keyboard::KeyBinding;
         for firmware in [
+            FirmwareFamily::Unknown,
             FirmwareFamily::Qmk,
             FirmwareFamily::Rmk,
             FirmwareFamily::Rynk,
@@ -731,7 +732,8 @@ mod tests {
             let mut picker = KeycodePicker::default();
             picker.action_firmware = firmware;
             picker.rynk_board = firmware == FirmwareFamily::Rynk;
-            picker.supports_rmk_native_key_actions = firmware != FirmwareFamily::Qmk;
+            let native_rmk = matches!(firmware, FirmwareFamily::Rmk | FirmwareFamily::Rynk);
+            picker.supports_rmk_native_key_actions = native_rmk;
             picker.rmk_native_key_actions_allowed_for_target = true;
             picker.custom_keycodes = ["LG_WORD", "LG_MOD", "LG_STORE", "LG_REVERT", "RESERVED"]
                 .into_iter()
@@ -763,23 +765,36 @@ mod tests {
             ));
             let original = picker.custom_keycodes.clone();
             for code in 0x7E00..=0x7E04 {
-                assert!(!picker
-                    .binding_support(KeyBinding::Vial(code), BindingTarget::Key)
-                    .is_supported());
-                for tab in picker.visible_vial_tabs() {
-                    assert!(!picker
-                        .tab_rows(tab)
+                let expected = code != 0x7E04 && !native_rmk;
+                assert_eq!(
+                    picker
+                        .binding_support(KeyBinding::Vial(code), BindingTarget::Key)
+                        .is_supported(),
+                    expected,
+                    "{firmware:?}: {code:#06x}"
+                );
+                let tabs = picker.visible_vial_tabs();
+                assert_eq!(
+                    tabs.iter().any(|tab| picker
+                        .tab_rows(*tab)
                         .iter()
-                        .any(|row| row.action == PickerAction::Assign(KeyBinding::Vial(code))));
-                    assert!(!picker
-                        .device_keycode_rows(tab, "")
+                        .any(|row| row.action == PickerAction::Assign(KeyBinding::Vial(code)))),
+                    expected
+                );
+                assert_eq!(
+                    tabs.iter().any(|tab| picker
+                        .device_keycode_rows(*tab, "")
                         .iter()
-                        .any(|row| row.action == PickerAction::Assign(KeyBinding::Vial(code))));
-                }
+                        .any(|row| row.action == PickerAction::Assign(KeyBinding::Vial(code)))),
+                    expected
+                );
             }
-            picker.search.query = "ruen helper".into();
+            picker.search.query = "helper".into();
             picker.refresh_vial_search_results();
-            assert!(picker.search.results().is_empty());
+            assert_eq!(
+                picker.search.results().len(),
+                if native_rmk { 0 } else { 4 }
+            );
             assert!(picker.picker_value_supported(0x7E05));
             assert!(picker.picker_value_supported(0x7E06));
             // Existing mappings and backup metadata remain lossless, including

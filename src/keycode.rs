@@ -27,9 +27,17 @@ pub fn gui_mod_name() -> &'static str {
 pub use crate::key_legends::KeyLegendLayout;
 
 /// New assignments only: retain all descriptor slots for labels and backups.
-pub(crate) fn custom_keycode_assignable(name: &str, label: &str) -> bool {
+pub(crate) fn custom_keycode_assignable(
+    name: &str,
+    label: &str,
+    firmware: crate::action_support::FirmwareFamily,
+) -> bool {
     !label.trim().is_empty()
-        && !matches!(name, "LG_WORD" | "LG_MOD" | "LG_STORE" | "LG_REVERT")
+        && !(matches!(
+            firmware,
+            crate::action_support::FirmwareFamily::Rmk
+                | crate::action_support::FirmwareFamily::Rynk
+        ) && matches!(name, "LG_WORD" | "LG_MOD" | "LG_STORE" | "LG_REVERT"))
 }
 
 fn osm_mod_bits(value: u16) -> Option<u16> {

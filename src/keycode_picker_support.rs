@@ -62,6 +62,7 @@ impl KeycodePicker {
     }
 
     pub(crate) fn action_keycode_support(&self, value: u16) -> Support {
+        let caps = self.action_capabilities();
         if (0x7E00..=0x7EFF).contains(&value) {
             // The exact descriptor slot is the support evidence, including
             // Ergohaven's extension beyond QMK's first 64 custom keys.
@@ -72,16 +73,16 @@ impl KeycodePicker {
             else {
                 return Support::Unsupported("Custom action is not advertised by this device");
             };
-            if !crate::keycode::custom_keycode_assignable(name, label) {
+            if !crate::keycode::custom_keycode_assignable(name, label, caps.firmware) {
                 return Support::Unsupported("Custom action is retired or reserved");
             }
-            return Self::firmware_keycode_support(value, self.action_capabilities().firmware);
+            return Self::firmware_keycode_support(value, caps.firmware);
         }
-        let support = crate::action_support::keycode_support(value, &self.action_capabilities());
+        let support = crate::action_support::keycode_support(value, &caps);
         if !support.is_supported() {
             return support;
         }
-        Self::firmware_keycode_support(value, self.action_capabilities().firmware)
+        Self::firmware_keycode_support(value, caps.firmware)
     }
 
     fn firmware_keycode_support(value: u16, firmware: FirmwareFamily) -> Support {
