@@ -539,6 +539,10 @@ enum SharedHidOutputBackend {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SharedHidOutput {
+    pub(crate) fn with_host_output_paused<T>(&self, operation: impl FnOnce() -> T) -> T {
+        self.host_output.with_output_paused(operation)
+    }
+
     pub(crate) fn shares_owner_with(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.host_output, &other.host_output)
     }
@@ -922,10 +926,10 @@ impl HidDevice {
         operation: impl FnOnce() -> T,
     ) -> T {
         match &self.backend {
-            HidBackend::Proxy(proxy) => proxy.host_output.with_settings_write_paused(operation),
+            HidBackend::Proxy(proxy) => proxy.host_output.with_output_paused(operation),
             #[cfg(test)]
             HidBackend::Test { recorder, .. } => {
-                recorder.host_output.with_settings_write_paused(operation)
+                recorder.host_output.with_output_paused(operation)
             }
             _ => operation(),
         }

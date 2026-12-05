@@ -1053,10 +1053,9 @@ impl HostOutputOwner {
         ApplicationEventPollPause(self.clone())
     }
 
-    /// Keep unsolicited host-data packets off the selected HID stream while a
-    /// setting SET and its verified GET are in flight. The bridge already
-    /// serializes output through this lock; settings use the proxy directly.
-    pub(crate) fn with_settings_write_paused<T>(&self, operation: impl FnOnce() -> T) -> T {
+    /// Drain the in-flight host request and exclude background traffic while
+    /// a foreground operation uses the HID proxy directly.
+    pub(crate) fn with_output_paused<T>(&self, operation: impl FnOnce() -> T) -> T {
         let _output = self.active.lock().unwrap_or_else(|error| error.into_inner());
         operation()
     }
@@ -2269,6 +2268,7 @@ fn run_bridge(
                 let mut first_write_us = None;
                 let legacy = application_layout_transmission.packets(&wire_layout);
                 if compact_usb && compact_capability.is_none() && capability_probe.admit(library_generation) {
+                    let mut probe_paused = false;
                     let result = device_profiles::negotiate_archive(|request| {
                         let mut answer = None;
                         let admitted = write_application_layout_payload(&application_layout_snapshot,
@@ -2277,6 +2277,7 @@ fn run_bridge(
                                     HostDataHid::Dedicated(h) => Some(h.usb_send(p)?) }; Ok(())
                             })?;
                         anyhow::ensure!(admitted && !stop.load(Ordering::Acquire), "Archive owner revoked");
+                        probe_paused = answer.is_none();
                         answer.ok_or_else(|| anyhow::anyhow!("Archive owner busy"))
                     });
                     match result {
@@ -2288,6 +2289,7 @@ fn run_bridge(
                                 resident_capability = capability.resident().is_some();
                             } else { sent = false; }
                         }
+                        Err(_) if probe_paused => capability_probe.defer_paused_round(),
                         Err(error) => { log::debug!("Archive capability unconfirmed: {error:#}"); sent = false; }
                     }
                 }
@@ -5155,7 +5157,7 @@ mod qa_followup_shared_output {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let settings_owner = owner.clone();
         let settings = thread::spawn(move || {
-            settings_owner.with_settings_write_paused(|| {
+            settings_owner.with_output_paused(|| {
                 entered_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
             });

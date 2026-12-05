@@ -1184,6 +1184,217 @@ fn display_backup_fixture() -> (EntropyApp, crate::hid::TestHidRecorder) {
 }
 
 #[test]
+fn macropad_import_keeps_host_traffic_off_hid_after_unlock() {
+    let storage = crate::app::app_storage::ScopedTempConfig::new();
+    let (mut app, recorder) = display_backup_fixture();
+    let clock_blue = CLOCK_TEXT_COLOR_QSIDS[2];
+    app.supported_qmk_settings = vec![clock_blue];
+    app.display_settings.supported = true;
+    app.display_settings.clock_settings_supported = true;
+    app.display_settings.confirmed_clock_text_color[2] = 70;
+    let bundle = app.entlayout_snapshot().unwrap();
+    let path = storage.path().join("restore.entlayout");
+    write_entlayout_file(&path, &bundle, app.app_settings.language).unwrap();
+    app.display_settings.confirmed_clock_text_color[2] = 0;
+
+    let host = app.shared_hid_output.as_ref().unwrap().for_host_bridge(
+        crate::qmk_hid_host::HostDataMode {
+            layout: true,
+            ..Default::default()
+        },
+        true,
+    );
+    let host = std::sync::Arc::new(host);
+    let host_probe = std::sync::Arc::downgrade(&host);
+    let event_state = [0xe8, 7, 0, 0, 0, 0, 0, 0, 0];
+    let mut clock_value = 0;
+    recorder.respond_as_legacy(move |packet| {
+        let [lo, hi] = clock_blue.to_le_bytes();
+        let mut response = [0; 32];
+        match packet[..4] {
+            [0xfe, op @ (0x0a | 0x0b), a, b] if (a, b) == (lo, hi) => {
+                // A host report entering the transport during SET or readback
+                // could fill the same helper queue and fail the request.
+                if host_probe
+                    .upgrade()
+                    .unwrap()
+                    .write_application_layout_event_state(&event_state)
+                    .unwrap()
+                {
+                    return Some(Err("simulated full HID helper queue".into()));
+                }
+                if op == 0x0b {
+                    clock_value = packet[4];
+                } else {
+                    response[1] = clock_value;
+                }
+            }
+            _ => return None,
+        }
+        Some(Ok(response))
+    });
+
+    app.vial_unlocked = Some(false);
+    app.finish_vial_unlock_start(false, vec![(0, 0)]);
+    app.finish_vial_unlock_poll(true, false, 0);
+    app.import_entlayout_from_path(&path).unwrap();
+    assert_eq!(app.display_settings.confirmed_clock_text_color[2], 70);
+    assert!(!recorder.requests().iter().any(|p| p[..9] == event_state));
+    assert!(host.write_application_layout_event_state(&event_state).unwrap());
+}
+
+#[test]
+fn macropad_import_resends_unchanged_host_profile_when_output_resumes() {
+    assert_macropad_import_resends_host_profile(false);
+}
+
+#[test]
+fn macropad_failed_import_resends_unchanged_host_profile_when_output_resumes() {
+    assert_macropad_import_resends_host_profile(true);
+}
+
+fn assert_macropad_import_resends_host_profile(fail_write: bool) {
+    use crate::qmk_hid_host::{HostProtocol, test_start_bridge};
+    use std::time::{Duration, Instant};
+
+    let storage = crate::app::app_storage::ScopedTempConfig::new();
+    let (mut app, recorder, application) = fixture();
+    let bundle = app.entlayout_snapshot().unwrap();
+    let path = storage.path().join("restore.entlayout");
+    write_entlayout_file(&path, &bundle, app.app_settings.language).unwrap();
+    if fail_write {
+        recorder.respond_as_legacy(|packet| {
+            (packet[0] == 0x05).then(|| Err("injected keymap SET failure".into()))
+        });
+    }
+
+    let mut target = app.device_manager.devices()[0].clone();
+    // The Linux bridge also checks that its synthetic HID path still exists.
+    target.path = path.to_string_lossy().into_owned();
+    app.device_about_info.as_mut().unwrap().path = target.path.clone();
+    app.device_manager.replace_devices(vec![target.clone()]);
+    let mut bridge = test_start_bridge(
+        target.clone(),
+        Default::default(),
+        app.shared_hid_output.clone(),
+        None,
+        HostProtocol::Selected(true),
+        || None,
+    );
+    bridge.set_selected_application_layout_support(true);
+    bridge.bind_selected_application_layout_device(app.application_layout_device_key().unwrap());
+    let settings = app.application_layout_settings().unwrap();
+    let snapshot = settings.snapshot_for_layout(&settings.layouts[&application]);
+    assert!(snapshot.active);
+    bridge.set_application_layout_snapshot(snapshot);
+    app.qmk_hid_hosts.insert(target.path, bridge);
+
+    let wait_for_commit = |after: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !recorder.requests()[after..]
+            .iter()
+            .any(|p| p[..3] == [0xe3, 7, 1])
+        {
+            assert!(
+                Instant::now() < deadline,
+                "no active profile COMMIT after packet {after}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for_commit(0);
+    let before = recorder.requests().len();
+    let result = app.import_entlayout_from_path(&path);
+    if fail_write {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("failed to set keycode"), "{error}");
+    } else {
+        result.unwrap();
+    }
+    // Firmware may have dropped the active overlay during the pause. A
+    // keepalive alone cannot reactivate it even when the profile is unchanged.
+    wait_for_commit(before);
+}
+
+#[test]
+fn sm62_pending_import_excludes_host_traffic_during_backup_preparation() {
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+
+    let storage = crate::app::app_storage::ScopedTempConfig::new();
+    let (mut app, recorder, _) = fixture_for(true);
+    app.keycode_picker.macro_count = 1;
+    app.keycode_picker.macro_texts = vec![Vec::new()];
+    app.deferred_device_load = DeferredDeviceLoadState::complete(app.layer_count);
+    let bundle = app.entlayout_snapshot_with_profiles(None).unwrap();
+    let path = storage.path().join("restore.entlayout");
+    write_entlayout_file(&path, &bundle, app.app_settings.language).unwrap();
+
+    let host = Arc::new(app.shared_hid_output.as_ref().unwrap().for_host_bridge_with_sm62(
+        crate::qmk_hid_host::HostDataMode::default(), true, true,
+    ));
+    let host_probe = Arc::downgrade(&host);
+    let event = [0xe8, 8, 0, 0, 0, 0, 0, 0, 0];
+    let heartbeat = [0xb6, 1];
+    let (read_tx, read_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let mut first_query = true;
+    recorder.respond_as_legacy(move |packet| match packet[0] {
+        0x0d => {
+            // Both the preflight and final validation read macro capacity.
+            host_probe.upgrade().unwrap().write_application_layout_event_state(&event).unwrap();
+            let mut response = [0; 32];
+            response[2] = 8;
+            Some(Ok(response))
+        }
+        0xeb if first_query => {
+            first_query = false;
+            read_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            Some(Ok(*packet)) // Explicit rejection of the first resident schema.
+        }
+        _ => None,
+    });
+    let (output_tx, output_rx) = mpsc::channel();
+    recorder.on_output(move |packet| {
+        if packet == heartbeat {
+            output_tx.send(()).unwrap();
+        }
+    });
+
+    let ctx = egui::Context::default();
+    app.deferred_device_load
+        .mark_import_section_unconfirmed(DeferredLoadSection::Macros);
+    assert!(!app.prepare_pending_entlayout_import_backup(&ctx, &path).unwrap());
+    read_rx.recv_timeout(Duration::from_secs(2))
+        .unwrap_or_else(|error| panic!("backup did not start: {error}; {}", app.import_report_body));
+
+    // The worker already suppresses event requests, so try a normal host report.
+    let (attempt_tx, attempt_rx) = mpsc::channel();
+    let writer_host = Arc::clone(&host);
+    let writer = std::thread::spawn(move || {
+        attempt_tx.send(()).unwrap();
+        writer_host.write_output_report(&heartbeat).unwrap();
+    });
+    attempt_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let output_interleaved = output_rx.recv_timeout(Duration::from_millis(100)).is_ok();
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.vial_hid_task_active() {
+        assert!(Instant::now() < deadline, "import backup worker stalled");
+        app.poll_vial_hid_task(&ctx);
+        std::thread::yield_now();
+    }
+    assert!(app.gui_entlayout_preparation.as_ref().unwrap().document.is_some());
+    let requests = recorder.requests();
+    assert_eq!(requests.iter().filter(|p| p[0] == 0x0d).count(), 2);
+    assert!(requests.iter().any(|p| p[..2] == heartbeat));
+    let event_interleaved = requests.iter().any(|p| p[..9] == event);
+    assert_eq!((event_interleaved, output_interleaved), (false, false), "host traffic reached backup preparation (macro reads, resident worker)");
+}
+
+#[test]
 fn macropad_display_settings_round_trip_through_entlayout() {
     let _storage = crate::app::app_storage::ScopedTempConfig::new();
     let (mut app, recorder) = display_backup_fixture();
