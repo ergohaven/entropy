@@ -179,6 +179,9 @@ pub(super) fn module_setting_migration_value(
         "250 ms", "500 ms", "750 ms", "1000 ms", "1250 ms", "1500 ms", "1750 ms", "2000 ms",
         "2250 ms", "2500 ms", "2750 ms", "3000 ms",
     ];
+    let velvet_timeouts = ["250 ms","500 ms","750 ms","1000 ms","1250 ms","1500 ms",
+        "50 ms","100 ms","150 ms","200 ms","300 ms","350 ms","400 ms","450 ms",
+        "1750 ms","2000 ms","2250 ms","2500 ms","2750 ms","3000 ms"];
     let timeout_extension = source.qsid == 324
         && source.width == EntPortableSettingWidth::U8
         && field.width == 1
@@ -188,6 +191,7 @@ pub(super) fn module_setting_migration_value(
             new_timeouts.as_slice(),
             extended_timeouts.as_slice(),
             qube_extended_timeouts.as_slice(),
+            velvet_timeouts.as_slice(),
         ]
         .iter()
         .any(|variants| is_variants(field, variants))
@@ -196,6 +200,7 @@ pub(super) fn module_setting_migration_value(
             new_timeouts.as_slice(),
             extended_timeouts.as_slice(),
             qube_extended_timeouts.as_slice(),
+            velvet_timeouts.as_slice(),
         ]
         .iter()
         .any(|variants| is_variants(target_field, variants));
@@ -216,6 +221,20 @@ pub(super) fn module_setting_migration_value(
         .iter()
         .position(|label| label == &field.variants[usize::from(source.value)])
         .map(|index| index as u16)
+}
+
+#[cfg(test)]
+mod velvet_final_tests {
+    use super::*;
+    #[test]
+    fn velvet_final_timeout_portable_append_only_six_and_twenty_contracts() {
+        let values=[250,500,750,1000,1250,1500,50,100,150,200,300,350,400,450,1750,2000,2250,2500,2750,3000];
+        let field=|count:usize| EntModuleField {group:"Auto layer".into(),side:"auto_layer".into(),title:"Auto layer timeout".into(),kind:"select".into(),bit:0,width:1,min:0,max:count as u16-1,variants:values[..count].iter().map(|ms|format!("{ms} ms")).collect()};
+        let setting=|count,value| EntPortableSetting {id:"module".into(),qsid:324,width:EntPortableSettingWidth::U8,value,variants:vec![],module:Some(vec![field(count)])};
+        for value in 0..6 { assert_eq!(module_setting_migration_value(&setting(6,value),&setting(20,0)),Some(value));assert_eq!(module_setting_migration_value(&setting(20,value),&setting(6,0)),Some(value)); }
+        assert_eq!(module_setting_migration_value(&setting(20,19),&setting(6,0)),None);
+        let mut malformed=setting(20,0);malformed.module.as_mut().unwrap()[0].variants.swap(0,1);assert_eq!(module_setting_migration_value(&setting(6,0),&malformed),None);
+    }
 }
 
 impl EntropyApp {

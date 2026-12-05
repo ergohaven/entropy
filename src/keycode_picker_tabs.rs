@@ -314,8 +314,8 @@ impl KeycodePicker {
             });
         }
         if tab == KeycodeTab::Custom {
-            // Presentation only. Require the complete named mode group; legacy
-            // descriptors and same-caption unrelated keys keep their order.
+            // Presentation only. Require the complete named common mode group;
+            // optional side groups follow only when advertised. Never move slots.
             let mode_names = [
                 "EH_NORMAL",
                 "EH_SNP",
@@ -330,17 +330,15 @@ impl KeycodePicker {
                 "EH_USR2",
                 "EH_USR3",
             ];
-            if mode_names
+            if mode_names[..4]
                 .iter()
                 .all(|name| entries.iter().any(|entry| entry.0 == *name))
             {
                 let mut modes = Vec::with_capacity(mode_names.len());
                 for name in mode_names {
-                    let index = entries
-                        .iter()
-                        .position(|entry| entry.0 == name)
-                        .expect("advertised distinct mode retained");
-                    modes.push(entries.remove(index));
+                    if let Some(index) = entries.iter().position(|entry| entry.0 == name) {
+                        modes.push(entries.remove(index));
+                    }
                 }
                 modes.append(&mut entries);
                 entries = modes;

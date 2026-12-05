@@ -96,7 +96,7 @@ fn device_cache_key_with_identity(
         format!("{keyboard_id:016x}"),
         format!("{:04x}", device.vendor_id),
         format!("{:04x}", device.product_id),
-        cache_component(&device.name),
+        cache_component(device.storage_name()),
     ];
     if include_manufacturer && !device.manufacturer.trim().is_empty() {
         parts.push(cache_component(&device.manufacturer));
@@ -1628,6 +1628,7 @@ impl EntropyApp {
                 let about_info = DeviceAboutInfo {
                     manufacturer,
                     product: dev.name.clone(),
+                    definition_product_name: None,
                     vendor_id: dev.vendor_id,
                     product_id: dev.product_id,
                     path: dev.path.clone(),

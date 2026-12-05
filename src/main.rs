@@ -8,6 +8,7 @@ mod app_discovery;
 pub(crate) mod app_icon;
 mod application_layouts;
 mod device;
+mod qube_profile;
 #[cfg(not(target_arch = "wasm32"))]
 mod device_session;
 mod diagnostics;

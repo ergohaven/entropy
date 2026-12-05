@@ -1,0 +1,637 @@
+{
+  "name": "Imperial44 (Qube)",
+  "manufacturer": "Ergohaven",
+  "vendorId": "0xE126",
+  "productId": "0x0044",
+  "entropy": {
+    "firmwareUpdate": {
+      "asset": "imperial44-qube"
+    },
+    "batteryHalves": true,
+    "liveFeatures": [
+      "time",
+      "media"
+    ]
+  },
+  "firmware": {
+    "name": "RMK",
+    "version": "0.4"
+  },
+  "firmwareVersion": "0.4",
+  "lighting": "none",
+  "matrix": {
+    "rows": 8,
+    "cols": 6
+  },
+  "customKeycodes": [
+    {
+      "name": "BT0",
+      "title": "Bluetooth Profile 0",
+      "shortName": "BT0"
+    },
+    {
+      "name": "BT1",
+      "title": "Bluetooth Profile 1",
+      "shortName": "BT1"
+    },
+    {
+      "name": "BT2",
+      "title": "Bluetooth Profile 2",
+      "shortName": "BT2"
+    },
+    {
+      "name": "BT3",
+      "title": "Bluetooth Profile 3",
+      "shortName": "BT3"
+    },
+    {
+      "name": "BT4",
+      "title": "Bluetooth Profile 4",
+      "shortName": "BT4"
+    },
+    {
+      "name": "BT_NEXT",
+      "title": "Next BT Profile",
+      "shortName": "BT\nNext"
+    },
+    {
+      "name": "BT_PREV",
+      "title": "Previous BT Profile",
+      "shortName": "BT\nPrev"
+    },
+    {
+      "name": "BT_CLR",
+      "title": "Clear BT bond",
+      "shortName": "BT\nClr"
+    },
+    {
+      "name": "BT_TOG",
+      "title": "Toggle BT connection",
+      "shortName": "BT\nTog"
+    },
+    {
+      "name": "BT_PEER",
+      "title": "Clear split peer",
+      "shortName": "Peer\nClr"
+    },
+    {
+      "name": "EH_RSRV10",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV11",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV12",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV13",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV14",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV15",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV16",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV17",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV18",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV19",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV20",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV21",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV22",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV23",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV24",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV25",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV26",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV27",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV28",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV29",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV30",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV31",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV32",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV33",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV34",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV35",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV36",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV37",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV38",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV39",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV40",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV41",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV42",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV43",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV44",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV45",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV46",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV47",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV48",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV49",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV50",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV51",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "LNEXT",
+      "shortName": "Layer next",
+      "title": "Next layer from the highest active layer (default through 15), skipping No bindings"
+    },
+    {
+      "name": "LPREV",
+      "shortName": "Layer prev",
+      "title": "Previous layer from the highest active layer (default through 15), skipping No bindings"
+    },
+    {
+      "name": "EH_RSRV54",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "EH_RSRV55",
+      "shortName": "",
+      "title": ""
+    },
+    {
+      "name": "LG_WORD",
+      "shortName": "RuEn word",
+      "title": "Temporarily use English until Space, Enter, Escape or Minus; Shift enables Caps Word"
+    },
+    {
+      "name": "LG_MOD",
+      "shortName": "RuEn toggle/hold",
+      "title": "Toggle language on press; a hold at least as long as the tapping term toggles again on release"
+    },
+    {
+      "name": "LG_STORE",
+      "shortName": "RuEn store",
+      "title": "Store the current language for a macro and pause host language synchronization"
+    },
+    {
+      "name": "LG_REVERT",
+      "shortName": "RuEn revert",
+      "title": "Restore the stored language; resume host synchronization after 500 ms"
+    }
+  ],
+  "layouts": {
+    "labels": [
+      [
+        "Universal Symbols geometry",
+        "ANSI",
+        "ISO"
+      ]
+    ],
+    "keymap": [
+      [
+        {
+          "y": 0.4
+        },
+        "0,5",
+        "0,4",
+        {
+          "y": -0.45
+        },
+        "0,3",
+        {
+          "y": -0.1
+        },
+        "0,2",
+        {
+          "y": 0.1
+        },
+        "0,1",
+        {
+          "y": 0.15
+        },
+        "0,0"
+      ],
+      [
+        {
+          "y": 0.3
+        },
+        "1,5",
+        "1,4",
+        {
+          "y": -0.45
+        },
+        "1,3",
+        {
+          "y": -0.1
+        },
+        "1,2",
+        {
+          "y": 0.1
+        },
+        "1,1",
+        {
+          "y": 0.15
+        },
+        "1,0"
+      ],
+      [
+        {
+          "y": 0.3
+        },
+        "2,5",
+        "2,4",
+        {
+          "y": -0.45
+        },
+        "2,3",
+        {
+          "y": -0.1
+        },
+        "2,2",
+        {
+          "y": 0.1
+        },
+        "2,1",
+        {
+          "y": 0.15
+        },
+        "2,0",
+        "3,0"
+      ],
+      [
+        {
+          "x": 7,
+          "y": -1.5
+        },
+        "0,1\n\n\n\n\n\n\n\n\ne",
+        {
+          "y": 1.0,
+          "x": -1
+        },
+        "0,0\n\n\n\n\n\n\n\n\ne"
+      ],
+      [
+        {
+          "r": 20,
+          "rx": 4.3,
+          "ry": 3.0
+        },
+        "3,3",
+        {
+          "y": -0.2
+        },
+        "3,2",
+        {
+          "y": -0.2
+        },
+        "3,1"
+      ],
+      [
+        {
+          "r": 0,
+          "rx": 13,
+          "ry": 0.1
+        },
+        "4,0",
+        {
+          "y": -0.15
+        },
+        "4,1",
+        {
+          "y": -0.1
+        },
+        "4,2",
+        {
+          "y": 0.1
+        },
+        "4,3",
+        {
+          "y": 0.45
+        },
+        "4,4",
+        "4,5"
+      ],
+      [
+        {
+          "y": -0.3
+        },
+        "5,0",
+        {
+          "y": -0.15
+        },
+        "5,1",
+        {
+          "y": -0.1
+        },
+        "5,2",
+        {
+          "y": 0.1
+        },
+        "5,3",
+        {
+          "y": 0.45
+        },
+        "5,4",
+        "5,5"
+      ],
+      [
+        {
+          "x": -1,
+          "y": -0.3
+        },
+        "7,0",
+        "6,0",
+        {
+          "y": -0.15
+        },
+        "6,1",
+        {
+          "y": -0.1
+        },
+        "6,2",
+        {
+          "y": 0.1
+        },
+        "6,3",
+        {
+          "y": 0.45
+        },
+        "6,4",
+        "6,5"
+      ],
+      [
+        {
+          "x": -2,
+          "y": -1.8
+        },
+        "1,1\n\n\n\n\n\n\n\n\ne",
+        {
+          "x": -1,
+          "y": 1
+        },
+        "1,0\n\n\n\n\n\n\n\n\ne"
+      ],
+      [
+        {
+          "r": -20,
+          "rx": 11.76,
+          "ry": 3.65
+        },
+        "7,1",
+        {
+          "y": 0.2
+        },
+        "7,2",
+        {
+          "y": 0.2
+        },
+        "7,3"
+      ]
+    ]
+  },
+  "settings": [
+    {
+      "name": "Left encoder (ID 0)",
+      "side": "left",
+      "fields": [
+        {
+          "type": "select",
+          "title": "Encoder interval",
+          "qsid": 340,
+          "variants": [
+            "0 ms",
+            "5 ms",
+            "10 ms",
+            "15 ms",
+            "20 ms",
+            "30 ms",
+            "40 ms",
+            "60 ms",
+            "80 ms",
+            "100 ms"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Right encoder (ID 1)",
+      "side": "right",
+      "fields": [
+        {
+          "type": "select",
+          "title": "Encoder interval",
+          "qsid": 342,
+          "variants": [
+            "0 ms",
+            "5 ms",
+            "10 ms",
+            "15 ms",
+            "20 ms",
+            "30 ms",
+            "40 ms",
+            "60 ms",
+            "80 ms",
+            "100 ms"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Qube display",
+      "fields": [
+        {
+          "type": "integer",
+          "title": "Display brightness",
+          "qsid": 336,
+          "min": 0,
+          "max": 100,
+          "width": 1
+        },
+        {
+          "type": "select",
+          "title": "Display background",
+          "qsid": 337,
+          "variants": [
+            "Black",
+            "Blue"
+          ]
+        },
+        {
+          "type": "select",
+          "title": "Display text size",
+          "qsid": 338,
+          "variants": [
+            "Compact",
+            "Large"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Encoders",
+      "fields": [
+        {
+          "type": "select",
+          "title": "Encoder steps",
+          "qsid": 352,
+          "variants": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8"
+          ]
+        }
+      ]
+    }
+  ]
+}

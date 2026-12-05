@@ -205,6 +205,8 @@ mod magic_settings_ui;
 mod matrix_tester;
 #[path = "ui/module_settings.rs"]
 mod module_settings_ui;
+#[path = "ui/qube_display_contract.rs"]
+mod qube_display_contract;
 #[path = "ui/mouse_keys_settings.rs"]
 mod mouse_keys_settings_ui;
 #[path = "ui/onboarding_tour.rs"]

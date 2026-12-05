@@ -1345,7 +1345,8 @@ impl EntropyApp {
                     .and_then(|idx| self.device_manager.devices().get(idx))
                 {
                     self.device_display_names
-                        .insert(dev.display_name_cache_key(), r.device_name.clone());
+                        .insert(dev.display_name_cache_key(),
+                            r.about_info.definition_product_name.unwrap_or(&r.device_name).to_owned());
                 }
                 self.keycode_picker.tap_dance_entries = r.tap_dance_entries.clone();
                 self.keycode_picker.tap_dance_synced_entries = r.tap_dance_entries.clone();
@@ -1466,7 +1467,8 @@ impl EntropyApp {
                 let connected_display_name = self
                     .selected_device
                     .and_then(|idx| self.device_manager.devices().get(idx))
-                    .map(|device| device.display_name_with_transport(&r.device_name))
+                    .map(|device| device.display_name_with_transport(
+                        r.about_info.definition_product_name.unwrap_or(&r.device_name)))
                     .unwrap_or_else(|| r.device_name.clone());
                 self.status_msg = format!("Connected: {connected_display_name}");
 

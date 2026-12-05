@@ -474,7 +474,7 @@ fn settings_tab_deferred_sections(tab: SettingsTab) -> &'static [DeferredLoadSec
         | SettingsTab::MouseKeys => &[DeferredLoadSection::BehaviorSettings],
         SettingsTab::KeyOverrides => &[DeferredLoadSection::KeyOverrides],
         SettingsTab::AltRepeat => &[DeferredLoadSection::AltRepeat],
-        SettingsTab::Modules => &[DeferredLoadSection::Modules],
+        SettingsTab::Modules | SettingsTab::Display => &[DeferredLoadSection::Modules],
         SettingsTab::Touchpad => &[DeferredLoadSection::Touchpad],
         SettingsTab::Bluetooth => &[DeferredLoadSection::Bluetooth],
         SettingsTab::LayerLeds => &[DeferredLoadSection::LayerLeds],
@@ -499,6 +499,16 @@ fn deferred_full_layout_data_ready(
 }
 
 impl EntropyApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn selected_settings_deferred_sections(&self) -> &'static [DeferredLoadSection] {
+        if self.settings_tab == SettingsTab::Encoders && self.encoder_qube_module_route_retired() {
+            // Hiding the Modules route must not detach its global encoder owner.
+            &[DeferredLoadSection::Modules]
+        } else {
+            settings_tab_deferred_sections(self.settings_tab)
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn deferred_section_available(&self, section: DeferredLoadSection) -> bool {
         self.deferred_device_load.section_supported(section)
@@ -677,7 +687,7 @@ impl EntropyApp {
         }
 
         if self.main_menu_tab != MainMenuTab::Keyboard {
-            for &section in settings_tab_deferred_sections(self.settings_tab) {
+            for &section in self.selected_settings_deferred_sections() {
                 if matches!(
                     self.deferred_device_load.section_status(section),
                     DeferredLoadStatus::NotLoaded
@@ -1473,7 +1483,7 @@ impl EntropyApp {
             return true;
         }
 
-        let Some(section) = settings_tab_deferred_sections(self.settings_tab)
+        let Some(section) = self.selected_settings_deferred_sections()
             .iter()
             .copied()
             .find(|section| !self.deferred_device_load.section_status(*section).ready())
@@ -1802,6 +1812,129 @@ mod tests {
             supports_rmk_native_combo_output: false,
             supports_rmk_native_tap_dance_actions: false,
             supports_rmk_combo_layers: false,
+        }
+    }
+
+    #[test]
+    fn k03_module_route_hidden_navigation_still_schedules_and_applies_shared_module_owner() {
+        use crate::rynk::session::testing::{board, link, Stored};
+        use rmk_types_rynk::protocol::rynk::Cmd;
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let json: serde_json::Value = serde_json::from_str(include_str!("test_fixtures/k03_qube_global_definition.json")).unwrap();
+        let ids = vec![336,337,338,340,342,344,346,348,350,352];
+        let mut stored = Stored::new(1,1,1);
+        for id in &ids {stored.settings.insert(*id,vec![1]);}
+        let (board, state) = board(stored);
+        let session = crate::rynk::session::RynkSession::new(link("k03-module-route-deferred",&board));
+        let mut app = EntropyApp::new_inert_for_test();
+        app.layout=Some(KeyboardLayout::from_vial_json(&json).unwrap());
+        app.device_manager.replace_devices(vec![crate::device::Device {
+            name:"K03 (Qube)".into(),vendor_id:0xE126,product_id:0x0070,manufacturer:"Ergohaven".into(),
+            serial_number:String::new(),bus_type:"Usb".into(),path:"k03-module-route-deferred".into(),
+            instance_token:String::new(),firmware:FirmwareProtocol::Rynk,
+        }]);
+        app.selected_device=Some(0);app.main_menu_tab=MainMenuTab::Settings;
+        let mut context=context();context.json=std::sync::Arc::new(json.clone());
+        context.supported_qmk_settings=std::sync::Arc::new(ids.clone());context.modules_supported=true;
+        context.layer_count=1;context.encoder_count=6;
+        app.deferred_device_load=DeferredDeviceLoadState::staged(context);
+        for tab in [SettingsTab::Encoders,SettingsTab::Display] {
+            app.settings_tab=tab;
+            assert!(matches!(app.deferred_request_for_current_view(false),Some(DeferredLoadRequest::Section {section:DeferredLoadSection::Modules,..})),"retained page schedules the shared owner");
+        }
+        // Execute the actual Rynk reader and deferred apply; no synthetic values.
+        let settings=EntropyApp::read_module_settings(&json,&ids,&session);
+        app.finish_deferred_device_load(DeferredLoadPayload::Modules(settings));
+        assert!(app.deferred_device_load.section_status(DeferredLoadSection::Modules).ready());
+        assert_eq!(app.qube_display_fields().len(),3);
+        assert_eq!(app.module_settings.value(352),1);
+        assert!(app.global_encoder_settings_group().is_some());
+        assert!(!app.module_settings_route_available(app.layout.as_ref().unwrap()));
+        assert!(app.deferred_request_for_current_view(false).is_none());
+        let state=state.lock().unwrap();assert!(state.writes().is_empty());
+        assert_eq!(state.received.iter().filter(|cmd|**cmd==Cmd::GetSetting).count(),ids.len());
+    }
+
+    #[test]
+    fn imperial_module_route_hidden_navigation_still_schedules_and_applies_shared_module_owner() {
+        use crate::rynk::session::testing::{board, link, Stored};
+        use rmk_types_rynk::protocol::rynk::Cmd;
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let json: serde_json::Value = serde_json::from_str(include_str!("test_fixtures/imperial_qube_global_definition.json")).unwrap();
+        let ids = vec![336,337,338,340,342,352];
+        let mut stored = Stored::new(1,1,1);
+        for id in &ids {stored.settings.insert(*id,vec![1]);}
+        let (board, state) = board(stored);
+        let session = crate::rynk::session::RynkSession::new(link("imperial-module-route-deferred",&board));
+        let mut app = EntropyApp::new_inert_for_test();
+        app.layout=Some(KeyboardLayout::from_vial_json(&json).unwrap());
+        app.device_manager.replace_devices(vec![crate::device::Device {
+            name:"Imperial44(Qube)".into(),vendor_id:0xE126,product_id:0x0044,manufacturer:"Ergohaven".into(),
+            serial_number:String::new(),bus_type:"Usb".into(),path:"imperial-module-route-deferred".into(),
+            instance_token:String::new(),firmware:FirmwareProtocol::Rynk,
+        }]);
+        app.selected_device=Some(0);app.main_menu_tab=MainMenuTab::Settings;
+        let mut context=context();context.json=std::sync::Arc::new(json.clone());
+        context.supported_qmk_settings=std::sync::Arc::new(ids.clone());context.modules_supported=true;
+        context.layer_count=1;context.encoder_count=2;
+        app.deferred_device_load=DeferredDeviceLoadState::staged(context);
+        for tab in [SettingsTab::Encoders,SettingsTab::Display] {
+            app.settings_tab=tab;
+            assert!(matches!(app.deferred_request_for_current_view(false),Some(DeferredLoadRequest::Section {section:DeferredLoadSection::Modules,..})),"retained page schedules the shared owner");
+        }
+        // Execute the actual Rynk reader and deferred apply; no synthetic values.
+        let settings=EntropyApp::read_module_settings(&json,&ids,&session);
+        app.finish_deferred_device_load(DeferredLoadPayload::Modules(settings));
+        assert!(app.deferred_device_load.section_status(DeferredLoadSection::Modules).ready());
+        assert_eq!(app.qube_display_fields().len(),3);
+        assert_eq!(app.module_settings.value(352),1);
+        assert!(app.global_encoder_settings_group().is_some());
+        assert!(!app.module_settings_route_available(app.layout.as_ref().unwrap()));
+        assert!(app.deferred_request_for_current_view(false).is_none());
+        let state=state.lock().unwrap();assert!(state.writes().is_empty());
+        assert_eq!(state.received.iter().filter(|cmd|**cmd==Cmd::GetSetting).count(),ids.len());
+    }
+
+    #[test]
+    fn op36_module_route_display_still_schedules_and_loads_modules_owner() {
+        use crate::rynk::session::testing::{board, link, Stored};
+        use rmk_types_rynk::protocol::rynk::Cmd;
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        for data in [include_str!("test_fixtures/op36_qube_definition.json"),
+            include_str!("test_fixtures/op36_named_qube_universal_definition.json")] {
+            let json: serde_json::Value = serde_json::from_str(data).unwrap();
+            let ids = vec![336,337,338];
+            let mut stored = Stored::new(1,1,1);
+            for id in &ids { stored.settings.insert(*id,vec![0]); }
+            let (board, state) = board(stored);
+            let session = crate::rynk::session::RynkSession::new(link("op36-module-route",&board));
+            let mut app = EntropyApp::new_inert_for_test();
+            app.layout = Some(KeyboardLayout::from_vial_json(&json).unwrap());
+            app.module_settings = EntropyApp::module_settings_from_definition(&json,&ids);
+            app.device_manager.replace_devices(vec![crate::device::Device {
+                name:"OP36 (Qube)".into(),vendor_id:0xE126,product_id:0x0036,manufacturer:"Ergohaven".into(),
+                serial_number:String::new(),bus_type:"Usb".into(),path:"op36-module-route".into(),
+                instance_token:String::new(),firmware:FirmwareProtocol::Rynk,
+            }]);
+            app.selected_device=Some(0); app.main_menu_tab=MainMenuTab::Settings;
+            let mut context=context(); context.json=std::sync::Arc::new(json.clone());
+            context.supported_qmk_settings=std::sync::Arc::new(ids.clone()); context.modules_supported=true;
+            context.layer_count=1; context.encoder_count=0;
+            app.deferred_device_load=DeferredDeviceLoadState::staged(context);
+            app.settings_tab=SettingsTab::Display;
+            assert!(matches!(app.deferred_request_for_current_view(false),Some(DeferredLoadRequest::Section {section:DeferredLoadSection::Modules,..})));
+            let settings=EntropyApp::read_module_settings(&json,&ids,&session);
+            app.finish_deferred_device_load(DeferredLoadPayload::Modules(settings));
+            assert!(app.deferred_device_load.section_status(DeferredLoadSection::Modules).ready());
+            assert!(app.deferred_request_for_current_view(false).is_none());
+            assert_eq!(app.qube_display_fields().len(),3);
+            assert!(!app.module_settings_route_available(app.layout.as_ref().unwrap()));
+            assert!(!app.show_separate_encoder_visibility_settings(app.layout.as_ref().unwrap()));
+            assert!(state.lock().unwrap().writes().is_empty());
+            assert_eq!(state.lock().unwrap().received.iter().filter(|cmd|**cmd==Cmd::GetSetting).count(),3);
+            assert_eq!(app.module_settings.value(336),0);
+            assert_eq!(app.module_settings.value(337),0);
+            assert_eq!(app.module_settings.value(338),0);
         }
     }
 
@@ -2373,6 +2506,25 @@ mod tests {
             state.next_background_layer_step(),
             Some((1, BackgroundLayerStep::Keymap { local_offset: 0 }))
         );
+    }
+
+    #[test]
+    fn qube_display_deferred_load_uses_original_module_owner() {
+        let mut app = staged_app();
+        let mut context = context();
+        context.modules_supported = true;
+        context.json = std::sync::Arc::new(serde_json::from_str(include_str!(
+            "../../tests/fixtures/qube-display-settings.json")).unwrap());
+        context.supported_qmk_settings = std::sync::Arc::new(vec![336, 337, 338]);
+        app.deferred_device_load = DeferredDeviceLoadState::staged(context);
+        app.main_menu_tab = MainMenuTab::Settings;
+        app.settings_tab = SettingsTab::Display;
+        assert_eq!(settings_tab_deferred_sections(SettingsTab::Display), &[DeferredLoadSection::Modules]);
+        let request = app.deferred_request_for_current_view(true).unwrap();
+        assert_eq!(request.section(), Some(DeferredLoadSection::Modules));
+        app.deferred_device_load.set_section_status(DeferredLoadSection::Modules, DeferredLoadStatus::Loaded);
+        assert_ne!(app.deferred_request_for_current_view(false).and_then(|r| r.section()),
+            Some(DeferredLoadSection::Modules), "Display must not reload Modules continuously");
     }
 
     #[test]

@@ -127,7 +127,6 @@ impl EntropyApp {
         }
 
         layout.native_matrix_layers = keymap.iter().map(|l| l.iter().copied().map(keycode::key_binding).collect()).collect();
-
         if layout.layer_names.len() < layer_count {
             let start = layout.layer_names.len();
             layout
@@ -149,7 +148,7 @@ impl EntropyApp {
             layout.layer_names[layer] = name;
             layer_names_from_firmware[layer] = true;
         }
-        let saved = load_saved_layer_names(&dev.name);
+        let saved = load_saved_layer_names(dev.storage_name());
         layout.layer_names = super::device_connect_apply::resolve_layer_names(
             &layout.layer_names,
             &layer_names_from_firmware,
@@ -333,6 +332,7 @@ impl EntropyApp {
             application_layout_geometry,
             manufacturer: dev.manufacturer.clone(),
             product: dev.name.clone(),
+            definition_product_name: dev.definition_product_name(&json),
             vendor_id: dev.vendor_id,
             product_id: dev.product_id,
             path: dev.path.clone(),
@@ -367,7 +367,7 @@ impl EntropyApp {
 
         progress("Applying keyboard layout…")?;
         Ok(ConnectResult {
-            device_name: dev.name.clone(),
+            device_name: dev.storage_name().to_owned(),
             keyboard_id,
             vial_unlock_status,
             hid_device: Some(session.into()),
@@ -503,6 +503,10 @@ mod tests {
         await_updates, board as host_board, link as host_link, Desktop,
     };
     use crate::rynk::session::testing::{board, link, Stored};
+
+    include!("k03_qube_presentation_tests.inc");
+    include!("imperial_qube_presentation_tests.inc");
+    include!("classic_qube_names_tests.inc");
 
     fn key(code: HidKeyCode) -> KeyAction {
         KeyAction::Single(Action::Key(KeyCode::Hid(code)))

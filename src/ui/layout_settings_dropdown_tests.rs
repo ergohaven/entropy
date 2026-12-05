@@ -1,5 +1,11 @@
 use super::*;
 
+include!("k03_module_route_tests.inc");
+include!("imperial_module_route_tests.inc");
+include!("classic_names_routes_tests.inc");
+include!("op36_module_route_tests.inc");
+include!("velvet_trackball_routes_tests.inc");
+
 fn device(name: &str, vendor_id: u16, product_id: u16) -> crate::device::Device {
     crate::device::Device {
         name: name.into(),
@@ -65,6 +71,42 @@ fn fixture(ctx: &egui::Context) -> EntropyApp {
     app.layer_led_settings.supported = true;
     app.firmware = FirmwareProtocol::Vial;
     app
+}
+
+#[test]
+fn qube_display_settings_menu_click_opens_display_ru_en() {
+    for lang in [crate::i18n::Language::Russian, crate::i18n::Language::English] {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        let definition: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/qube-display-settings.json")).unwrap();
+        app.module_settings.groups.extend(EntropyApp::module_settings_groups(&definition, &[336, 337, 338]));
+        app.settings_tab = SettingsTab::Modules;
+        let layout = app.layout.clone().unwrap();
+        let frame = |app: &mut EntropyApp, events: Vec<egui::Event>| {
+            crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1600.0))), events, ..Default::default()
+            }, |ctx| {
+                ctx.root_ui(|ui| egui::CentralPanel::default().show(ui, |ui| {
+                    app.draw_layout_settings_dropdown(ui, &layout, lang,
+                        Some(egui::Rect::from_min_size(egui::pos2(500.0, 0.0), egui::vec2(80.0, 30.0))), false, false, true);
+                }));
+            }))
+        };
+        frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let title = crate::i18n::tr_catalog(lang, "display_settings.title");
+        let positions: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == title => Some(t.pos + t.galley.size() * 0.5), _ => None
+        }).collect();
+        assert_eq!(positions.len(), 1);
+        let pos = positions[0];
+        for pressed in [true, false] {
+            frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default()
+            }]);
+        }
+        assert!(app.settings_tab == SettingsTab::Display);
+    }
 }
 
 fn screenless_menu(lang: crate::i18n::Language) {

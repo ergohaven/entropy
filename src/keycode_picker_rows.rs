@@ -488,6 +488,7 @@ impl KeycodePicker {
 mod tests {
     use super::*;
     use crate::keyboard::KeyBinding;
+    include!("velvet_picker_tests.inc");
 
     #[test]
     fn picker_headings_meet_normal_text_contrast_in_both_themes() {
@@ -773,6 +774,28 @@ mod tests {
                 assert_eq!(row.section, "Специальные клавиши");
             } else {
                 assert_eq!(tip,"Reset saved key assignments and settings to factory defaults and restart the keyboard");
+            }
+        }
+    }
+
+    #[test]
+    fn velvet_final_descriptor_gated_normal_picker_native_assignment_and_legacy_absence() {
+        use crate::rynk::session::testing::{board,link,Stored};
+        use rmk_types_rynk::action::{Action,KeyAction};
+        for path in [include_str!("ui/test_fixtures/velvet_final_qube_definition.json"), include_str!("ui/test_fixtures/velvet_named_qube_universal_definition.json")] {
+            let d:serde_json::Value=serde_json::from_str(path).unwrap();
+            let layout=crate::keyboard::KeyboardLayout::from_vial_json(&d).unwrap();
+            let advertised=layout.custom_keycodes.len()==61;
+            let mut picker=KeycodePicker::default();
+            picker.custom_keycodes=layout.custom_keycodes.iter().enumerate().map(|(i,k)|(k.name.clone(),k.label.clone(),k.title.clone(),0x7e00+i as u16)).collect();
+            for language in [crate::i18n::Language::Russian,crate::i18n::Language::English] {
+                picker.language=language;let rows=picker.custom_keycode_rows(false);
+                assert_eq!(rows.iter().any(|r|r.action==PickerAction::Assign(KeyBinding::Vial(0x7e3c))),advertised);
+                if advertised { let row=rows.iter().find(|r|r.action==PickerAction::Assign(KeyBinding::Vial(0x7e3c))).unwrap();assert!(row.matches("normal",None));
+                    let (board,state)=board(Stored::new(1,1,1));let session=crate::rynk::session::RynkSession::new(link("velvet-normal",&board));
+                    session.set_key_binding(0,0,0,KeyBinding::Vial(0x7e3c)).unwrap();assert_eq!(state.lock().unwrap().keymap[0],KeyAction::Single(Action::User(60)));
+                    assert_eq!(crate::rynk::keycode::key_binding(KeyAction::Single(Action::User(60))),KeyBinding::Vial(0x7e3c));
+                }
             }
         }
     }

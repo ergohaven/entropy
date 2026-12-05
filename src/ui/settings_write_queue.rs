@@ -36,6 +36,7 @@ enum SettingsWriteTarget {
         group_title: String,
         field_title: String,
         display_label: String,
+        verified_readback: bool,
     },
     Touchpad {
         display_label: String,
@@ -105,6 +106,7 @@ impl SettingsWriteTarget {
         // writes still need readback because some firmware acknowledges SET
         // without applying the requested value.
         self.is_touchpad()
+            || matches!(self, Self::Module { verified_readback: true, .. })
             || matches!(self, Self::Display { .. })
             || (matches!(self, Self::LayerLed { .. }) && !is_bluetooth_transport)
     }
@@ -561,6 +563,8 @@ impl EntropyApp {
             old_value,
             requested,
             target: SettingsWriteTarget::Module {
+                verified_readback: qsid == 352 && self.module_settings.groups.iter().any(|group|
+                    group.title == group_title && group.is_k03_global_encoder_step()),
                 group_title,
                 field_title,
                 display_label,
@@ -1226,6 +1230,7 @@ mod tests {
             group_title: "Modules".to_owned(),
             field_title: "Mode".to_owned(),
             display_label: "Mode".to_owned(),
+            verified_readback: false,
         }
         .reconcile_readback(
             &mut module_settings,
@@ -1611,6 +1616,7 @@ mod tests {
             group_title: "Modules".to_owned(),
             field_title: "Mode".to_owned(),
             display_label: "Mode".to_owned(),
+            verified_readback: false,
         };
         app.settings_write_queue.enqueue(module_request);
         let module_request = app

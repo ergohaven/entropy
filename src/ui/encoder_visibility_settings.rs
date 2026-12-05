@@ -397,7 +397,11 @@ impl EntropyApp {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        if self
+                        if self.global_encoder_settings_group().is_some_and(|index|
+                            self.module_settings.groups[index].is_k03_global_encoder_step())
+                        {
+                            crate::i18n::tr_catalog(lang, "encoder_settings.global_step_description")
+                        } else if self
                             .layout
                             .as_ref()
                             .is_some_and(|layout| self.encoder_visibility_in_layout(layout))

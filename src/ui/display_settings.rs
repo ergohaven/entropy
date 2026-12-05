@@ -1451,6 +1451,40 @@ impl EntropyApp {
         ui: &mut egui::Ui,
         content_rect: egui::Rect,
     ) {
+        let qube_fields = self.qube_display_fields();
+        if !qube_fields.is_empty() {
+            let lang = self.app_settings.language;
+            let transport_ready = self.qmk_setting_transport_available();
+            let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+            crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(18.0);
+                    ui.label(RichText::new(crate::i18n::tr_catalog(lang, "display_settings.title")).size(18.0).strong());
+                    ui.add_space(24.0);
+                    // Use the Modules viewport as well as its row renderer: row width
+                    // also determines the label font and the control-column position.
+                    let list = allocate_adaptive_settings_list_viewport(
+                        ui, "qube_display_settings", metrics, qube_fields.len(), 0.0,
+                    );
+                    crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
+                        ui.set_clip_rect(list.viewport);
+                        ui.set_min_size(list.content_rect.size());
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add_enabled_ui(transport_ready, |ui| {
+                            for &(group_idx, field_idx) in &qube_fields[list.first_visible_row..list.last_visible_row] {
+                                self.draw_module_settings_field_row(ui, group_idx, field_idx,
+                                    list.row_content_width, list.row_height, list.suppress_tooltips);
+                            }
+                        });
+                    });
+                    if list.has_scrollbar {
+                        crate::ui_style::paint_floating_scrollbar_handle(ui, list.track_rect,
+                            list.handle_height, list.scroll_ratio, list.track_hovered);
+                    }
+                });
+            });
+            return;
+        }
         let selected_sm62 = self
             .selected_device
             .and_then(|index| self.device_manager.devices().get(index))
