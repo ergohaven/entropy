@@ -5079,7 +5079,7 @@ mod tests {
             let mut language = [1,1];
             let mut draw = |events| crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput { events, ..Default::default() }, |ctx| {
                 ctx.root_ui(|ui| egui::CentralPanel::default().show(ui, |ui| {
-                    sm62_shared_controls(ui,&mut values,&mut Vec::new(),false,None,None,Some(&mut language),None);
+                    sm62_shared_controls(ui,0,&mut values,&mut Vec::new(),false,None,None,Some(&mut language),None);
                 }));
             }));
             let output = draw(vec![]);
@@ -5126,7 +5126,7 @@ mod tests {
         let mut changed = Vec::new();
         let output = crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput::default(), |ctx| {
             ctx.root_ui(|ui| egui::CentralPanel::default().show(ui, |ui| {
-                sm62_shared_controls(ui,&mut values,&mut changed,false,Some(&mut date),Some(&mut hold),Some(&mut language),None);
+                sm62_shared_controls(ui,0,&mut values,&mut changed,false,Some(&mut date),Some(&mut hold),Some(&mut language),None);
             }));
         }));
         assert_eq!((values,date,hold,language),before);
@@ -5145,7 +5145,7 @@ mod tests {
             let before = values; let mut changed = Vec::new();
             let mut draw = |events| crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput { events,..Default::default() },|ctx| {
                 ctx.root_ui(|ui| egui::CentralPanel::default().show(ui,|ui| {
-                    sm62_shared_controls(ui,&mut values,&mut changed,false,Some(&mut date),Some(&mut hold),Some(&mut language),None);
+                    sm62_shared_controls(ui,0,&mut values,&mut changed,false,Some(&mut date),Some(&mut hold),Some(&mut language),None);
                 }));
             }));
             let output = draw(vec![]);
@@ -5198,7 +5198,7 @@ mod tests {
     fn shared_hold_dropdown_choice(initial:[u16;2],selected:&str)->[u16;2] {
         let ctx=egui::Context::default();let mut values=[0,0,20,1,1,0,0,20,1,1];let before=values;let mut hold=initial;
         let mut draw=|events| crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput {events,..Default::default()},|ctx| {
-            ctx.root_ui(|ui|egui::CentralPanel::default().show(ui,|ui|sm62_shared_controls(ui,&mut values,&mut Vec::new(),false,None,Some(&mut hold),None,None)));
+            ctx.root_ui(|ui|egui::CentralPanel::default().show(ui,|ui|sm62_shared_controls(ui,0,&mut values,&mut Vec::new(),false,None,Some(&mut hold),None,None)));
         }));
         let position=|out:&egui::FullOutput,label:&str|out.shapes.iter().rev().find_map(|s|match &s.shape {egui::Shape::Text(t) if t.galley.job.text==label=>Some(t.pos+t.galley.size()/2.0),_=>None}).unwrap();
         let output=draw(vec![]);let p=position(&output,"Mixed");
@@ -5352,7 +5352,7 @@ mod tests {
             let mut values=[0,0,20,1,1,2,1,0,1,1];let before=values;
             let mut stars=[1,1];let mut changed=Vec::new();
             let mut draw=|events|crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput {events,..Default::default()},|ctx| {
-                ctx.root_ui(|ui| egui::CentralPanel::default().show(ui,|ui| {sm62_shared_controls(ui,&mut values,&mut changed,false,None,None,None,Some(&mut stars));}));
+                ctx.root_ui(|ui| egui::CentralPanel::default().show(ui,|ui| {sm62_shared_controls(ui,0,&mut values,&mut changed,false,None,None,None,Some(&mut stars));}));
             }));
             let output=draw(vec![]);let switches:Vec<_>=output.shapes.iter().filter_map(|s|match &s.shape {egui::Shape::Rect(r) if r.rect.width()==46.0&&r.rect.height()==24.0=>Some(r.rect.center()),_=>None}).collect();
             let pos=switches[index];draw(vec![egui::Event::PointerMoved(pos),
@@ -6484,7 +6484,7 @@ impl EntropyApp {
                             ui.vertical_centered(|ui| {
                                 ui.set_width(settings_width.min(ui.available_width()));
                                 ui.add_enabled_ui(ready, |ui| {
-                                    sm62_shared_controls(ui, &mut values, &mut changed, russian,
+                                    sm62_shared_controls(ui, side, &mut values, &mut changed, russian,
                                         date_supported.then_some(&mut date_values),
                                         hold_supported.then_some(&mut hold_values),
                                         language_supported.then_some(&mut language_values),

@@ -29,6 +29,42 @@ fn snapshot_bytes(mut bundle: EntLayoutFile) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&bundle)?)
 }
 
+fn transfer_summary(draft: &CrossKeyboardImport, language: crate::i18n::Language) -> String {
+    let tr = |ru: &str, en: &str| text(language, ru, en);
+    let mapped = draft.mapping.mapped_keys();
+    let layers = draft.prepared.as_ref().map_or(0, |p|
+        draft.source.keyboard.layers.min(p.bundle.keyboard.layers));
+    let mut body = format!("{} → {}\n\n{}:\n{}\n",
+        draft.source.keyboard.name, draft.target.name,
+        tr("Раскладка", "Layout"),
+        tr(&format!("Клавиши: {mapped} из {} · Слои: {layers}", draft.mapping.key_mapping.len()),
+           &format!("Keys: {mapped} of {} · Layers: {layers}", draft.mapping.key_mapping.len())));
+    if let Some(prepared) = &draft.prepared {
+        let warnings = prepared.summary.warnings(language, &prepared.notes);
+        if !warnings.is_empty() {
+            body.push_str(&format!("\n{}:\n", tr("Не переносится", "Not transferred")));
+            for warning in warnings {
+                body.push_str(&warning.text);
+                body.push('\n');
+                // Indented paragraphs belong only to the preceding warning.
+                // The shared renderer shows them in its own Details disclosure.
+                if !warning.details.is_empty() {
+                    body.push_str(&format!("\t{}:\n", tr("Подробнее", "Details")));
+                    for detail in warning.details {
+                        for line in detail.lines() {
+                            body.push_str(&format!("\t{line}\n"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    body.push_str(&format!("\n{}:\n{}", tr("Без изменений", "Unchanged"),
+        tr("Настройки, подсветка и существующие профили приложений",
+           "Settings, lighting and existing app profiles")));
+    body
+}
+
 impl EntropyApp {
     fn transfer_target_snapshot(&self) -> Result<EntLayoutFile> {
         self.gui_entlayout_preparation
@@ -172,25 +208,9 @@ impl EntropyApp {
         Ok(prepared.bundle)
     }
 
-    pub(super) fn cross_keyboard_import_notes(&self) -> Option<String> {
+    pub(super) fn cross_keyboard_import_summary(&self) -> Option<String> {
         let draft = self.cross_keyboard_import.as_ref()?;
-        let prepared = draft.prepared.as_ref()?;
-        let heading = text(
-            self.app_settings.language,
-            "Перенос между клавиатурами",
-            "Cross-keyboard transfer",
-        );
-        Some(format!(
-            "\n\n{heading}:\n• {} → {}\n{}",
-            draft.source.keyboard.name,
-            draft.target.name,
-            prepared
-                .notes
-                .iter()
-                .map(|line| format!("• {line}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        ))
+        Some(transfer_summary(draft, self.app_settings.language))
     }
 
     pub(crate) fn draw_cross_keyboard_import(&mut self, ctx: &egui::Context) {
@@ -238,75 +258,58 @@ impl EntropyApp {
         let mut open = true;
         let mut confirm = false;
         let mut cancel = false;
-        crate::ui_style::centered_modal_window(ctx,
+        crate::ui_style::centered_modal_window(
+            ctx,
             &tr("Импорт раскладки", "Import layout"),
-            egui::Id::unique("entlayout_transfer_window"), &mut open, size)
-            .show(ctx, |ui| {
-                ui.set_min_size(size);
-                let rect = ui.max_rect();
-                ui.label(RichText::new(format!("{} → {}",
-                    draft.source.keyboard.name, draft.target.name)).strong());
-                let mapped = draft.mapping.key_mapping.iter().flatten().count();
-                let layers = draft.prepared.as_ref().map_or(0, |p|
-                    draft.source.keyboard.layers.min(p.bundle.keyboard.layers));
-                ui.label(tr(
-                    &format!("Автоматически сопоставлено клавиш: {mapped} / {} · Слоёв: {layers}",
-                        draft.mapping.key_mapping.len()),
-                    &format!("Automatically mapped keys: {mapped} / {} · Layers: {layers}",
-                        draft.mapping.key_mapping.len())));
-                crate::ui_style::modal_hint(ui, &tr(
-                    "Раскладка адаптирована автоматически. Несопоставленные целевые клавиши получат None; перед записью будет создана резервная копия",
-                    "The layout is adapted automatically. Unmapped target keys become None; a backup is created before writing"));
-                ui.add_space(6.0);
-                let body = egui::Rect::from_min_max(ui.cursor().min,
-                    egui::pos2(rect.right(), rect.bottom() - 54.0));
-                crate::ui_style::allocate_ui_at_rect(ui, body, |ui| {
-                    ui.set_clip_rect(body);
-                    let mut lines = vec![tr(
-                        "Настройки оборудования и глобальные настройки приложения сохраняются",
-                        "Hardware settings and global application settings are preserved")];
-                    if let Some(prepared) = &draft.prepared { lines.extend(prepared.notes.clone()); }
-                    if let Some(error) = &draft.error { lines.push(error.clone()); }
-                    if mapped == 0 { lines.insert(0, tr(
-                        "Безопасных соответствий не найдено — импорт недоступен",
-                        "No safe correspondences were found — import is unavailable")); }
-                    // Read-only loss information, not another settings or mapping
-                    // page. Give wrapped warnings their measured full row height.
-                    let width = (body.width() - 24.0).max(1.0);
-                    let color = ui.visuals().text_color();
-                    let row_height = lines.iter().map(|line| ui.fonts_mut(|fonts|
-                        fonts.layout(line.clone(), egui::FontId::proportional(13.0), color, width).size().y))
-                        .fold(30.0_f32, f32::max) + 12.0;
-                    let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ctx);
-                    let list = allocate_adaptive_settings_list_viewport_with_row_height(ui,
-                        "transfer_notes", metrics, lines.len(), 0.0, row_height);
-                    crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
-                        ui.set_clip_rect(list.viewport);
-                        for index in list.first_visible_row..list.last_visible_row {
-                            let row = egui::Rect::from_min_size(
-                                list.content_rect.min + egui::vec2(0.0,
-                                    (index - list.first_visible_row) as f32 * row_height),
-                                egui::vec2(list.content_rect.width(), row_height));
-                            crate::ui_style::allocate_ui_at_rect(ui, row, |ui| {
-                                ui.label(RichText::new(&lines[index]).size(13.0));
-                            });
-                        }
-                    });
-                    if list.has_scrollbar { crate::ui_style::paint_floating_scrollbar_handle(ui,
-                        list.track_rect, list.handle_height, list.scroll_ratio, list.track_hovered); }
-                });
-                let actions = egui::Rect::from_min_size(
-                    egui::pos2(rect.left(), rect.bottom() - 40.0), egui::vec2(rect.width(), 34.0));
-                crate::ui_style::allocate_ui_at_rect(ui, actions, |ui| {
-                    ui.horizontal(|ui| {
-                        if crate::ui_style::modern_button(ui, &tr("Отмена", "Cancel"),
-                            egui::vec2(110.0, 32.0), true).clicked() { cancel = true; }
-                        if crate::ui_style::modern_button(ui, &tr("Импортировать", "Import"),
-                            egui::vec2(150.0, 32.0), draft.prepared.is_some()
-                                && draft.error.is_none() && mapped > 0).clicked() { confirm = true; }
-                    });
+            egui::Id::unique("entlayout_transfer_window"),
+            &mut open,
+            size,
+        )
+        .show(ctx, |ui| {
+            ui.set_min_size(size);
+            let rect = ui.max_rect();
+            let mapped = draft.mapping.key_mapping.iter().flatten().count();
+            let button_size = crate::ui_style::modal_small_button_size(132.0);
+            let gap = crate::ui_style::modal_space_sm();
+            let mut summary = transfer_summary(&draft, language);
+            if let Some(error) = &draft.error {
+                summary.push_str(&format!("\n\n{}:\n{error}", tr("Импорт недоступен", "Import unavailable")));
+            } else if mapped == 0 {
+                summary.push_str(&format!("\n\n{}:\n{}",
+                    tr("Импорт недоступен", "Import unavailable"),
+                    tr("Не удалось сопоставить клавиши", "Could not match the keys")));
+            }
+            let body = egui::Rect::from_min_max(
+                rect.min + egui::vec2(24.0, 20.0),
+                rect.max - egui::vec2(24.0, 108.0),
+            );
+            crate::ui_style::import_summary_content(ui, body, &summary);
+            let footer = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - 86.0),
+                egui::pos2(rect.right(), rect.bottom() - 58.0),
+            );
+            crate::ui_style::allocate_ui_at_rect(ui, footer, |ui| {
+                ui.vertical_centered(|ui| {
+                    crate::ui_style::modal_hint(ui, &tr(
+                        "Резервная копия — автоматически",
+                        "Automatic backup before import"));
                 });
             });
+            let actions = egui::Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.bottom() - 32.0),
+                egui::vec2(button_size.x * 2.0 + gap, button_size.y),
+            );
+            crate::ui_style::allocate_ui_at_rect(ui, actions, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    if crate::ui_style::modern_button(ui, &tr("Отмена", "Cancel"),
+                        button_size, true).clicked() { cancel = true; }
+                    if crate::ui_style::modern_button(ui, &tr("Импортировать", "Import"),
+                        button_size, draft.prepared.is_some()
+                            && draft.error.is_none() && mapped > 0).clicked() { confirm = true; }
+                });
+            });
+        });
         if cancel || !open {
             self.gui_entlayout_preparation = None;
             self.status_msg = tr(

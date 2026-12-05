@@ -145,7 +145,9 @@ Debug"
                 "🔒
 Lock"
                     .into(),
-                0x7800,
+                crate::keycode::KEYCODES.iter()
+                    .find(|key| key.name == "QK_LOCK")
+                    .expect("QK_LOCK must be present in the shared catalog").value,
                 "QK_LOCK — hold to lock remaining keys until pressed again".into(),
             ),
             (

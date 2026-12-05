@@ -233,6 +233,14 @@ impl DeviceSession {
         }
     }
 
+    pub(crate) fn get_macro_count(&self) -> Result<u8> {
+        match self {
+            Self::Vial(hid) => hid.get_macro_count(),
+            Self::Rynk(session) => u8::try_from(session.capabilities().max_macros)
+                .context("Macro capacity exceeds the supported wire range"),
+        }
+    }
+
     pub(crate) fn get_macro_buffer_size(&self) -> Result<u16> {
         match self {
             Self::Vial(hid) => hid.get_macro_buffer_size(),

@@ -41,7 +41,14 @@ fn sm62_shared_toggle(
                 crate::ui_style::settings_switch_sized_stable(ui, id, &mut enabled, Vec2::new(46.0,24.0))
             }).inner;
             if response.clicked() { picked = Some(u8::from(enabled)); }
-            let response = response.on_disabled_hover_text(if russian { "Для этой настройки обновите прошивку SM62" } else { "Update SM62 firmware to enable this setting" });
+            let disabled_tooltip = if pair.is_some() {
+                sm62_display_setting_tooltip(label).unwrap_or_default()
+            } else if russian {
+                "Для этой настройки обновите прошивку SM62"
+            } else {
+                "Update SM62 firmware to enable this setting"
+            };
+            let response = response.on_disabled_hover_text(disabled_tooltip);
             if let Some(tooltip) = sm62_display_setting_tooltip(label) {
                 response.on_hover_text(tooltip);
             }
@@ -137,6 +144,7 @@ impl EntropyApp {
 
 fn sm62_shared_controls(
     ui: &mut egui::Ui,
+    side: usize,
     values: &mut [u8; 10],
     changed: &mut Vec<usize>,
     russian: bool,
@@ -261,19 +269,73 @@ fn sm62_shared_controls(
             pair.fill(value);
         }
     }
-    if let Some(value) = sm62_shared_toggle(
-        ui,
-        if russian {
-            "Анимация звёзд"
-        } else {
-            "Star animation"
-        },
-        "sm62_shared_stars",
-        stars.as_deref().copied(),
-        russian,
-    ) {
+    // The selected half's ship scene owns its stars. Keep the saved shared
+    // preference intact so Clock/Player can use it when selected again.
+    let picked_stars = ui.add_enabled_ui(values[side * 5] != 2, |ui| {
+        sm62_shared_toggle(
+            ui,
+            if russian { "Анимация звёзд" } else { "Star animation" },
+            "sm62_shared_stars",
+            stars.as_deref().copied(),
+            russian,
+        )
+    }).inner;
+    if let Some(value) = picked_stars {
         if let Some(pair) = stars {
             pair.fill(value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod sm62_star_controls_tests {
+    use super::*;
+
+    #[test]
+    fn selected_ship_scene_disables_stars_without_changing_saved_preference() {
+        for side in 0..2 {
+            for mode in [0, 1, 2] {
+                for russian in [false, true] {
+                    for initial in [[0, 1], [1, 1]] {
+                        let ctx = egui::Context::default();
+                        let mut values = [0, 0, 20, 1, 1, 2, 1, 20, 1, 1];
+                        values[side * 5] = mode;
+                        values[(1 - side) * 5] = if mode == 2 { 0 } else { 2 };
+                        let before = values;
+                        let mut stars = initial;
+                        let mut changed = Vec::new();
+                        let mut draw = |events| {
+                            crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput {
+                                events,
+                                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1000.0))),
+                                ..Default::default()
+                            }, |ctx| {
+                                ctx.root_ui(|ui| egui::CentralPanel::default().show(ui, |ui| {
+                                    sm62_shared_controls(ui, side, &mut values, &mut changed, russian, None, None, None, Some(&mut stars));
+                                }));
+                            }))
+                        };
+                        draw(vec![]);
+                        let output = draw(vec![]);
+                        let label = if russian { "Анимация звёзд" } else { "Star animation" };
+                        let y = output.shapes.iter().find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text) if text.galley.job.text == label => Some(text.pos.y + text.galley.size().y / 2.0),
+                            _ => None,
+                        }).expect("star row label");
+                        let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(rect) if rect.rect.width() == 46.0 && rect.rect.height() == 24.0 && (rect.rect.center().y - y).abs() < 8.0 => Some(rect.rect.center()),
+                            _ => None,
+                        }).expect("star switch in its labeled row");
+                        draw(vec![egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+                            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+                        drop(draw);
+                        assert_eq!(values, before);
+                        assert!(changed.is_empty());
+                        assert_eq!(stars, if mode == 2 { initial } else { [u8::from(!initial.iter().all(|value| *value != 0)); 2] }, "side={side} mode={mode} russian={russian}");
+                    }
+                }
+            }
         }
     }
 }

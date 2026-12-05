@@ -138,6 +138,36 @@ Presentation changes must not create new stored settings, shadow values or a sec
 - Hide unsupported firmware features and choices; use actual capability bits, setting availability and dynamic counts
 - Preserve immediate or automatic saving unless a different interaction was explicitly requested
 
+## Action availability contract
+
+Action labels and assignment permission are different concerns. Keep the shared
+catalog in `src/keycode.rs` able to recognize existing assignments even when the
+connected firmware cannot execute or advertise them. Every new catalog entry
+must declare an explicit `action_support::Requirement`; do not add a default
+requirement or admit an unknown action merely because its number can be stored.
+
+Use `src/action_support.rs` for the common Supported / Unsupported / Unknown
+policy and resource bounds. `src/keycode_picker_support.rs` adapts the current
+connection's existing feature flags, descriptor and slot counts to that policy;
+it is not a persisted preference or an independent capability registry. Vial is
+a transport, not proof of QMK. A positive native-protocol reply identifies RMK;
+legacy devices without such evidence remain unclassified.
+
+- Offer a new optional assignment only with positive support evidence
+- Distinguish ordinary macro playback slots from on-keyboard Dynamic Macro recording
+- Distinguish RGBLight, RGB Matrix and backlight; one lighting backend does not grant another
+- Use the same decision for picker rows, search, nested choices and new authored writes
+- Check every changed field in a batch before the first persistence or device write
+- Bind permission evidence and cached rows to the current connection; revoke it on disconnect or switch
+- Preserve existing same-target assignments, backups and exports without filtering them through new-assignment admission
+- Do not silently turn an unsupported or unclassified action into None
+
+A feature that the installed firmware cannot report is Unknown, not implicitly
+supported. Improving those reports is a separate, versioned protocol change;
+do not guess support from a board name or require a reflash just to hide a
+confirmed unsupported action. Keep executed policy checks, application
+compilation and physical-device acceptance distinct in handoffs.
+
 ## Verification and scope
 
 For a UI change, inspect the owning code and nearby established pattern, make the scoped edit, build the requested artifact and hand it off for user acceptance. Check relevant layout, localization and control behavior without adding an unrelated full test, review or CI campaign.

@@ -313,7 +313,9 @@ impl KeycodePicker {
         let Some(kind) = Self::tap_dance_layer_key_pick_kind(field) else {
             return;
         };
-        let layer_choices = self.layer_action_key_choices(kind);
+        let layer_choices = self.layer_action_key_choices(kind).into_iter()
+            .filter(|(value, _, _)| self.binding_support((*value).into(), BindingTarget::TapDance).is_supported())
+            .collect();
         if let Some(value) =
             show_grouped_popup_choice_buttons(ui, vec![("Layers", layer_choices)], self.language)
         {
@@ -357,7 +359,8 @@ impl KeycodePicker {
     fn tap_dance_regular_key_choices(&self) -> Vec<&'static crate::keycode::Keycode> {
         KEYCODES
             .iter()
-            .filter(|kc| is_mod_key_tap_key_choice(kc) && !kc.name.starts_with("RGB_"))
+            .filter(|kc| is_mod_key_tap_key_choice(kc)
+                && !kc.name.starts_with("RGB_") && self.binding_support(kc.value.into(), BindingTarget::TapDance).is_supported())
             .collect()
     }
 
@@ -452,6 +455,9 @@ impl KeycodePicker {
             None => return,
         };
         if current == value {
+            return;
+        }
+        if !self.binding_support(value, BindingTarget::TapDance).is_supported() {
             return;
         }
         self.push_tap_dance_undo(n);

@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod action_icons;
+mod action_support;
 mod app;
 #[cfg(not(target_arch = "wasm32"))]
 mod app_discovery;

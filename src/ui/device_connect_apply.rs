@@ -1499,14 +1499,22 @@ impl EntropyApp {
                 );
                 self.migrate_fixed_encoder_visibility_to_layout(&r.layout);
 
-                // Populate picker
+                // Populate picker from this connection's evidence only.
+                self.keycode_picker.action_firmware = r.vial_features.action_firmware;
+                self.keycode_picker.rynk_board = r.layout.firmware == FirmwareProtocol::Rynk;
+                self.keycode_picker.lighting_backend =
+                    crate::action_support::LightingBackend::from_descriptor(r.layout.lighting_mode.as_deref());
                 self.keycode_picker.supports_rgb =
                     r.layout.supports_rgb || self.rgb_settings.supported;
                 self.keycode_picker.supports_macro = self.keycode_picker.macro_count > 0;
                 self.keycode_picker.supports_tap_dance = !r.tap_dance_entries.is_empty();
-                // Mouse keycodes are assignable through the keymap even when a
-                // firmware does not expose Vial/QMK mouse-key settings.
-                self.keycode_picker.supports_mouse_keys = true;
+                // A settings endpoint proves mouse-key support when present.
+                // RMK's protocol identity also has a known executable decoder;
+                // an unclassified Vial device is not permission by itself.
+                self.keycode_picker.supports_mouse_keys = self.mouse_keys_settings.supported
+                    || matches!(r.vial_features.action_firmware,
+                        crate::action_support::FirmwareFamily::Rmk
+                        | crate::action_support::FirmwareFamily::Rynk);
                 self.keycode_picker.supports_combo = !self.combo_entries.is_empty();
                 self.keycode_picker.supports_auto_shift = r.supported_qmk_settings.contains(&4);
                 self.keycode_picker.supports_caps_word = r.vial_features.caps_word;

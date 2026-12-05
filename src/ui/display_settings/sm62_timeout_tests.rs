@@ -68,6 +68,7 @@ fn sm62_timeout_right_edge_matches_shared_hold_field() {
                         let mut hold = [350; 2];
                         sm62_shared_controls(
                             ui,
+                            0,
                             &mut values,
                             &mut changed,
                             false,

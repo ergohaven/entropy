@@ -109,8 +109,8 @@ const QWERTY_PICKER_GRID_KEYS: &[QwertyPickerGridKey] = &[
     qwerty_picker_grid_key(4, 15, 1, "Page\nUp", 0x004B),
     qwerty_picker_grid_key(5, 15, 1, "Page\nDown", 0x004E),
     qwerty_picker_grid_key(5, 11, 1, "←", 0x0050),
-    qwerty_picker_grid_key(5, 12, 1, "↑", 0x0052),
-    qwerty_picker_grid_key(5, 13, 1, "↓", 0x0051),
+    qwerty_picker_grid_key(5, 12, 1, "↓", 0x0051),
+    qwerty_picker_grid_key(5, 13, 1, "↑", 0x0052),
     qwerty_picker_grid_key(5, 14, 1, "→", 0x004F),
 ];
 
@@ -420,6 +420,9 @@ impl KeycodePicker {
         key_choices: Vec<&'static crate::keycode::Keycode>,
         friendly_mods: bool,
     ) -> Option<u16> {
+        let key_choices: Vec<_> = key_choices.into_iter()
+            .filter(|kc| self.picker_value_supported(kc.value))
+            .collect();
         match self.popup_view_mode {
             PickerViewMode::Layout => self.show_qwerty_popup_key_grid(ui, |value| {
                 key_choices.iter().any(|kc| kc.value == value)

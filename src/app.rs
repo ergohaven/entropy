@@ -38,6 +38,8 @@ use pictogram_origin::LEGACY_NAME_LOOKUPS;
 #[cfg(not(target_arch = "wasm32"))]
 use pictogram_origin::is_known_migrated_stock_pictogram;
 
+#[path = "action_admission.rs"]
+mod action_admission;
 #[path = "app_init.rs"]
 mod app_init;
 #[path = "startup_device.rs"]

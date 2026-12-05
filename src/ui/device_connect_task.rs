@@ -787,6 +787,7 @@ impl EntropyApp {
 
         // Both ordinary selection and Bluetooth retry must release this
         // endpoint's aliases without stopping unrelated background displays.
+        self.keycode_picker.reset_action_support();
         self.clear_qmk_hid_host_bridges_for_reconnect();
         let (tx, rx) = mpsc::channel();
         let now = std::time::Instant::now();
@@ -1335,6 +1336,11 @@ impl EntropyApp {
                     (0, 0, 0, 0, 0)
                 };
                 let vial_features = VialFeatureSupport {
+                    action_firmware: if rmk_native_capabilities.version != 0 {
+                        crate::action_support::FirmwareFamily::Rmk
+                    } else {
+                        crate::action_support::FirmwareFamily::Unknown
+                    },
                     universal_macros: rmk_native_capabilities.universal_macros,
                     caps_word: dynamic_feature_bits & (1 << 0) != 0,
                     layer_lock: dynamic_feature_bits & (1 << 1) != 0,

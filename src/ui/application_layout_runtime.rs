@@ -958,7 +958,7 @@ impl EntropyApp {
     pub(super) fn assign_application_layout_binding(&mut self, key_index: usize, binding: crate::keyboard::KeyBinding) -> Option<bool> {
         if !self.application_layout_editor_active { return None; }
         if !self.rynk_board_connected() {
-            return match binding { crate::keyboard::KeyBinding::Vial(code) => self.assign_application_layout_key(key_index, code), _ => Some(false) };
+            return match binding { crate::keyboard::KeyBinding::Vial(code) => self.assign_application_layout_key(key_index, code), _ => { self.status_msg = "Action assignment refused: this application profile requires ordinary keycodes".into(); Some(true) } };
         }
         if self.rynk_board_connected() && self.application_layout_settings().is_none_or(|s| s.active_layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) {
             return None;
@@ -968,6 +968,8 @@ impl EntropyApp {
     }
 
     fn assign_application_layout_binding_control(&mut self, layer: usize, control: usize, binding: crate::keyboard::KeyBinding) -> bool {
+        let old_binding = self.application_layout_settings().and_then(|s| s.active_layout()).and_then(|p| p.binding(layer, control));
+        if !self.admit_action_assignment(binding, old_binding, self.application_control_binding_target(control)) { return true; }
         let previous = self.application_layout_control_undo_state(layer, control);
         let changed = self.application_layout_settings_mut()
             .and_then(|s| s.layouts.get_mut(&s.active_layout_id))
@@ -982,12 +984,12 @@ impl EntropyApp {
     pub(super) fn assign_application_layout_encoder_binding(&mut self, visual_index: usize, binding: crate::keyboard::KeyBinding) -> Option<bool> {
         if !self.application_layout_editor_active { return None; }
         if !self.rynk_board_connected() {
-            return match binding { crate::keyboard::KeyBinding::Vial(code) => self.assign_application_layout_encoder(visual_index, code), _ => Some(false) };
+            return match binding { crate::keyboard::KeyBinding::Vial(code) => self.assign_application_layout_encoder(visual_index, code), _ => { self.status_msg = "Action assignment refused: this application profile requires ordinary keycodes".into(); Some(true) } };
         }
         if self.rynk_board_connected() && self.application_layout_settings().is_none_or(|s| s.active_layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID) {
             if !matches!(binding, crate::keyboard::KeyBinding::Vial(_)) {
                 self.status_msg = "Native encoder actions can be edited in application profiles; Default was not changed".into();
-                return Some(false);
+                return Some(true);
             }
             return None;
         }
@@ -1020,6 +1022,8 @@ impl EntropyApp {
         control: usize,
         keycode: u16,
     ) -> bool {
+        let old_binding = self.application_layout_settings().and_then(|s| s.active_layout()).and_then(|p| p.binding(layer, control));
+        if !self.admit_action_assignment(keycode.into(), old_binding, self.application_control_binding_target(control)) { return true; }
         let previous = self.application_layout_control_undo_state(layer, control);
         #[cfg(not(target_arch = "wasm32"))]
         let is_default = self.application_layout_settings().is_some_and(|settings| {

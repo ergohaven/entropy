@@ -346,8 +346,12 @@ impl EntropyApp {
                 &self.keycode_picker.tap_dance_entries,
                 &self.keycode_picker.tap_dance_synced_entries,
             );
+            let admission = self.check_tap_dance_action_assignments();
             let mut td_save_ok = true;
-            if entries_to_write.is_empty() {
+            if let Err(reason) = admission {
+                self.status_msg = reason;
+                td_save_ok = false;
+            } else if entries_to_write.is_empty() {
                 // Names are local metadata; no device round-trip is needed.
             } else if let Some(hid) = &self.hid_device {
                 for i in entries_to_write {
@@ -745,116 +749,7 @@ impl EntropyApp {
     }
 
     fn draw_import_report_text(ui: &mut egui::Ui, body: &str) {
-        let dark = ui.visuals().dark_mode;
-        let text = ui.visuals().text_color();
-        let muted = app_muted_text(dark);
-        let warning = if dark {
-            Color32::from_rgb(214, 160, 112)
-        } else {
-            Color32::from_rgb(154, 93, 48)
-        };
-        let success = if dark {
-            Color32::from_rgb(150, 190, 165)
-        } else {
-            Color32::from_rgb(78, 122, 92)
-        };
-
-        let mut intro_lines = Vec::new();
-        let mut sections: Vec<(String, Vec<String>)> = Vec::new();
-        let mut current_section: Option<(String, Vec<String>)> = None;
-
-        for raw_line in body.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if line.ends_with(':') {
-                if let Some(section) = current_section.take() {
-                    sections.push(section);
-                }
-                current_section = Some((line.trim_end_matches(':').to_owned(), Vec::new()));
-            } else if let Some((_, lines)) = current_section.as_mut() {
-                lines.push(line.to_owned());
-            } else {
-                intro_lines.push(line.to_owned());
-            }
-        }
-        if let Some(section) = current_section.take() {
-            sections.push(section);
-        }
-
-        ui.set_width(ui.available_width());
-
-        for line in intro_lines {
-            if line.ends_with("complete") {
-                ui.label(RichText::new(line).size(16.0).strong().color(success));
-            } else if let Some(value) = line.strip_prefix("Mode: ") {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.label(RichText::new("Mode:").size(12.0).color(muted));
-                    ui.label(RichText::new(value).size(12.0).strong().color(text));
-                });
-            } else {
-                ui.label(RichText::new(line).size(12.0).color(text));
-            }
-        }
-
-        ui.add_space(10.0);
-
-        for (title, lines) in sections {
-            let card_width = ui.available_width();
-            egui::Frame::new()
-                .fill(app_panel_fill(dark))
-                .stroke(crate::ui_style::modal_outline_stroke(dark))
-                .corner_radius(12.0)
-                .inner_margin(egui::Margin::symmetric(14, 10))
-                .show(ui, |ui| {
-                    ui.set_width(card_width - 28.0);
-                    ui.label(RichText::new(title).size(12.5).strong().color(text));
-                    ui.add_space(6.0);
-
-                    for line in lines {
-                        let line = line.strip_prefix("• ").unwrap_or(&line);
-                        let is_none = line == "none";
-                        let is_path = line.contains('\\')
-                            || line.starts_with('/')
-                            || line.starts_with("~/")
-                            || line.contains(":/");
-                        let is_warning = !is_none
-                            && (line.contains("failed")
-                                || line.contains("skipped")
-                                || line.contains("not available")
-                                || line.contains("safety mode")
-                                || line.contains("missing")
-                                || line.contains("unsupported"));
-                        let color = if is_none || is_path {
-                            muted
-                        } else if is_warning {
-                            warning
-                        } else {
-                            text
-                        };
-
-                        ui.horizontal_wrapped(|ui| {
-                            if !is_path && !is_none {
-                                ui.label(RichText::new("•").size(12.0).color(if is_warning {
-                                    warning
-                                } else {
-                                    muted
-                                }));
-                            }
-                            let mut rich = RichText::new(line)
-                                .size(if is_path { 11.0 } else { 12.0 })
-                                .color(color);
-                            if is_path {
-                                rich = rich.monospace();
-                            }
-                            ui.add(egui::Label::new(rich).wrap());
-                        });
-                    }
-                });
-            ui.add_space(8.0);
-        }
+        crate::ui_style::import_summary_text(ui, body);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2710,15 +2605,7 @@ impl eframe::App for EntropyApp {
                     button_size,
                 );
 
-                crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(content_rect.height())
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.set_width(content_rect.width() - 18.0);
-                            Self::draw_import_report_text(ui, &self.import_report_body);
-                        });
-                });
+                crate::ui_style::import_summary_content(ui, content_rect, &self.import_report_body);
 
                 crate::ui_style::allocate_ui_at_rect(ui, button_rect, |ui| {
                     if crate::ui_style::modern_button(ui, "OK", button_size, true).clicked() {
@@ -2888,8 +2775,12 @@ impl eframe::App for EntropyApp {
                 &self.keycode_picker.tap_dance_entries,
                 &self.keycode_picker.tap_dance_synced_entries,
             );
+            let admission = self.check_tap_dance_action_assignments();
             let mut td_save_ok = true;
-            if entries_to_write.is_empty() {
+            if let Err(reason) = admission {
+                self.status_msg = reason;
+                td_save_ok = false;
+            } else if entries_to_write.is_empty() {
                 // Names are local metadata; no device round-trip is needed.
             } else if let Some(hid) = &self.hid_device {
                 // Validate this entire pending batch before any entry can be

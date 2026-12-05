@@ -11,11 +11,124 @@ use crate::application_layouts::{
     DEFAULT_APPLICATION_LAYOUT_ID as DEFAULT,
 };
 use crate::keyboard::KeyBinding;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct PreparedTransfer {
     pub(super) bundle: EntLayoutFile,
     pub(super) notes: Vec<String>,
+    pub(super) summary: TransferSummary,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum TransferPart {
+    Keys, Encoders, Macros, TapDance, Combos, KeyOverrides, AltRepeat,
+    Profiles, ProfileActions, EncoderStacks, Settings,
+}
+
+#[derive(Default)]
+pub(super) struct TransferSummary {
+    unmapped_keys: Vec<usize>,
+    cleared_keys: Vec<usize>,
+    unmapped_encoders: Vec<usize>,
+    unavailable_layers: Vec<usize>,
+    raw_profiles: Vec<String>,
+    skipped: BTreeMap<TransferPart, Vec<usize>>,
+    profile_names: BTreeSet<String>,
+}
+
+pub(super) struct TransferWarning {
+    pub(super) text: String,
+    pub(super) details: Vec<String>,
+}
+
+impl TransferSummary {
+    pub(super) fn warnings(&self, language: crate::i18n::Language, notes: &[String]) -> Vec<TransferWarning> {
+        let ru = language == crate::i18n::Language::Russian;
+        let mut lines = Vec::new();
+        if !self.unmapped_keys.is_empty() {
+            lines.push(TransferWarning {
+                text: if ru { format!("Не подходят по расположению: {} клавиш", self.unmapped_keys.len()) }
+                    else { format!("Keys with no matching position: {}", self.unmapped_keys.len()) },
+                details: self.unmapped_keys.iter().map(|i| if ru {
+                    format!("Исходная клавиша {i}: нет подходящей позиции на целевой клавиатуре")
+                } else { format!("Source key {i}: no matching position on the target keyboard") }).collect(),
+            });
+        }
+        if !self.cleared_keys.is_empty() {
+            lines.push(TransferWarning {
+                text: if ru { format!("Без действий на целевой клавиатуре: {} клавиш", self.cleared_keys.len()) }
+                    else { format!("Keys with no action on the target keyboard: {}", self.cleared_keys.len()) },
+                details: self.cleared_keys.iter().map(|i| if ru {
+                    format!("Целевая клавиша {i}: None на переносимых слоях — нет соответствия в исходной раскладке")
+                } else { format!("Target key {i}: None on imported layers — no source correspondence") }).collect(),
+            });
+        }
+        if !self.unmapped_encoders.is_empty() {
+            lines.push(TransferWarning {
+                text: if ru { "Часть назначений вращения энкодеров не переносится".into() }
+                    else { "Some encoder turn actions cannot be transferred".into() },
+                details: self.unmapped_encoders.iter().map(|i| if ru {
+                    format!("Исходное направление энкодера {i}: нет соответствия на целевой клавиатуре; назначения всех слоёв и профилей для него не переносятся")
+                } else { format!("Source encoder direction {i}: no target correspondence; its actions on all layers and profiles are not transferred") }).collect(),
+            });
+        }
+        if !self.unavailable_layers.is_empty() {
+            lines.push(TransferWarning {
+                text: if ru { format!("На целевой клавиатуре нет {} слоёв", self.unavailable_layers.len()) }
+                    else { format!("Layers unavailable on this keyboard: {}", self.unavailable_layers.len()) },
+                details: self.unavailable_layers.iter().map(|i| if ru {
+                    format!("Слой {i}: отсутствует в целевой прошивке и не записывается")
+                } else { format!("Layer {i}: unavailable in the target firmware and not written") }).collect(),
+            });
+        }
+        let labels: Vec<_> = self.skipped.keys().map(|part| match (part, ru) {
+            (TransferPart::Keys, true) => "назначения клавиш",
+            (TransferPart::Keys, false) => "key actions",
+            (TransferPart::Encoders, true) => "назначения энкодеров",
+            (TransferPart::Encoders, false) => "encoder actions",
+            (TransferPart::Macros, true) => "макросы",
+            (TransferPart::Macros, false) => "macros",
+            (TransferPart::TapDance, _) => "Tap Dance",
+            (TransferPart::Combos, true) => "комбинации клавиш",
+            (TransferPart::Combos, false) => "key combos",
+            (TransferPart::KeyOverrides, true) => "замены клавиш",
+            (TransferPart::KeyOverrides, false) => "key overrides",
+            (TransferPart::AltRepeat, true) => "альтернативный повтор",
+            (TransferPart::AltRepeat, false) => "alternate repeat",
+            (TransferPart::Profiles, true) => "профили приложений",
+            (TransferPart::Profiles, false) => "app profiles",
+            (TransferPart::ProfileActions, true) => "назначения в профилях",
+            (TransferPart::ProfileActions, false) => "profile actions",
+            (TransferPart::EncoderStacks, true) => "наборы действий энкодера",
+            (TransferPart::EncoderStacks, false) => "encoder action sets",
+            (TransferPart::Settings, true) => "настройки",
+            (TransferPart::Settings, false) => "settings",
+        }).collect();
+        if !labels.is_empty() {
+            lines.push(TransferWarning {
+                text: format!("{}: {}", if ru { "Есть пропуски" } else { "Some items not transferred" }, labels.join(", ")),
+                details: self.skipped.values().flatten().filter_map(|&i| notes.get(i)).cloned().collect(),
+            });
+        }
+        if !self.profile_names.is_empty() {
+            lines.push(TransferWarning {
+                text: format!("{}: {}", if ru { "Профили уже существуют или несовместимы" } else { "Existing or incompatible profiles" },
+                    self.profile_names.iter().map(|name| format!("«{name}»")).collect::<Vec<_>>().join(", ")),
+                details: self.skipped.get(&TransferPart::Profiles).into_iter().flatten()
+                    .filter_map(|&i| notes.get(i)).cloned().collect(),
+            });
+        }
+        if !self.raw_profiles.is_empty() {
+            lines.push(TransferWarning {
+                text: if ru { "Служебные данные профилей остаются на исходной клавиатуре".into() }
+                    else { "Firmware-specific profile data stays on the source keyboard".into() },
+                details: self.raw_profiles.iter().map(|id| if ru {
+                    format!("Профиль {id}: сырой архив прошивки не переносится между устройствами")
+                } else { format!("Profile {id}: raw firmware archive is not copied across devices") }).collect(),
+            });
+        }
+        lines
+    }
 }
 
 /// Source-only pre-backup guard. Never consults a target or performs I/O.
@@ -638,6 +751,7 @@ struct Planner<'a> {
     target_layout: &'a KeyboardLayout,
     bundle: EntLayoutFile,
     notes: Vec<String>,
+    summary: TransferSummary,
     source_macros: Vec<Vec<u8>>,
     macros: Vec<Vec<u8>>,
     macro_map: Vec<Allocation>,
@@ -677,6 +791,17 @@ impl EntropyApp {
             macros.len() == self.keycode_picker.macro_count,
             "Target macro snapshot does not cover every slot"
         );
+        let summary = TransferSummary {
+            unmapped_keys: mapping.key_mapping.iter().enumerate()
+                .filter_map(|(i, v)| v.is_none().then_some(i)).collect(),
+            cleared_keys: (0..baseline.keyboard.keys)
+                .filter(|i| !mapping.key_mapping.iter().flatten().any(|target| target == i)).collect(),
+            unmapped_encoders: mapping.encoder_mapping.iter().enumerate()
+                .filter_map(|(i, v)| v.is_none().then_some(i)).collect(),
+            unavailable_layers: (baseline.keyboard.layers..source.keyboard.layers).collect(),
+            raw_profiles: source.application_raw_profiles.keys().cloned().collect(),
+            ..Default::default()
+        };
         let mut p = Planner {
             app: self,
             source,
@@ -686,14 +811,17 @@ impl EntropyApp {
             dynamics_writable: !self.current_device_is_likely_rmk(),
             bundle: baseline,
             notes: Vec::new(),
+            summary,
             macros,
             reserved,
             source_macros: entmacro_bytecode(&source.data.macros)?,
             macro_map: vec![Allocation::Pending; entmacro_count(&source.data.macros)],
             dance_map: vec![Allocation::Pending; source.data.tap_dance.entries.len()],
         };
-        p.note("Unmapped target keys become None on imported layers and in adapted profiles. Occupied shared resources and existing non-Default profiles are retained. RGB, layout options/visibility, pictograms and text expansion stay target-owned",
-            "Несопоставленные целевые клавиши получают None на переносимых слоях и в адаптированных профилях. Занятые общие ресурсы и существующие профили, кроме Default, сохраняются. RGB, варианты и видимость раскладки, пиктограммы и автозамена остаются целевыми");
+        p.note(
+            "Unmapped target keys become None; existing profiles and shared resources are preserved",
+            "Несопоставленные целевые клавиши получат None; существующие профили и общие ресурсы сохранятся",
+        );
         if source.keyboard.layers > p.bundle.keyboard.layers {
             p.note(
                 format!(
@@ -708,17 +836,21 @@ impl EntropyApp {
                 ),
             );
         }
-        for (i, target) in mapping.key_mapping.iter().enumerate() {
-            if target.is_none() {
+        for (map, en, ru) in [
+            (&mapping.key_mapping, "Keys not transferred", "Не переносятся клавиши"),
+            (&mapping.encoder_mapping, "Encoder directions not transferred", "Не переносятся направления энкодеров"),
+        ] {
+            let unmapped = map.iter().enumerate()
+                .filter_map(|(i, target)| target.is_none().then_some(i.to_string()))
+                .collect::<Vec<_>>();
+            if !unmapped.is_empty() {
+                // One compact loss summary per control kind; preserve every
+                // source index instead of repeating a sentence for each layer.
+                let indices = unmapped.join(", ");
                 p.note(
-                    format!("Source key {i} is unmapped on every layer/profile"),
-                    format!("Исходная клавиша {i} не сопоставлена на всех слоях и профилях"),
+                    format!("{en}: {} ({indices})", unmapped.len()),
+                    format!("{ru}: {} ({indices})", unmapped.len()),
                 );
-            }
-        }
-        for (i, target) in mapping.encoder_mapping.iter().enumerate() {
-            if target.is_none() {
-                p.note(format!("Source encoder turn {i} is unmapped on every layer/profile"), format!("Исходное направление энкодера {i} не сопоставлено на всех слоях и профилях"));
             }
         }
         p.import_resources();
@@ -751,6 +883,7 @@ impl EntropyApp {
         Ok(PreparedTransfer {
             bundle: p.bundle,
             notes: p.notes,
+            summary: p.summary,
         })
     }
 }
@@ -792,7 +925,13 @@ impl Planner<'_> {
         );
     }
 
-    fn skip(&mut self, place: impl std::fmt::Display, error: impl std::fmt::Display) {
+    fn loss(&mut self, part: TransferPart, en: impl Into<String>, ru: impl Into<String>) {
+        self.summary.skipped.entry(part).or_default().push(self.notes.len());
+        self.note(en, ru);
+    }
+
+    fn skip(&mut self, part: TransferPart, place: impl std::fmt::Display, error: impl std::fmt::Display) {
+        self.summary.skipped.entry(part).or_default().push(self.notes.len());
         let place = place.to_string();
         let error = error.to_string();
         if self.app.app_settings.language == crate::i18n::Language::Russian {
@@ -920,6 +1059,8 @@ impl Planner<'_> {
             "Source macro {source} is empty, not transferable content"
         );
         let bytes = walk_macro(&bytes, |c| self.code(c))?;
+        let view = self.app.action_admission_view(self.bundle.keyboard.layers, self.macros.len(), self.bundle.data.tap_dance.entries.len());
+        crate::app::action_admission::check_macro_action_assignments(&view, &bytes, None).map_err(anyhow::Error::msg)?;
         if self.rynk {
             let (_, losses) = crate::rynk::macros::vial_macro_ops(&bytes);
             anyhow::ensure!(
@@ -1219,6 +1360,15 @@ impl Planner<'_> {
                 "Native encoder has no lossless target representation"
             );
         }
+        let context = match place {
+            Place::Key | Place::Profile => crate::keycode_picker::BindingTarget::Key,
+            Place::Encoder => crate::keycode_picker::BindingTarget::Encoder,
+            Place::Combo => crate::keycode_picker::BindingTarget::ComboOutput,
+            Place::TapDance => crate::keycode_picker::BindingTarget::TapDance,
+        };
+        let layers = if matches!(place, Place::Profile) { crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT } else { self.bundle.keyboard.layers };
+        let view = self.app.action_admission_view(layers, self.macros.len(), self.bundle.data.tap_dance.entries.len());
+        crate::app::action_admission::check_assignment_with_picker(&view, binding, None, context).map_err(anyhow::Error::msg)?;
         Ok(binding)
     }
 
@@ -1348,7 +1498,7 @@ impl Planner<'_> {
                 match self.macro_slot(i) {
                     Ok(slot) => self.note(format!("Macro {i} → target slot {slot} (identical content reuses its existing slot)",),
                         format!("Макрос {i} → целевой слот {slot}; одинаковое содержимое использует существующий слот")),
-                    Err(e) => self.skip(format!("macro {i}"), e),
+                    Err(e) => self.skip(TransferPart::Macros, format!("macro {i}"), e),
                 }
             }
         }
@@ -1359,7 +1509,7 @@ impl Planner<'_> {
                 match self.dance_slot(i) {
                     Ok(slot) => self.note(format!("Tap Dance {i} → target slot {slot} (identical content reuses its existing slot)"),
                         format!("Tap Dance {i} → целевой слот {slot}; одинаковое содержимое использует существующий слот")),
-                    Err(e) => self.skip(format!("Tap Dance {i}"), e),
+                    Err(e) => self.skip(TransferPart::TapDance, format!("Tap Dance {i}"), e),
                 }
             }
         }
@@ -1373,7 +1523,7 @@ impl Planner<'_> {
                 continue;
             }
             if let Err(e) = self.combo(i, entry) {
-                self.skip(format!("Combo {i}"), e);
+                self.skip(TransferPart::Combos, format!("Combo {i}"), e);
             }
         }
         for i in 0..self.source.data.key_overrides.entries.len() {
@@ -1382,7 +1532,7 @@ impl Planner<'_> {
                 continue;
             }
             if let Err(e) = self.override_entry(i, entry) {
-                self.skip(format!("key override {i}"), e);
+                self.skip(TransferPart::KeyOverrides, format!("key override {i}"), e);
             }
         }
         for i in 0..self.source.data.alt_repeat.entries.len() {
@@ -1391,7 +1541,7 @@ impl Planner<'_> {
                 continue;
             }
             if let Err(e) = self.alt_repeat(i, entry) {
-                self.skip(format!("Alt Repeat {i}"), e);
+                self.skip(TransferPart::AltRepeat, format!("Alt Repeat {i}"), e);
             }
         }
     }
@@ -1414,6 +1564,7 @@ impl Planner<'_> {
         );
         for code in &mut entry.keys {
             *code = self.code(*code)?;
+            self.app.check_action_assignment((*code).into(), None, crate::keycode_picker::BindingTarget::ComboTrigger).map_err(anyhow::Error::msg)?;
         }
         let binding = entlayout_dynamic_binding(
             self.source.version,
@@ -1488,6 +1639,8 @@ impl Planner<'_> {
     fn override_entry(&mut self, source: usize, mut entry: EntKeyOverrideEntry) -> Result<()> {
         entry.trigger = self.code(entry.trigger)?;
         entry.replacement = self.code(entry.replacement)?;
+        self.app.check_action_assignment(entry.trigger.into(), None, if entry.trigger == 0 { crate::keycode_picker::BindingTarget::Key } else { crate::keycode_picker::BindingTarget::OverrideTrigger }).map_err(anyhow::Error::msg)?;
+        self.app.check_action_assignment(entry.replacement.into(), None, crate::keycode_picker::BindingTarget::OverrideReplacement).map_err(anyhow::Error::msg)?;
         let layers = self.bundle.keyboard.layers.min(16);
         let mask = if layers == 16 {
             u16::MAX
@@ -1539,6 +1692,8 @@ impl Planner<'_> {
     fn alt_repeat(&mut self, source: usize, mut entry: EntAltRepeatEntry) -> Result<()> {
         entry.keycode = self.code(entry.keycode)?;
         entry.alt_keycode = self.code(entry.alt_keycode)?;
+        self.app.check_action_assignment(entry.keycode.into(), None, crate::keycode_picker::BindingTarget::Key).map_err(anyhow::Error::msg)?;
+        self.app.check_action_assignment(entry.alt_keycode.into(), None, crate::keycode_picker::BindingTarget::Key).map_err(anyhow::Error::msg)?;
         for old in &self.bundle.data.alt_repeat.entries {
             if same_serialized(old, &entry)? {
                 return Ok(());
@@ -1619,7 +1774,7 @@ impl Planner<'_> {
                         &mut self.bundle.data.native_keymap[l][target],
                         &mut self.bundle.data.rynk_keymap[l][target],
                     )?,
-                    Err(e) => self.skip(format!("layer {l} key {i} → {target}"), e),
+                    Err(e) => self.skip(TransferPart::Keys, format!("layer {l} key {i} → {target}"), e),
                 }
             }
             for (i, target) in mapping.encoder_mapping.iter().enumerate() {
@@ -1641,7 +1796,7 @@ impl Planner<'_> {
                     .and_then(|p| p.encoder_stacks.get(l))
                     .is_some_and(|s| !s.is_empty());
                 if occupied_stack && !source_stack {
-                    self.skip(format!("layer {l} encoder turn {i} → {target}"),
+                    self.skip(TransferPart::Encoders, format!("layer {l} encoder turn {i} → {target}"),
                         "Existing Default encoder stack owns both turns; direct source turns cannot replace it without changing coupled behavior");
                     continue;
                 }
@@ -1696,12 +1851,12 @@ impl Planner<'_> {
                             if let Some(code) = code {
                                 self.bundle.data.encoder_keymap[l][target] = code;
                             } else {
-                                self.skip(format!("layer {l} encoder turn {i} → {target}"),
+                                self.skip(TransferPart::Encoders, format!("layer {l} encoder turn {i} → {target}"),
                                     "Native encoder has no lossless target representation without a native Default document");
                             }
                         }
                     }
-                    Err(e) => self.skip(format!("layer {l} encoder turn {i} → {target}"), e),
+                    Err(e) => self.skip(TransferPart::Encoders, format!("layer {l} encoder turn {i} → {target}"), e),
                 }
             }
             if let Some(name) = self.source.data.layer_names.get(l) {
@@ -1754,8 +1909,8 @@ impl Planner<'_> {
             .map(|s| s.qsid)
             .collect::<BTreeSet<_>>();
         for qsid in duplicates {
-            self.note(
-                format!("Portable setting QSID {qsid} skipped: duplicate source register"),
+            self.loss(
+                TransferPart::Settings, format!("Portable setting QSID {qsid} skipped: duplicate source register"),
                 format!(
                     "Общая настройка QSID {qsid} пропущена: регистр повторяется в исходном файле"
                 ),
@@ -1767,7 +1922,7 @@ impl Planner<'_> {
             &[],
         );
         if plan.report.unsupported > 0 || plan.report.incompatible > 0 {
-            self.note(format!("Portable settings skipped: {} unsupported, {} incompatible/invalid contracts", plan.report.unsupported, plan.report.incompatible),
+            self.loss(TransferPart::Settings, format!("Portable settings skipped: {} unsupported, {} incompatible/invalid contracts", plan.report.unsupported, plan.report.incompatible),
                 format!("Общие настройки пропущены: {} не поддерживаются, {} имеют несовместимое или некорректное описание", plan.report.unsupported, plan.report.incompatible));
         }
         for source in &settings {
@@ -1779,7 +1934,7 @@ impl Planner<'_> {
                     .iter()
                     .any(|target| ent_portable_setting_contracts_match(source, target))
             {
-                self.note(format!("Portable setting QSID {} skipped: unsupported or incompatible target contract", source.qsid),
+                self.loss(TransferPart::Settings, format!("Portable setting QSID {} skipped: unsupported or incompatible target contract", source.qsid),
                     format!("Общая настройка QSID {} пропущена: целевой регистр не поддерживается или его описание несовместимо", source.qsid));
             }
         }
@@ -1810,7 +1965,7 @@ impl Planner<'_> {
         else {
             if let Some(source) = &self.source.application_layouts {
                 for id in source.keys().filter(|id| id.as_str() != DEFAULT) {
-                    self.note(format!("Skipped application profile {id}: target has no confirmed application-profile support"),
+                    self.loss(TransferPart::Profiles, format!("Skipped application profile {id}: target has no confirmed application-profile support"),
                         format!("Профиль приложения {id} пропущен: поддержка профилей на целевом устройстве не подтверждена"));
                 }
             }
@@ -1885,8 +2040,9 @@ impl Planner<'_> {
                 .unwrap()
                 .contains_key(id)
             {
+                self.summary.profile_names.insert(source.name.clone());
                 self.skip(
-                    format!("application profile {id}"),
+                    TransferPart::Profiles, format!("application profile {id}"),
                     "target profile ID already exists (no implicit overwrite)",
                 );
                 continue;
@@ -1899,8 +2055,9 @@ impl Planner<'_> {
                 .iter()
                 .any(|(id, p)| id.as_str() != DEFAULT && identities_conflict(source, p))
             {
+                self.summary.profile_names.insert(source.name.clone());
                 self.skip(
-                    format!("application profile {id}"),
+                    TransferPart::Profiles, format!("application profile {id}"),
                     "executable/window-title rule overlaps an existing or earlier imported rule",
                 );
                 continue;
@@ -1989,7 +2146,7 @@ impl Planner<'_> {
         match self.binding(binding, Place::Profile) {
             Ok(b) => set_profile_binding(target, geometry, layer, to, b)?,
             Err(e) => self.skip(
-                format!("profile {id} layer {layer} control {from} → {to}"),
+                TransferPart::ProfileActions, format!("profile {id} layer {layer} control {from} → {to}"),
                 e,
             ),
         }
@@ -2035,7 +2192,7 @@ impl Planner<'_> {
         };
         let Some(ccw_direction) = directions else {
             self.skip(
-                format!("encoder stacks in profile {id}"),
+                TransferPart::EncoderStacks, format!("encoder stacks in profile {id}"),
                 "target/mapping cannot represent Macropad encoder stacks",
             );
             return;
@@ -2054,7 +2211,7 @@ impl Planner<'_> {
             })();
             match result {
                 Ok(()) => target.encoder_stacks[l] = stack,
-                Err(e) => self.skip(format!("profile {id} layer {l} encoder stack"), e),
+                Err(e) => self.skip(TransferPart::EncoderStacks, format!("profile {id} layer {l} encoder stack"), e),
             }
         }
     }

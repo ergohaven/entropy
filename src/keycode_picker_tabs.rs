@@ -219,6 +219,14 @@ pub(super) fn universal_russian_letter_rows(
         .collect()
 }
 
+fn device_layer_action_caption(name: &str) -> Option<&'static str> {
+    match name {
+        "LNEXT" => Some("Layer\nNext"),
+        "LPREV" => Some("Layer\nPrev"),
+        _ => None,
+    }
+}
+
 impl KeycodePicker {
     pub(super) fn custom_keycode_pairs(&self) -> Vec<crate::keyboard::CustomKeycode> {
         self.custom_keycodes
@@ -233,6 +241,9 @@ impl KeycodePicker {
 
     /// Share routing between tabs, search, reopening and embedded choosers.
     pub(super) fn custom_keycode_tab(&self, name: &str, label: &str, title: &str) -> KeycodeTab {
+        if device_layer_action_caption(name).is_some() {
+            return KeycodeTab::Modifiers;
+        }
         if !self.supports_rmk_native_key_actions {
             if let Some(presentation) = crate::universal_symbols::qmk_presentation(name, label) {
                 return if presentation.russian_letter {
@@ -250,16 +261,21 @@ impl KeycodePicker {
     }
 
     pub(super) fn has_visible_custom_keycodes(&self) -> bool {
-        self.custom_keycodes.iter().any(|(name, label, title, _)| {
-            !label.trim().is_empty()
-                && self.custom_keycode_tab(name, label, title) == KeycodeTab::Custom
-        })
+        self.custom_keycodes
+            .iter()
+            .any(|(name, label, title, value)| {
+                self.picker_value_supported(*value)
+                    && self.custom_keycode_tab(name, label, title) == KeycodeTab::Custom
+            })
     }
 
     pub(super) fn has_visible_bluetooth_keycodes(&self) -> bool {
-        self.custom_keycodes.iter().any(|(name, label, title, _)| {
-            !label.trim().is_empty() && is_bluetooth_custom_keycode(name, label, title)
-        })
+        self.custom_keycodes
+            .iter()
+            .any(|(name, label, title, value)| {
+                self.picker_value_supported(*value)
+                    && is_bluetooth_custom_keycode(name, label, title)
+            })
     }
 
     /// Device-defined keycodes, retaining their original Vial binding values.
@@ -280,10 +296,15 @@ impl KeycodePicker {
         let mut entries: Vec<_> = self
             .custom_keycodes
             .iter()
-            .filter(|(name, label, title, _)| {
-                !label.trim().is_empty() && self.custom_keycode_tab(name, label, title) == tab
+            .filter(|(name, label, title, value)| {
+                self.picker_value_supported(*value)
+                    && self.custom_keycode_tab(name, label, title) == tab
             })
             .collect();
+        if tab == KeycodeTab::Modifiers {
+            // Backward before forward; never reorder the descriptor bindings.
+            entries.sort_by_key(|(name, _, _, _)| name != "LPREV");
+        }
         if matches!(tab, KeycodeTab::UniversalSymbols | KeycodeTab::Special) {
             // Match RMK display order, never descriptor/firmware slot order.
             entries.sort_by_key(|(name, label, _, _)| {
@@ -333,14 +354,20 @@ impl KeycodePicker {
                 } else {
                     title.as_str()
                 };
-                PickerRow::new(
+                let caption = device_layer_action_caption(name);
+                let row = PickerRow::new(
                     tab,
                     section,
-                    label.clone(),
+                    caption.unwrap_or(label.as_str()),
                     crate::i18n::tr_text(self.language, tip),
                     PickerAction::Assign(crate::keyboard::KeyBinding::Vial(*value)),
                 )
-                .with_aliases(name)
+                .with_aliases(name);
+                if caption.is_some() {
+                    row.with_aliases(label)
+                } else {
+                    row
+                }
             })
             .collect()
     }
@@ -349,6 +376,10 @@ impl KeycodePicker {
     /// Dance key picker). Returns the picked keycode.
     pub(super) fn show_custom_keycode_choice_section(&self, ui: &mut egui::Ui) -> Option<u16> {
         for (tab, heading) in [
+            (
+                KeycodeTab::Modifiers,
+                tr_picker(self.language, "key_picker.section_layers"),
+            ),
             (
                 KeycodeTab::Custom,
                 tr_picker(self.language, "key_picker.section_custom_keycodes"),
@@ -458,6 +489,9 @@ impl KeycodePicker {
             )
             .with_aliases("LT layer tap"),
         );
+        // Advertised layer actions share this section, the search rows and
+        // nested chooser, without inventing a code or another write path.
+        rows.extend(self.device_keycode_rows(tab, section));
         rows
     }
 
@@ -562,6 +596,198 @@ impl KeycodePicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descriptor_layer_cycles_share_mods_order_and_support_gate_across_firmware() {
+        use crate::action_support::FirmwareFamily;
+        use crate::keyboard::KeyBinding;
+        for firmware in [
+            FirmwareFamily::Qmk,
+            FirmwareFamily::Rmk,
+            FirmwareFamily::Rynk,
+        ] {
+            for advertised in [
+                vec![],
+                vec!["LNEXT"],
+                vec!["LPREV"],
+                vec!["LNEXT", "LPREV"],
+                vec!["LPREV", "LNEXT"],
+            ] {
+                let mut picker = KeycodePicker::default();
+                picker.action_firmware = firmware;
+                picker.rynk_board = firmware == FirmwareFamily::Rynk;
+                picker.supports_rmk_native_key_actions = firmware != FirmwareFamily::Qmk;
+                picker.rmk_native_key_actions_allowed_for_target = true;
+                picker.layer_count = 16;
+                // Firmware slot order and index must not dictate display order.
+                // RMK's Vial decoder accepts only USER00..63; QMK's descriptor
+                // also advertises Ergohaven slots beyond that wire boundary.
+                let first_value = if firmware == FirmwareFamily::Qmk {
+                    0x7E41
+                } else {
+                    0x7E05
+                };
+                picker.custom_keycodes = advertised
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| {
+                        let label = if *name == "LNEXT" {
+                            "Next\nLayer"
+                        } else {
+                            "Prev\nLayer"
+                        };
+                        (
+                            name.to_string(),
+                            label.into(),
+                            name.to_string(),
+                            first_value + index as u16,
+                        )
+                    })
+                    .collect();
+                let original = picker.custom_keycodes.clone();
+                let rows = picker.device_keycode_rows(KeycodeTab::Modifiers, "");
+                let expected: Vec<_> = ["LPREV", "LNEXT"]
+                    .into_iter()
+                    .filter(|name| advertised.contains(name))
+                    .map(|name| {
+                        let code = original.iter().find(|entry| entry.0 == name).unwrap().3;
+                        (
+                            if name == "LPREV" {
+                                "Layer\nPrev"
+                            } else {
+                                "Layer\nNext"
+                            },
+                            code,
+                        )
+                    })
+                    .collect();
+                assert_eq!(rows.len(), expected.len());
+                for (row, (caption, code)) in rows.iter().zip(expected) {
+                    assert_eq!(row.label, caption);
+                    assert_eq!(row.action, PickerAction::Assign(KeyBinding::Vial(code)));
+                    assert!(picker
+                        .binding_support(KeyBinding::Vial(code), BindingTarget::Key)
+                        .is_supported());
+                    assert!(picker
+                        .tab_rows(KeycodeTab::Modifiers)
+                        .iter()
+                        .any(|entry| entry.action == row.action));
+                    picker.select_tab_for_keycode(code);
+                    assert_eq!(picker.selected_tab, KeycodeTab::Modifiers);
+                }
+                assert!(picker.custom_keycode_rows(false).is_empty());
+                assert_eq!(picker.custom_keycodes, original);
+                // Neither a nonzero layer count nor other custom actions grant
+                // support for a code the connected descriptor did not provide.
+                assert!(!picker.picker_value_supported(0x7E02));
+                picker.search.query = "layer".into();
+                picker.refresh_vial_search_results();
+                for row in &rows {
+                    assert!(picker
+                        .search
+                        .results()
+                        .iter()
+                        .any(|hit| hit.action == row.action && hit.tab == KeycodeTab::Modifiers));
+                }
+                picker.reset_action_support();
+                picker.refresh_vial_search_results();
+                assert!(picker
+                    .device_keycode_rows(KeycodeTab::Modifiers, "")
+                    .is_empty());
+                assert!(!picker
+                    .search
+                    .results()
+                    .iter()
+                    .any(|hit| rows.iter().any(|row| row.action == hit.action)));
+                assert!(!picker.picker_value_supported(first_value));
+                if firmware != FirmwareFamily::Qmk {
+                    picker.action_firmware = firmware;
+                    picker.rynk_board = firmware == FirmwareFamily::Rynk;
+                    picker.supports_rmk_native_key_actions = true;
+                    picker.custom_keycodes.push((
+                        "LNEXT".into(),
+                        "Layer\nNext".into(),
+                        "Next layer".into(),
+                        0x7E41,
+                    ));
+                    assert!(!picker.picker_value_supported(0x7E41));
+                    assert!(picker
+                        .device_keycode_rows(KeycodeTab::Modifiers, "")
+                        .is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retired_ruen_and_reserved_slots_are_not_new_assignments() {
+        use crate::action_support::FirmwareFamily;
+        use crate::keyboard::KeyBinding;
+        for firmware in [
+            FirmwareFamily::Qmk,
+            FirmwareFamily::Rmk,
+            FirmwareFamily::Rynk,
+        ] {
+            let mut picker = KeycodePicker::default();
+            picker.action_firmware = firmware;
+            picker.rynk_board = firmware == FirmwareFamily::Rynk;
+            picker.supports_rmk_native_key_actions = firmware != FirmwareFamily::Qmk;
+            picker.rmk_native_key_actions_allowed_for_target = true;
+            picker.custom_keycodes = ["LG_WORD", "LG_MOD", "LG_STORE", "LG_REVERT", "RESERVED"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    (
+                        name.into(),
+                        if name == "RESERVED" {
+                            String::new()
+                        } else {
+                            "RuEn\nhelper".into()
+                        },
+                        name.into(),
+                        0x7E00 + index as u16,
+                    )
+                })
+                .collect();
+            picker.custom_keycodes.push((
+                "LNEXT".into(),
+                "Next\nLayer".into(),
+                "Switch to next layer".into(),
+                0x7E05,
+            ));
+            picker.custom_keycodes.push((
+                "LG_TOGGLE".into(),
+                "RuEn\nToggle".into(),
+                "Toggle input language".into(),
+                0x7E06,
+            ));
+            let original = picker.custom_keycodes.clone();
+            for code in 0x7E00..=0x7E04 {
+                assert!(!picker
+                    .binding_support(KeyBinding::Vial(code), BindingTarget::Key)
+                    .is_supported());
+                for tab in picker.visible_vial_tabs() {
+                    assert!(!picker
+                        .tab_rows(tab)
+                        .iter()
+                        .any(|row| row.action == PickerAction::Assign(KeyBinding::Vial(code))));
+                    assert!(!picker
+                        .device_keycode_rows(tab, "")
+                        .iter()
+                        .any(|row| row.action == PickerAction::Assign(KeyBinding::Vial(code))));
+                }
+            }
+            picker.search.query = "ruen helper".into();
+            picker.refresh_vial_search_results();
+            assert!(picker.search.results().is_empty());
+            assert!(picker.picker_value_supported(0x7E05));
+            assert!(picker.picker_value_supported(0x7E06));
+            // Existing mappings and backup metadata remain lossless, including
+            // the slots following the retired actions.
+            assert_eq!(picker.custom_keycodes, original);
+            assert_eq!(picker.custom_keycode_pairs().len(), original.len());
+        }
+    }
 
     #[test]
     fn one_shot_modifier_choices_include_shift_gui_chord() {

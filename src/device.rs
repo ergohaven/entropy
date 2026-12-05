@@ -26,6 +26,15 @@ pub(crate) fn product_display_name(vendor_id: u16, product_id: u16, reported: &s
     }
 }
 
+/// Extract only a trailing advertised BT profile; never rewrite device identity.
+fn split_bluetooth_profile_name(name: &str) -> Option<(&str, &str)> {
+    let (model, profile) = name.trim().rsplit_once(char::is_whitespace)?;
+    let index = profile.strip_prefix("BT")?;
+    let model = model.trim_end();
+    (!model.is_empty() && !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some((model, profile))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DeviceIdentity {
     vendor_id: u16,
@@ -392,7 +401,16 @@ impl Device {
         // assigned VID/PID is the stable identity for both Macropad revisions.
         let display_name = display_name.trim();
         if self.is_bluetooth_transport() {
-            format!("{display_name} (Bluetooth)")
+            let displayed = split_bluetooth_profile_name(display_name);
+            // Descriptor labels may omit a profile or retain an old one.
+            // Prefer the current advertised name without changing either source.
+            let reported = split_bluetooth_profile_name(&self.name);
+            if let Some((_, profile)) = reported.or(displayed) {
+                let model = displayed.map_or(display_name, |(model, _)| model);
+                format!("{model} ({profile})")
+            } else {
+                format!("{display_name} (Bluetooth)")
+            }
         } else if self.is_k04_qube() {
             display_name.to_owned()
         } else {
@@ -1152,6 +1170,36 @@ mod tests {
             device.display_name_with_transport("Ergohaven K:04"),
             "Ergohaven K:04 (Bluetooth)"
         );
+    }
+
+    #[test]
+    fn bluetooth_profile_labels_preserve_reported_identity() {
+        let mut device = test_device("Bluetooth", "/dev/hidraw7");
+        for (reported, label, expected) in [
+            ("K:04 BT0", "K:04 BT0", "K:04 (BT0)"),
+            ("K:04 BT1", "K:04 BT1", "K:04 (BT1)"),
+            ("K:04 BT10", "K:04 BT10", "K:04 (BT10)"),
+            ("K:04 BT0", "K:04", "K:04 (BT0)"),
+            ("K:04 BT1", "K:04 BT0", "K:04 (BT1)"),
+            ("Other keyboard", "Custom model BT2", "Custom model (BT2)"),
+            (" K:04\tBT0 ", " K:04\tBT0 ", "K:04 (BT0)"),
+        ] {
+            device.name = reported.to_owned();
+            let identity = device.stable_identity();
+            let cache_key = device.display_name_cache_key();
+            assert_eq!(device.display_name_with_transport(label), expected);
+            assert_eq!(device.name, reported);
+            assert_eq!(device.stable_identity(), identity);
+            assert_eq!(device.display_name_cache_key(), cache_key);
+        }
+        for name in ["K:04", "K:04 BT", "K:04 XBT0", "K:04 BTeam", "K:04 BT0 Custom"] {
+            device.name = name.to_owned();
+            assert_eq!(device.display_name_with_transport(name), format!("{name} (Bluetooth)"));
+        }
+        device.bus_type = "Usb".to_owned();
+        device.path = "/dev/hidraw7".to_owned();
+        device.name = "K:04 BT0".to_owned();
+        assert_eq!(device.display_name_with_transport(&device.name), "K:04 BT0 (USB)");
     }
 
     #[test]

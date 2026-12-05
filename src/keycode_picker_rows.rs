@@ -173,7 +173,7 @@ impl KeycodePicker {
     /// Rows the tab renders, in display order. Only keys the user can pick
     /// are listed: firmware gating and the value policy are already applied.
     pub(super) fn tab_rows(&self, tab: KeycodeTab) -> Vec<PickerRow> {
-        match tab {
+        let rows = match tab {
             KeycodeTab::Basic => self
                 .basic_grid_cells()
                 .into_iter()
@@ -198,7 +198,14 @@ impl KeycodePicker {
             KeycodeTab::Custom => self.custom_keycode_rows(false),
             // Editors, not key grids.
             KeycodeTab::Macro | KeycodeTab::TapDance => Vec::new(),
-        }
+        };
+        rows.into_iter()
+            .filter(|row| self.picker_action_supported(row.action))
+            .map(|mut row| {
+                row.secondary = row.secondary.filter(|action| self.picker_action_supported(*action));
+                row
+            })
+            .collect()
     }
 
     /// Heading drawn above a single-section tab. Multi-section tabs carry
@@ -253,6 +260,11 @@ impl KeycodePicker {
         ]
         .hash(&mut hasher);
         self.magic_keycodes.hash(&mut hasher);
+        self.action_capabilities().hash(&mut hasher);
+        self.supports_rmk_native_combo_output.hash(&mut hasher);
+        self.supports_rmk_native_tap_dance_actions.hash(&mut hasher);
+        self.supports_macro_ext_keycodes.hash(&mut hasher);
+        self.supports_universal_macros.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -382,6 +394,9 @@ impl KeycodePicker {
     }
 
     pub(super) fn perform_picker_action(&mut self, action: PickerAction) {
+        if !self.picker_action_supported(action) {
+            return;
+        }
         match action {
             PickerAction::Assign(crate::keyboard::KeyBinding::Vial(value)) => {
                 self.assign_keycode_value(value);

@@ -1127,6 +1127,10 @@ impl EntropyApp {
                     .map(|timeout| timeout.to_string())
                     .unwrap_or_default();
                 self.mouse_keys_settings = settings.mouse_keys;
+                self.keycode_picker.supports_mouse_keys = self.mouse_keys_settings.supported
+                    || matches!(self.keycode_picker.action_firmware,
+                        crate::action_support::FirmwareFamily::Rmk
+                        | crate::action_support::FirmwareFamily::Rynk);
                 self.tap_hold_settings = settings.tap_hold;
                 self.magic_settings = settings.magic;
                 self.one_shot_settings = settings.one_shot;

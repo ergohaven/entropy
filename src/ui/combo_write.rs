@@ -134,6 +134,11 @@ impl EntropyApp {
             }
             ComboWritePlan::Write { index, entry } => {
                 self.combo_attempted_revision = Some(revision);
+                // Approve the entire dirty revision before the first SET.
+                if let Err(reason) = self.check_combo_action_assignments() {
+                    self.status_msg = reason;
+                    return;
+                }
                 let Some(hid_device) = self.hid_device.take() else {
                     self.status_msg = crate::i18n::tr_catalog_format(
                         self.app_settings.language,

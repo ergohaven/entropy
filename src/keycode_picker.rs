@@ -17,6 +17,9 @@ pub use keycode_picker_model::{BasicPickerLayout, KeycodeTab, PickerViewMode};
 #[path = "keycode_picker_catalog.rs"]
 mod keycode_picker_catalog;
 use keycode_picker_catalog::*;
+#[path = "keycode_picker_support.rs"]
+mod keycode_picker_support;
+pub(crate) use keycode_picker_support::BindingTarget;
 #[path = "keycode_picker_search.rs"]
 mod keycode_picker_search;
 use keycode_picker_search::*;
@@ -142,6 +145,10 @@ enum PickerValuePolicy {
 
 pub struct KeycodePicker {
     pub open: bool,
+    /// Firmware identity established by the current connection's protocol reply,
+    /// not by the Vial transport or the keyboard's display name.
+    pub(crate) action_firmware: crate::action_support::FirmwareFamily,
+    pub(crate) lighting_backend: crate::action_support::LightingBackend,
     pub selected_tab: KeycodeTab,
     pub basic_layout: BasicPickerLayout,
     pub popup_view_mode: PickerViewMode,
@@ -1505,6 +1512,8 @@ impl Default for KeycodePicker {
     fn default() -> Self {
         Self {
             open: false,
+            action_firmware: crate::action_support::FirmwareFamily::Unknown,
+            lighting_backend: crate::action_support::LightingBackend::Unknown,
             selected_tab: KeycodeTab::Basic,
             basic_layout: BasicPickerLayout::Qwerty,
             popup_view_mode: PickerViewMode::default(),
@@ -1512,18 +1521,18 @@ impl Default for KeycodePicker {
             row_cache: RowCache::default(),
             result: None,
             custom_keycodes: vec![],
-            supports_rgb: true,
-            supports_macro: true,
-            supports_tap_dance: true,
-            supports_mouse_keys: true,
-            supports_combo: true,
-            supports_auto_shift: true,
-            supports_caps_word: true,
-            supports_repeat_key: true,
-            supports_alt_repeat_key: true,
-            supports_layer_lock: true,
-            supports_persistent_default_layer: true,
-            supports_macro_ext_keycodes: true,
+            supports_rgb: false,
+            supports_macro: false,
+            supports_tap_dance: false,
+            supports_mouse_keys: false,
+            supports_combo: false,
+            supports_auto_shift: false,
+            supports_caps_word: false,
+            supports_repeat_key: false,
+            supports_alt_repeat_key: false,
+            supports_layer_lock: false,
+            supports_persistent_default_layer: false,
+            supports_macro_ext_keycodes: false,
             supports_universal_macros: false,
             supports_rmk_native_key_actions: false,
             supports_universal_numero: false,
@@ -1532,13 +1541,13 @@ impl Default for KeycodePicker {
             supports_extended_russian_letters: false,
             supports_rmk_native_combo_output: false,
             supports_rmk_native_tap_dance_actions: false,
-            magic_keycodes: crate::keycode::QMK_MAGIC_KEYCODE_ALL_MASK,
+            magic_keycodes: 0,
             rynk_board: false,
             rmk_native_key_actions_allowed_for_target: false,
             value_policy: PickerValuePolicy::default(),
             macro_ext_keycodes_disabled_reason: None,
             layer_names: (0..16).map(|i| i.to_string()).collect(),
-            layer_count: 4,
+            layer_count: 0,
             layer_has_content: vec![true; 16],
             vial_quantum_pending_mod: None,
             vial_quantum_pending_mt: None,
@@ -1548,7 +1557,7 @@ impl Default for KeycodePicker {
             regular_key_pick_allow_mod_key: false,
             regular_mod_key_pick: None,
             macro_inline_selected: None,
-            macro_count: 16,
+            macro_count: 0,
             tap_dance_entries: vec![],
             tap_dance_names: vec![],
             tap_dance_undo_stack: vec![],
@@ -1602,8 +1611,9 @@ impl KeycodePicker {
 
     fn universal_symbols_available(&self) -> bool {
         self.native_universal_symbols_available()
-            || self.custom_keycodes.iter().any(|(name, label, title, _)| {
-                self.custom_keycode_tab(name, label, title) == KeycodeTab::UniversalSymbols
+            || self.custom_keycodes.iter().any(|(name, label, title, value)| {
+                self.picker_value_supported(*value)
+                    && self.custom_keycode_tab(name, label, title) == KeycodeTab::UniversalSymbols
             })
     }
 
@@ -1628,7 +1638,7 @@ impl KeycodePicker {
     }
 
     pub(crate) fn picker_value_supported(&self, value: u16) -> bool {
-        crate::keycode::qmk_magic_keycode_supported(self.magic_keycodes, value)
+        self.action_keycode_support(value).is_supported()
             && match self.value_policy {
                 PickerValuePolicy::Any | PickerValuePolicy::RmkKeyOverrideReplacement => true,
                 PickerValuePolicy::KeyOverrideTrigger => {
@@ -1669,23 +1679,12 @@ impl KeycodePicker {
         } else {
             value
         };
-        // Numero's ordinary-key capability does not extend the macro codec.
-        if value == 0x7EB4 {
-            return;
-        }
-        if matches!(value, 0x7E80..=0x7E84 | 0x7E90..=0x7EB3)
-            && (!self.supports_universal_macros
-                || !self.supports_universal_symbols
-                || self.macro_key_pick_kind(macro_idx, action_idx) != Some(MacroKeyPickKind::Tap))
-        {
-            return;
-        }
-        if matches!(value, 0x7EB0..=0x7EB3) && !self.supports_universal_russian_letters {
-            return;
-        }
-        if !self.supports_macro_ext_keycodes && value >= 0x0100 {
-            return;
-        }
+        let target = match self.macro_key_pick_kind(macro_idx, action_idx) {
+            Some(MacroKeyPickKind::Tap) => BindingTarget::Macro,
+            Some(MacroKeyPickKind::Down | MacroKeyPickKind::Up) => BindingTarget::MacroHold,
+            None => return,
+        };
+        if !self.binding_support(value.into(), target).is_supported() { return; }
         let mut changed = false;
         if let Some(MacroAction::Tap(kc) | MacroAction::Down(kc) | MacroAction::Up(kc)) = self
             .macro_actions
@@ -1728,6 +1727,7 @@ impl KeycodePicker {
             )
             // Match the firmware macro aliases, independently of keymap support.
             .filter(|id| matches!(id, 0x80..=0x84 | 0x90..=0xB3))
+            .filter(|id| self.binding_support((0x7E00 | u16::from(*id)).into(), BindingTarget::Macro).is_supported())
             .map(|id| {
                 let label = crate::universal_symbols::label_for_user_id(id).unwrap();
                 let tooltip = crate::universal_symbols::tooltip(
@@ -1748,7 +1748,10 @@ impl KeycodePicker {
             return Vec::new();
         }
 
-        self.layer_action_key_choices(kind)
+        let target = if kind == MacroKeyPickKind::Tap { BindingTarget::Macro } else { BindingTarget::MacroHold };
+        self.layer_action_key_choices(kind).into_iter()
+            .filter(|(value, _, _)| self.binding_support((*value).into(), target).is_supported())
+            .collect()
     }
 
     fn macro_ext_keycodes_notice(&self, language: crate::i18n::Language) -> Option<&'static str> {
@@ -1849,6 +1852,14 @@ impl KeycodePicker {
         } else {
             crate::keyboard::KeyBinding::Vial(base | key_value)
         };
+        let target = if self.rmk_native_key_actions_allowed_for_target {
+            BindingTarget::Key
+        } else {
+            BindingTarget::OverrideReplacement
+        };
+        if !self.binding_support(binding, target).is_supported() {
+            return;
+        }
         self.result = Some(binding);
         self.vial_quantum_pending_mod = None;
         self.vial_quantum_pending_mt = None;
@@ -2984,9 +2995,10 @@ impl KeycodePicker {
     fn vial_tab_supported(&self, tab: KeycodeTab) -> bool {
         match tab {
             KeycodeTab::UniversalSymbols => self.universal_symbols_available(),
-            KeycodeTab::Rgb => self.supports_rgb,
-            KeycodeTab::Macro => self.supports_macro,
-            KeycodeTab::TapDance => self.supports_tap_dance,
+            KeycodeTab::Rgb => self.action_feature_support(crate::action_support::Requirement::Rgb).is_supported()
+                && self.rgb_rows().iter().any(|row| self.picker_action_supported(row.action)),
+            KeycodeTab::Macro => self.action_feature_support(crate::action_support::Requirement::Macro).is_supported(),
+            KeycodeTab::TapDance => self.action_feature_support(crate::action_support::Requirement::TapDance).is_supported(),
             KeycodeTab::Bluetooth => self.has_visible_bluetooth_keycodes(),
             KeycodeTab::Custom => self.has_visible_custom_keycodes(),
             _ => true,
@@ -3003,17 +3015,6 @@ impl KeycodePicker {
 
     fn vial_keycode_supported(&self, kc: &crate::keycode::Keycode) -> bool {
         self.picker_value_supported(kc.value)
-            && match kc.name {
-                "QK_CAPS_WORD_TOGGLE" => self.supports_caps_word,
-                "QK_REPEAT_KEY" => self.supports_repeat_key,
-                "QK_ALT_REPEAT_KEY" => self.supports_alt_repeat_key,
-                "CMB_TOG" => self.supports_combo,
-                "KC_ASTG" => self.supports_auto_shift,
-                "QK_LAYER_LOCK" => self.supports_layer_lock,
-                name if name.starts_with("RGB_") => self.supports_rgb,
-                name if name.starts_with("BL_") => false,
-                _ => true,
-            }
     }
 
     fn show_vial_tab_content(

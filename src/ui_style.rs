@@ -1,4 +1,4 @@
-use egui::{Color32, FontId, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, FontId, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const DEFAULT_ACCENT_RGB: u32 = (196 << 16) | (132 << 8) | 144;
@@ -1351,6 +1351,145 @@ pub fn paint_floating_scrollbar_handle(
         Color32::from_rgb(212, 212, 216)
     };
     ui.painter().rect_filled(handle_rect, 3.0, handle_fill);
+}
+
+/// Sentence-case headings without altering the remaining words or any values.
+pub fn import_summary_heading(text: &str) -> String {
+    if let Some((index, first)) = text.char_indices().find(|(_, ch)| ch.is_alphabetic()) {
+        format!("{}{}{}", &text[..index], first.to_uppercase(), &text[index + first.len_utf8()..])
+    } else {
+        text.to_owned()
+    }
+}
+
+#[derive(Default)]
+struct ImportSummaryLine<'a> {
+    text: &'a str,
+    details_title: Option<&'a str>,
+    details: Vec<&'a str>,
+}
+
+/// Shared readable import summary for confirmation and result dialogs.
+/// Indented details attach to the preceding line, not to an entire section.
+/// Section boundaries are presentation only; compatibility is decided by owners.
+pub fn import_summary_text(ui: &mut Ui, body: &str) {
+    let dark = ui.visuals().dark_mode;
+    let mut intro = Vec::new();
+    let mut sections: Vec<(&str, Vec<ImportSummaryLine<'_>>)> = Vec::new();
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.is_empty() { continue; }
+        if raw.starts_with('\t') {
+            if let Some(item) = sections.last_mut().and_then(|(_, lines)| lines.last_mut()) {
+                if item.details_title.is_none() {
+                    item.details_title = Some(line.trim_end_matches(':'));
+                } else {
+                    item.details.push(line);
+                }
+            }
+        } else if let Some(title) = line.strip_suffix(':') {
+            sections.push((title, Vec::new()));
+        } else if let Some((_, lines)) = sections.last_mut() {
+            lines.push(ImportSummaryLine { text: line.strip_prefix("• ").unwrap_or(line), ..Default::default() });
+        } else {
+            intro.push(line);
+        }
+    }
+    if !intro.is_empty() {
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            for (index, line) in intro.into_iter().enumerate() {
+                let rich = if index == 0 {
+                    RichText::new(line).size(22.0).line_height(Some(28.0)).strong()
+                } else {
+                    RichText::new(line).size(13.0).line_height(Some(20.0)).color(muted_text(dark))
+                };
+                ui.add(egui::Label::new(rich).wrap());
+            }
+        });
+        ui.add_space(28.0);
+    }
+    for (section_index, (title, lines)) in sections.into_iter()
+        .filter(|(_, lines)| !lines.is_empty()).enumerate() {
+        let width = ui.available_width();
+        // Open editorial sections: hierarchy comes from type and whitespace,
+        // never from outlined cards or a separate surface in either theme.
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(16, 0))
+            .show(ui, |ui| {
+                ui.set_width((width - 32.0).max(1.0));
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.add(egui::Label::new(RichText::new(import_summary_heading(title))
+                    .size(14.5).line_height(Some(20.0)).strong()
+                    .extra_letter_spacing(0.3)).wrap());
+                ui.add_space(5.0);
+                for (line_index, item) in lines.into_iter().enumerate() {
+                    ui.add(egui::Label::new(RichText::new(item.text)
+                        .size(13.0).line_height(Some(20.0))).wrap());
+                    if let Some(title) = item.details_title.filter(|_| !item.details.is_empty()) {
+                        egui::CollapsingHeader::new(RichText::new(import_summary_heading(title))
+                            .size(12.0).color(muted_text(dark)))
+                            .id_salt(("import_item_details", section_index, line_index))
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                for detail in item.details {
+                                    ui.add(egui::Label::new(RichText::new(detail)
+                                        .size(12.0).line_height(Some(18.0))
+                                        .color(muted_text(dark))).wrap());
+                                }
+                            });
+                    }
+                }
+            });
+        ui.add_space(22.0);
+    }
+}
+
+/// Scrollable paragraphs with a stable gutter and the shared floating handle.
+/// Actions belong outside `rect`, not inside this content.
+pub fn import_summary_content(ui: &mut Ui, rect: Rect, body: &str) {
+    let pending_id = ui.id().with("import_summary_pending_offset");
+    let pending = ui.data_mut(|data| data.remove_temp::<f32>(pending_id));
+    let viewport = Rect::from_min_max(rect.min, egui::pos2(rect.right() - 18.0, rect.bottom()));
+    let output = allocate_ui_at_rect(ui, viewport, |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(viewport));
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt("import_summary_scroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .max_height(viewport.height())
+            .auto_shrink([false, false]);
+        let scroll = if let Some(offset) = pending { scroll.vertical_scroll_offset(offset) } else { scroll };
+        scroll.show(ui, |ui| {
+            ui.set_width(viewport.width());
+            import_summary_text(ui, body);
+        })
+    }).inner;
+    let max_offset = (output.content_size.y - output.inner_rect.height()).max(0.0);
+    if max_offset > 0.5 {
+        let track = Rect::from_min_max(egui::pos2(rect.right() - 6.0, rect.top()), rect.max);
+        let height = (track.height() * output.inner_rect.height() / output.content_size.y)
+            .clamp(24.0_f32.min(track.height()), track.height());
+        let response = ui.interact(track.expand2(Vec2::new(4.0, 0.0)),
+            output.id.with("floating_track"), Sense::click_and_drag());
+        let mut offset = output.state.clamped_offset().y;
+        if response.clicked() || response.dragged() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                offset = ((pos.y - track.top() - height / 2.0) / (track.height() - height).max(1.0))
+                    .clamp(0.0, 1.0) * max_offset;
+                ui.data_mut(|data| data.insert_temp(pending_id, offset));
+                ui.ctx().request_repaint();
+            }
+        } else if response.hovered() {
+            let delta = ui.input(|input| input.smooth_scroll_delta.y);
+            if delta != 0.0 {
+                offset = (offset - delta).clamp(0.0, max_offset);
+                ui.data_mut(|data| data.insert_temp(pending_id, offset));
+                ui.ctx().request_repaint();
+            }
+        }
+        paint_floating_scrollbar_handle(ui, track, height, offset / max_offset,
+            response.hovered() || response.dragged());
+    }
 }
 
 pub fn modal_action_button_size() -> Vec2 {

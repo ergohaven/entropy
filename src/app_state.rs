@@ -456,8 +456,9 @@ pub(crate) fn key_binding_label_with_macro_names(
                 return label;
             }
             if let Some(parts) = crate::rmk_native::rmk_mod_tap_parts(action) {
-                let hold =
-                    crate::keycode::modifier_label_from_bits(parts.hold_modifier_bits() as u16);
+                let hold = crate::keycode::mod_tap_hold_label(
+                    &crate::keycode::modifier_label_from_bits(parts.hold_modifier_bits() as u16),
+                );
                 let tap = keycode_label_with_names_and_layout(
                     parts.tap_value(),
                     custom,
@@ -470,7 +471,9 @@ pub(crate) fn key_binding_label_with_macro_names(
                 let hold = if base & 0xF000 == 0x4000 {
                     format!("L{}", (base >> 8) & 0x0F)
                 } else {
-                    crate::keycode::modifier_label_from_bits((base >> 8) & 0x1F)
+                    crate::keycode::mod_tap_hold_label(
+                        &crate::keycode::modifier_label_from_bits((base >> 8) & 0x1F),
+                    )
                 };
                 let tap = keycode_label_with_macro_names(
                     tap,
@@ -639,6 +642,8 @@ use std::sync::mpsc;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct VialFeatureSupport {
+    /// A positive protocol identity. Missing legacy evidence stays Unknown.
+    pub(crate) action_firmware: crate::action_support::FirmwareFamily,
     pub(crate) universal_macros: bool,
     pub(crate) caps_word: bool,
     pub(crate) layer_lock: bool,

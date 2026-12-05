@@ -65,11 +65,64 @@ impl EntropyApp {
     }
 
     fn write_all_key_overrides(&mut self) -> bool {
+        self.write_all_key_overrides_with_recovery(false)
+    }
+
+    fn write_all_key_overrides_with_recovery(&mut self, recovery: bool) -> bool {
+        if self.hid_write_task_active() {
+            self.key_override_dirty = true;
+            return false;
+        }
+        if !recovery {
+            if let Err(reason) = self.check_key_override_assignments(0..self.key_override_entries.len()) {
+                self.status_msg = reason;
+                self.key_override_dirty = false;
+                return true; // consumed refusal, draft remains intact
+            }
+        }
         let mut saved = true;
         for idx in 0..self.key_override_entries.len() {
-            saved &= self.write_key_override(idx);
+            saved &= self.write_key_override_admitted(idx);
         }
         saved
+    }
+
+    fn check_key_override_assignments(&self, indices: impl IntoIterator<Item = usize>) -> Result<(), String> {
+        use crate::keycode_picker::BindingTarget;
+        for index in indices {
+            let Some(entry) = self.key_override_entries.get(index) else { continue; };
+            if let Some(vial) = self.hid_device.as_ref().and_then(|device| device.as_vial()) {
+                // This entire write-all batch must also be serializable before
+                // its first SET, including unchanged fields in whole entries.
+                vial.validate_vial_magic_keycode(entry.trigger).map_err(|error| error.to_string())?;
+                vial.validate_vial_magic_keycode(entry.replacement).map_err(|error| error.to_string())?;
+            }
+            // Zero is the editor's deletion sentinel, not a new trigger.
+            let trigger_target = if entry.trigger == 0 { BindingTarget::Key } else { BindingTarget::OverrideTrigger };
+            if self.check_action_assignment(entry.trigger.into(), None, trigger_target).is_ok()
+                && self.check_action_assignment(entry.replacement.into(), None, BindingTarget::OverrideReplacement).is_ok() { continue; }
+            // This editor has no synced snapshot. Read the exact destination
+            // instead of treating its already-mutated draft as approval.
+            let previous = match self.hid_device.as_ref() {
+                Some(device) => {
+                    let read_error = |error| format!("Action assignment refused: cannot confirm Key Override {}: {error}", index + 1);
+                    if let Some(session) = device.as_rynk() {
+                        let entries = session.read_forks().map_err(read_error)?;
+                        entries.get(index).map(|entry| {
+                            let (entry, _) = crate::rynk::dynamic::key_override_entry(entry);
+                            (entry.trigger, entry.replacement)
+                        })
+                    } else {
+                        let entry = device.get_key_override(index as u8).map_err(read_error)?;
+                        Some((entry.0, entry.1))
+                    }
+                }
+                None => None,
+            };
+            self.check_action_assignment(entry.trigger.into(), previous.map(|e| e.0.into()), trigger_target)?;
+            self.check_action_assignment(entry.replacement.into(), previous.map(|e| e.1.into()), BindingTarget::OverrideReplacement)?;
+        }
+        Ok(())
     }
 
     fn key_override_entry_exists(entry: &KeyOverrideEntry) -> bool {
@@ -106,6 +159,18 @@ impl EntropyApp {
     }
 
     pub(super) fn write_key_override(&mut self, idx: usize) -> bool {
+        if self.hid_write_task_active() {
+            self.key_override_dirty = true;
+            return false;
+        }
+        if let Err(reason) = self.check_key_override_assignments(std::iter::once(idx)) {
+            self.status_msg = reason;
+            return true;
+        }
+        self.write_key_override_admitted(idx)
+    }
+
+    fn write_key_override_admitted(&mut self, idx: usize) -> bool {
         let Some(entry) = self.key_override_entries.get_mut(idx) else {
             return true;
         };
@@ -1166,7 +1231,7 @@ impl EntropyApp {
                                     &self.key_override_names,
                                     &self.current_device_name,
                                 );
-                                self.write_all_key_overrides();
+                                self.write_all_key_overrides_with_recovery(true);
                             }
                         }
                     });

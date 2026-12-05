@@ -8,23 +8,10 @@ impl EntropyApp {
         }
 
         if let Some(binding) = self.keycode_picker.result.take() {
-            let native_target_supported = if (self.application_layout_editor_active && !self.rynk_board_connected())
-                || self.key_override_pick_target.is_some()
-                || self.alt_repeat_pick_target.is_some()
-            {
-                false
-            } else {
-                match self.combo_pick_target {
-                    Some((_, ComboPickField::Output)) => {
-                        self.keycode_picker.supports_rmk_native_combo_output
-                    }
-                    Some((_, ComboPickField::Trigger(_))) => false,
-                    None => self.selected_key.is_some() || (self.rynk_board_connected() && self.application_layout_editor_active && self.selected_encoder.is_some()),
-                }
-            };
-            if binding.is_vial_native() && !native_target_supported {
-                self.status_msg =
-                    "This lossless RMK action is not supported for this target".into();
+            // Alt Repeat has only ordinary-keycode fields; never project a
+            // native binding to its display word when authoring this target.
+            if self.alt_repeat_pick_target.is_some() && !matches!(binding, crate::keyboard::KeyBinding::Vial(_)) {
+                self.status_msg = "Action assignment refused: Alt Repeat requires an ordinary keycode".into();
                 return;
             }
             let Some(binding) = self.board_binding(binding) else {
@@ -32,6 +19,40 @@ impl EntropyApp {
                 return;
             };
             let kc_value = binding.vial_keycode();
+            // Guard specialized authorship before undo, draft mutation or SET.
+            let specialized = if let Some((index, field)) = self.combo_pick_target {
+                self.combo_entries.get(index).map(|entry| match field {
+                    ComboPickField::Trigger(key) => (Some(entry.keys[key].into()), crate::keycode_picker::BindingTarget::ComboTrigger),
+                    ComboPickField::Output => (Some(entry.output), crate::keycode_picker::BindingTarget::ComboOutput),
+                })
+            } else if let Some(field) = self.key_override_pick_target {
+                let index = self.selected_key_override.min(self.key_override_entries.len().saturating_sub(1));
+                self.key_override_entries.get(index).map(|entry| match field {
+                    KeyOverridePickField::Trigger => (Some(entry.trigger.into()), crate::keycode_picker::BindingTarget::OverrideTrigger),
+                    KeyOverridePickField::Replacement => (Some(entry.replacement.into()), crate::keycode_picker::BindingTarget::OverrideReplacement),
+                })
+            } else if let Some(field) = self.alt_repeat_pick_target {
+                let index = self.selected_alt_repeat.min(self.alt_repeat_entries.len().saturating_sub(1));
+                self.alt_repeat_entries.get(index).map(|entry| (Some(match field {
+                    AltRepeatPickField::LastKey => entry.keycode,
+                    AltRepeatPickField::AltKey => entry.alt_keycode,
+                }.into()), crate::keycode_picker::BindingTarget::Key))
+            } else { None };
+            if let Some((previous, target)) = specialized {
+                if !self.admit_action_assignment(binding, previous, target) { return; }
+            } else if let Some((layer, index)) = self.selected_encoder {
+                let previous = self.application_layout_current_encoder_binding(index)
+                    .or_else(|| self.layout.as_ref().map(|layout| layout.get_encoder_binding(layer, index)));
+                if !self.admit_action_assignment(binding, previous, crate::keycode_picker::BindingTarget::Encoder) { return; }
+                if !matches!(binding, crate::keyboard::KeyBinding::Vial(_)) && !self.application_layout_editor_active {
+                    self.status_msg = "Action assignment refused: native encoder actions require an application profile".into();
+                    return;
+                }
+            } else if let Some((layer, index)) = self.selected_key {
+                let previous = self.application_layout_current_key_binding(index)
+                    .or_else(|| self.layout.as_ref().map(|layout| layout.get_key_binding(layer, index)));
+                if !self.admit_action_assignment(binding, previous, crate::keycode_picker::BindingTarget::Key) { return; }
+            }
             if let Some((combo_idx, field)) = self.combo_pick_target.take() {
                 self.push_combo_undo();
                 if let Some(combo) = self.combo_entries.get_mut(combo_idx) {
@@ -161,6 +182,9 @@ impl EntropyApp {
             .map(|l| l.get_encoder_keycode(layer, encoder_visual_idx))
             .unwrap_or(0);
 
+        if !is_undo && !self.admit_action_assignment(kc_value.into(), Some(old_kc.into()), crate::keycode_picker::BindingTarget::Encoder) {
+            return true;
+        }
         let operation = super::vial_hid_task::VialHidOperation::EncoderWrite {
             layer,
             encoder_visual_index: encoder_visual_idx,
@@ -203,26 +227,6 @@ impl EntropyApp {
         key_target: Option<usize>,
         encoder_target: Option<usize>,
     ) {
-        let current_binding = key_target
-            .and_then(|key_index| self.application_layout_current_key_binding(key_index))
-            .or_else(|| encoder_target.and_then(|i| self.application_layout_current_encoder_binding(i)))
-            .or_else(|| {
-                self.layout.as_ref().and_then(|layout| {
-                    key_target
-                        .map(|key_index| layout.get_key_binding(self.selected_layer, key_index))
-                })
-            });
-        let current_encoder_keycode = encoder_target
-            .and_then(|encoder_index| {
-                self.application_layout_current_encoder_keycode(encoder_index)
-            })
-            .or_else(|| {
-                self.layout.as_ref().and_then(|layout| {
-                    encoder_target.map(|encoder_index| {
-                        layout.get_encoder_keycode(self.selected_layer, encoder_index)
-                    })
-                })
-            });
         self.selected_key = key_target.map(|ki| (self.selected_layer, ki));
         self.selected_encoder = encoder_target.map(|ei| (self.selected_layer, ei));
         self.keycode_picker.open = true;
@@ -244,13 +248,8 @@ impl EntropyApp {
         self.keycode_picker.macro_inline_selected = None;
         self.keycode_picker.td_key_pick = None;
         self.keycode_picker.td_mod_key_pick = None;
-        if let Some(current_binding) = current_binding {
-            self.keycode_picker.select_tab_for_binding(current_binding);
-        } else if let Some(current_keycode) = current_encoder_keycode {
-            self.keycode_picker.select_tab_for_keycode(current_keycode);
-        } else {
-            self.keycode_picker.selected_tab = crate::keycode_picker::KeycodeTab::Basic;
-        }
+        // Keep the session's last selected tab. KeycodePicker starts on Basic
+        // for each app launch; the target's current binding must not override it.
     }
 
     /// Whether the editor holds a Rynk board's layout. Asked of the layout,
@@ -513,6 +512,9 @@ impl EntropyApp {
             None => return true,
         };
 
+        if !is_undo && !self.admit_action_assignment(binding, Some(old_binding), crate::keycode_picker::BindingTarget::Key) {
+            return true;
+        }
         let commit_local_assignment = |this: &mut Self, record_undo: bool| {
             if record_undo {
                 this.undo_stack.push(UndoAction::Key {

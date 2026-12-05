@@ -295,12 +295,17 @@ mod tests {
     }
 
     #[test]
-    fn finds_rows_the_static_keycode_table_does_not_know() {
-        let mut picker = KeycodePicker::default();
+    fn finds_catalog_and_builder_rows_with_reported_capabilities() {
+        let mut picker = KeycodePicker {
+            supports_rgb: true,
+            lighting_backend: crate::action_support::LightingBackend::BacklightRgbLight,
+            layer_count: 4,
+            ..Default::default()
+        };
 
-        // RGB tab rows are hardcoded keycodes.
+        // The curated RGB rows resolve identities from the shared catalog.
         let results = search(&mut picker, "backlight");
-        let toggle = hit(&results, PickerAction::Assign(KeyBinding::Vial(0x7800)))
+        let toggle = hit(&results, PickerAction::Assign(KeyBinding::Vial(0x7802)))
             .expect("backlight toggle should be searchable");
         assert_eq!(toggle.tab, KeycodeTab::Rgb);
         assert_eq!(
@@ -308,9 +313,9 @@ mod tests {
             special_section(&picker, "key_picker_text.backlight")
         );
         assert!(
-            results_contain(&picker, 0x7A00) || {
+            results_contain(&picker, 0x7820) || {
                 search(&mut picker, "rgb lighting");
-                results_contain(&picker, 0x7A00)
+                results_contain(&picker, 0x7820)
             }
         );
 
