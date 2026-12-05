@@ -950,6 +950,208 @@ mod tests {
     use super::*;
     use crate::keyboard::{KeyboardLayout, LayoutOption, PhysicalKey};
 
+    fn start_screen_texts(app: &mut EntropyApp) -> Vec<String> {
+        #[cfg(target_os = "linux")]
+        { app.test_device_scan_udev_access = Some(super::super::app_settings_ui::UdevAccess {
+            vial: true, rynk: true,
+        }); }
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let output = crate::app::discard_texture_deltas(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest()),
+            ));
+            texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if shape.clip_rect.intersects(text.visual_bounding_rect()) =>
+                {
+                    Some(text.galley.text().to_owned())
+                }
+                _ => None,
+            }).collect();
+        }
+        texts
+    }
+
+    #[test]
+    fn start_screen_hides_application_layouts_with_cached_offline_device() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = EntropyApp::new_inert_for_test();
+        app.app_settings.language = crate::i18n::Language::Russian;
+        let key = "vial-0000000000000042".to_owned();
+        app.app_settings.application_layouts.insert(
+            key.clone(),
+            crate::application_layouts::DeviceApplicationLayouts::default(),
+        );
+        app.app_settings.last_application_layout_device_key = Some(key);
+        app.app_settings.last_application_layout_device_name = Some("Macropad v3".to_owned());
+        assert!(app.offline_application_layouts_available());
+        let texts = start_screen_texts(&mut app);
+        assert!(texts.iter().any(|text| text == crate::i18n::tr_catalog(
+            crate::i18n::Language::Russian, "connection.waiting_for_keyboard"
+        )), "must exercise the waiting screen: {texts:?}");
+        assert!(!texts.iter().any(|text| text == "Раскладки приложений"),
+            "disconnected start screen exposes cached application layouts: {texts:?}");
+    }
+
+    #[test]
+    fn start_screen_without_cached_device_hides_application_layouts() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = EntropyApp::new_inert_for_test();
+        app.app_settings.language = crate::i18n::Language::English;
+        let texts = start_screen_texts(&mut app);
+        assert!(texts.iter().any(|text| text == crate::i18n::tr_catalog(crate::i18n::Language::English, "connection.waiting_for_keyboard")), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "Application layouts"), "{texts:?}");
+    }
+
+    #[test]
+    fn start_screen_disconnect_hides_layouts_and_connected_capability_keeps_menu() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = EntropyApp::new_inert_for_test();
+        app.app_settings.language = crate::i18n::Language::English;
+        let device = crate::device::Device {
+            name: "M4CR0Pad v3".into(), vendor_id: 0xE126, product_id: 0x0042,
+            manufacturer: "Ergohaven".into(), serial_number: "visibility-test".into(),
+            bus_type: "Usb".into(), path: "/dev/hidraw-visibility-test".into(),
+            instance_token: "visibility-test-instance".into(), firmware: FirmwareProtocol::Vial,
+        };
+        app.device_manager.replace_devices(vec![device.clone()]);
+        app.selected_device = Some(0);
+        app.current_keyboard_id = Some(0x42);
+        app.device_about_info = Some(DeviceAboutInfo {
+            vendor_id: device.vendor_id, product_id: device.product_id, path: device.path.clone(),
+            supports_application_layouts: true, ..Default::default()
+        });
+        app.remember_connected_application_layout_device();
+        let key = app.application_layout_device_key().unwrap();
+        app.app_settings.application_layouts.entry(key).or_default();
+        let ctx = egui::Context::default();
+        let menu = |app: &mut EntropyApp| {
+            let mut output = None;
+            for _ in 0..3 {
+                output = Some(crate::app::discard_texture_deltas(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+                        ..Default::default()
+                    },
+                    |ui| app.draw_layout_advanced_dropdown(ui, crate::i18n::Language::English,
+                        Some(egui::Rect::from_min_size(egui::pos2(400.0, 10.0), egui::vec2(100.0, 32.0))),
+                        false, true, false),
+                )));
+            }
+            output.unwrap().shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == "Autolayer"
+                    && shape.clip_rect.intersects(text.visual_bounding_rect())))
+        };
+        assert!(menu(&mut app), "live compatible device retains its application-layout menu");
+        app.device_about_info.as_mut().unwrap().supports_application_layouts = false;
+        assert!(!menu(&mut app), "cached profiles cannot enable an incompatible live device");
+        app.device_about_info.as_mut().unwrap().supports_application_layouts = true;
+        app.device_about_info.as_mut().unwrap().path = "different-device".into();
+        assert!(!menu(&mut app), "stale capability for another path cannot enable the menu");
+        app.selected_device = None;
+        app.device_manager.replace_devices(Vec::new());
+        app.clear_connected_keyboard_state("No device detected");
+        assert!(app.offline_application_layouts_available(), "disconnect retains the saved library");
+        let texts = start_screen_texts(&mut app);
+        assert!(texts.iter().any(|text| text == crate::i18n::tr_catalog(crate::i18n::Language::English, "connection.waiting_for_keyboard")), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "Application layouts" || text == "Autolayer"), "{texts:?}");
+    }
+
+    // Click the production reconnect banner, then render the real App dispatcher.
+    fn choose_device_from_autolayer(available: Vec<Device>) -> EntropyApp {
+        let mut app = EntropyApp::new_inert_for_test();
+        app.app_settings.language = crate::i18n::Language::English;
+        let key = "vial-0000000000000042".to_owned();
+        app.app_settings.application_layouts.insert(
+            key.clone(), crate::application_layouts::DeviceApplicationLayouts::default());
+        app.app_settings.last_application_layout_device_key = Some(key);
+        app.app_settings.last_application_layout_device_name = Some("Macropad v3".into());
+        app.open_application_layouts_page();
+        assert!(app.settings_tab == SettingsTab::ApplicationLayouts);
+        let device = Device {
+            name: "K:04".into(), vendor_id: 0xE126, product_id: 0x0074,
+            manufacturer: "Ergohaven".into(), serial_number: "navigation-test".into(),
+            bus_type: "Bluetooth".into(), path: "/nonexistent/navigation-bt".into(),
+            instance_token: "navigation-bt".into(), firmware: FirmwareProtocol::Vial,
+        };
+        app.connect_state = ConnectState::Reconnecting(BluetoothReconnectState::new(
+            device.stable_identity(), device.name));
+        app.device_manager.replace_devices(available);
+        // Hold discovery completion under test control, never query physical HID.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.test_device_scan_requests = Some(tx);
+        let ctx = egui::Context::default();
+        let mut button = None;
+        for events in [Vec::new(), Vec::new(), Vec::new()] {
+            let output = crate::app::discard_texture_deltas(ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+                events, ..Default::default()
+            }, |_ui| app.draw_bluetooth_reconnect_status(&ctx)));
+            button = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == crate::i18n::tr_catalog(
+                    crate::i18n::Language::English, "connection.choose_another_device") =>
+                    Some(t.visual_bounding_rect().center()),
+                _ => None,
+            });
+        }
+        let pos = button.expect("production Choose device button must be visible");
+        for pressed in [true, false] {
+            let _ = crate::app::discard_texture_deltas(ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+                events: vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+                }], ..Default::default()
+            }, |_ui| app.draw_bluetooth_reconnect_status(&ctx)));
+        }
+        assert!(matches!(app.connect_state, ConnectState::SelectingDevice), "button did not dispatch");
+        assert!(app.selected_device.is_none());
+        app
+    }
+
+    #[test]
+    fn choose_device_from_autolayer_without_devices_renders_neutral_waiting_screen() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = choose_device_from_autolayer(Vec::new());
+        let saved = app.app_settings.application_layouts.clone();
+        let texts = start_screen_texts(&mut app);
+        assert!(texts.iter().any(|t| t == crate::i18n::tr_catalog(
+            crate::i18n::Language::English, "connection.waiting_for_keyboard")),
+            "Choose device must show neutral waiting screen, not stale Autolayer: {texts:?}");
+        assert!(!texts.iter().any(|t| ["Application layouts", "Autolayer", "Back to connection"].contains(&t.as_str())), "{texts:?}");
+        assert_eq!(app.app_settings.application_layouts, saved, "saved profiles must survive navigation");
+        assert!(!texts.iter().any(|t| ["Enable", "Edit", "Categories", "Add", "Delete"].contains(&t.as_str())), "no stale page actions: {texts:?}");
+        // Navigation reset must not disable explicit offline library editing.
+        app.open_application_layouts_page();
+        let offline = start_screen_texts(&mut app);
+        assert!(offline.iter().any(|t| t == "Autolayer"), "{offline:?}");
+    }
+
+    #[test]
+    fn choose_device_from_autolayer_with_available_device_renders_actual_picker() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let device = Device {
+            name: "Navigation control USB".into(), vendor_id: 0xE126, product_id: 0x0042,
+            manufacturer: "Ergohaven".into(), serial_number: "navigation-usb".into(),
+            bus_type: "Usb".into(), path: "/nonexistent/navigation-usb".into(),
+            instance_token: "navigation-usb".into(), firmware: FirmwareProtocol::Vial,
+        };
+        let label = device.display_name_with_transport(&device.name);
+        let mut app = choose_device_from_autolayer(vec![device]);
+        let texts = start_screen_texts(&mut app);
+        assert!(texts.iter().any(|t| t == &label), "actual picker entry missing: {texts:?}");
+        assert!(!texts.iter().any(|t| ["Application layouts", "Autolayer", "Back to connection"].contains(&t.as_str())), "{texts:?}");
+        assert!(matches!(app.connect_state, ConnectState::SelectingDevice));
+        assert!(app.main_menu_tab == MainMenuTab::Keyboard);
+    }
+
     #[test]
     fn scripted_app_clock_does_not_advance_with_host_time() {
         let _storage = crate::app::app_storage::ScopedTempConfig::new();
@@ -2290,6 +2492,8 @@ impl eframe::App for EntropyApp {
                 #[cfg(target_os = "linux")]
                 if {
                     let access = super::app_settings_ui::linux_udev_access();
+                    #[cfg(test)]
+                    let access = self.test_device_scan_udev_access.unwrap_or(access);
                     super::device_scan::udev_rule_missing(self.device_manager.devices(), access)
                         || self.startup_target_needs_udev(access)
                 } {
@@ -2385,23 +2589,6 @@ impl eframe::App for EntropyApp {
                             .size(13.0)
                             .color(app_muted_text(self.dark_mode)),
                         );
-                        if self.offline_application_layouts_available() {
-                            ui.add_space(14.0);
-                            if crate::ui_style::modern_button(
-                                ui,
-                                super::application_layout_runtime::app_layout_text(
-                                    self.app_settings.language,
-                                    "Раскладки приложений",
-                                    "Application layouts",
-                                ),
-                                egui::vec2(190.0, 34.0),
-                                true,
-                            )
-                            .clicked()
-                            {
-                                self.open_application_layouts_page();
-                            }
-                        }
                     });
                 });
                 return;
