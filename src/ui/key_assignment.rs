@@ -38,6 +38,31 @@ impl EntropyApp {
                     AltRepeatPickField::AltKey => entry.alt_keycode,
                 }.into()), crate::keycode_picker::BindingTarget::Key))
             } else { None };
+            let proposed_override = if let Some(field) = self.key_override_pick_target {
+                let index = self.selected_key_override.min(self.key_override_entries.len().saturating_sub(1));
+                if let Some(entry) = self.key_override_entries.get(index) {
+                    let mut proposed = entry.clone();
+                    Self::initialize_key_override_entry(&mut proposed);
+                    if self.hid_device.as_ref().is_some_and(|device| device.is_rynk()) && proposed.native.is_none() {
+                        match crate::rynk::dynamic::fork(entry) {
+                            Ok(source) => proposed.native = Some(source),
+                            Err(error) => { self.status_msg = format!("Action assignment refused: {error}"); return; }
+                        }
+                    }
+                    match field {
+                        KeyOverridePickField::Trigger => proposed.trigger = binding,
+                        KeyOverridePickField::Replacement => proposed.replacement = binding,
+                    }
+                    Self::normalize_key_override_entry(&mut proposed);
+                    if let Some(device) = self.hid_device.as_ref() {
+                        if let Err(error) = device.preflight_key_override(index as u8, &proposed) {
+                            self.status_msg = format!("Action assignment refused: {error}");
+                            return;
+                        }
+                    }
+                    Some((index, proposed))
+                } else { None }
+            } else { None };
             if let Some((previous, target)) = specialized {
                 if !self.admit_action_assignment(binding, previous, target) { return; }
             } else if let Some((layer, index)) = self.selected_encoder {
@@ -73,20 +98,12 @@ impl EntropyApp {
                     }
                     self.mark_combo_dirty();
                 }
-            } else if let Some(field) = self.key_override_pick_target.take() {
-                let idx = self
-                    .selected_key_override
-                    .min(self.key_override_entries.len().saturating_sub(1));
-                self.push_key_override_undo();
-                if let Some(entry) = self.key_override_entries.get_mut(idx) {
-                    Self::initialize_key_override_entry(entry);
-                    match field {
-                        KeyOverridePickField::Trigger => entry.trigger = kc_value,
-                        KeyOverridePickField::Replacement => entry.replacement = kc_value,
-                    }
-                    Self::normalize_key_override_entry(entry);
+            } else if self.key_override_pick_target.take().is_some() {
+                if let Some((idx, proposed)) = proposed_override {
+                    self.push_key_override_undo();
+                    self.key_override_entries[idx] = proposed;
+                    self.write_key_override(idx);
                 }
-                self.write_key_override(idx);
             } else if let Some(field) = self.alt_repeat_pick_target.take() {
                 let idx = self
                     .selected_alt_repeat
@@ -229,27 +246,23 @@ impl EntropyApp {
     ) {
         self.selected_key = key_target.map(|ki| (self.selected_layer, ki));
         self.selected_encoder = encoder_target.map(|ei| (self.selected_layer, ei));
-        self.keycode_picker.open = true;
-        self.keycode_picker.result = None;
+        // Keep the session's last selected tab. KeycodePicker starts on Basic
+        // for each app launch; the target's current binding must not override it.
         self.keycode_picker
-            .rmk_native_key_actions_allowed_for_target = key_target.is_some()
-                || (self.rynk_board_connected() && self.application_layout_editor_active && encoder_target.is_some());
-        self.keycode_picker.reset_search();
+            .open_full_key_picker(self.keycode_picker.selected_tab);
+        self.keycode_picker
+            .set_assignment_target(if key_target.is_some() {
+                crate::keycode_picker::BindingTarget::Key
+            } else {
+                crate::keycode_picker::BindingTarget::Encoder
+            });
+        self.keycode_picker.set_native_endpoint_permission(key_target.is_some()
+                || (self.rynk_board_connected() && self.application_layout_editor_active && encoder_target.is_some()));
         self.keycode_picker.layer_names = if self.application_layout_editor_active {
             self.application_layout_editor_layer_names()
         } else {
             self.layer_names.clone()
         };
-        self.keycode_picker.vial_quantum_pending_mod = None;
-        self.keycode_picker.vial_quantum_pending_mt = None;
-        self.keycode_picker.native_tap_hold_retarget = None;
-        self.keycode_picker.vial_layer_pending = None;
-        self.keycode_picker.tap_dance_editor_open = None;
-        self.keycode_picker.macro_inline_selected = None;
-        self.keycode_picker.td_key_pick = None;
-        self.keycode_picker.td_mod_key_pick = None;
-        // Keep the session's last selected tab. KeycodePicker starts on Basic
-        // for each app launch; the target's current binding must not override it.
     }
 
     /// Whether the editor holds a Rynk board's layout. Asked of the layout,
@@ -304,6 +317,11 @@ impl EntropyApp {
             crate::keyboard::KeyBinding::VialTapHold { hold, .. } => {
                 crate::rmk_native::tap_hold_retarget_base(hold)
             }
+            crate::keyboard::KeyBinding::Rynk(action) => {
+                crate::rynk::native_v1::v1_label_action(action)
+                    .and_then(crate::rmk_native::rmk_macro_tap_hold_parts)
+                    .map(|(_, base)| base)
+            }
             _ => None,
         };
         if let Some(base) = native_tap_hold_base {
@@ -318,9 +336,7 @@ impl EntropyApp {
                 }
             } else {
                 self.open_picker_for_target(key_target, encoder_target);
-                self.keycode_picker.vial_quantum_pending_mt = Some(base);
-                self.keycode_picker.native_tap_hold_retarget = Some(binding);
-                self.keycode_picker.vial_quantum_pending_mod = None;
+                self.keycode_picker.begin_picker_phase(crate::keycode_picker::PickerPhase::TapKey { base, original: Some(binding) });
             }
             self.secondary_click_handled = true;
             return;
@@ -353,11 +369,9 @@ impl EntropyApp {
                     }
                 } else {
                     self.open_picker_for_target(key_target, encoder_target);
-                    self.keycode_picker.vial_quantum_pending_mt = Some(parts.vial_base());
-                    if binding.is_vial_native() {
-                        self.keycode_picker.native_tap_hold_retarget = Some(binding);
-                    }
-                    self.keycode_picker.vial_quantum_pending_mod = None;
+                    self.keycode_picker.begin_picker_phase(crate::keycode_picker::PickerPhase::TapKey {
+                        base: parts.vial_base(), original: Some(binding),
+                    });
                 }
                 self.secondary_click_handled = true;
                 return;
@@ -377,8 +391,7 @@ impl EntropyApp {
         if ctrl_held {
             if kc & 0xF000 == 0x4000 {
                 self.open_picker_for_target(key_target, encoder_target);
-                self.keycode_picker.vial_quantum_pending_mt = Some(kc & 0xFF00);
-                self.keycode_picker.vial_quantum_pending_mod = None;
+                self.keycode_picker.begin_picker_phase(crate::keycode_picker::PickerPhase::TapKey { base: kc & 0xFF00, original: None });
                 self.secondary_click_handled = true;
             } else if let Some(swapped) = toggle_handed_modifier(kc) {
                 if let Some(visual_idx) = encoder_target {
@@ -406,7 +419,7 @@ impl EntropyApp {
             } else {
                 if let Some(base) = vial_layer_retarget_base(kc) {
                     self.open_picker_for_target(key_target, encoder_target);
-                    self.keycode_picker.vial_layer_pending = Some(base);
+                    self.keycode_picker.begin_picker_phase(crate::keycode_picker::PickerPhase::Layer { base });
                     self.secondary_click_handled = true;
                 }
             }
@@ -451,11 +464,9 @@ impl EntropyApp {
         if let Some(base) = pending_base {
             self.open_picker_for_target(key_target, encoder_target);
             if kc >= 0x2000 {
-                self.keycode_picker.vial_quantum_pending_mt = Some(base);
-                self.keycode_picker.vial_quantum_pending_mod = None;
+                self.keycode_picker.begin_picker_phase(crate::keycode_picker::PickerPhase::TapKey { base, original: None });
             } else {
-                self.keycode_picker.vial_quantum_pending_mod = Some(base);
-                self.keycode_picker.vial_quantum_pending_mt = None;
+                self.keycode_picker.begin_picker_phase(crate::keycode_picker::PickerPhase::ModifierKey { base });
             }
             self.secondary_click_handled = true;
         }
@@ -894,6 +905,71 @@ mod tests {
     use rmk_types::modifier::ModifierCombination;
 
     #[test]
+    fn layout_picker_reopens_full_context_with_session_tab_and_qualified_native_gate() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        for firmware in [FirmwareProtocol::Vial, FirmwareProtocol::Rynk] {
+            for profile_active in [false, true] {
+                for key_target in [false, true] {
+                    let mut app = EntropyApp::new_inert_for_test();
+                    let mut layout = test_layout(&[0x0004], &[0x0005]);
+                    layout.firmware = firmware;
+                    app.layout = Some(layout);
+                    app.application_layout_editor_active = profile_active;
+                    app.selected_layer = 2;
+                    app.layer_names = vec!["Base".into(), "Nav".into()];
+                    let expected_names = if profile_active {
+                        app.application_layout_editor_layer_names()
+                    } else {
+                        app.layer_names.clone()
+                    };
+                    app.keycode_picker
+                        .open_key_override_trigger_picker(0x0004);
+                    app.keycode_picker.open_regular_key_picker_with_mod_key(true);
+                    app.keycode_picker.selected_tab = crate::keycode_picker::KeycodeTab::Modifiers;
+                    app.keycode_picker.result = Some(0x0006.into());
+                    app.keycode_picker.begin_picker_phase(crate::keycode_picker::PickerPhase::TapKey { base: 0x2100, original: Some(0x2104.into()) });
+                    app.keycode_picker.tap_dance_editor_open = Some(0);
+                    app.keycode_picker.macro_inline_selected = Some(0);
+
+                    app.open_picker_for_target(key_target.then_some(0), (!key_target).then_some(0));
+
+                    assert!(app.keycode_picker.is_open());
+                    assert!(app.keycode_picker.result.is_none());
+                    assert_eq!(app.selected_key, key_target.then_some((2, 0)));
+                    assert_eq!(app.selected_encoder, (!key_target).then_some((2, 0)));
+                    assert_eq!(
+                        app.keycode_picker.selected_tab,
+                        crate::keycode_picker::KeycodeTab::Modifiers,
+                    );
+                    assert_eq!(app.keycode_picker.layer_names, expected_names);
+                    assert_eq!(
+                        app.keycode_picker.native_endpoint_permission(),
+                        key_target || (firmware == FirmwareProtocol::Rynk && profile_active),
+                    );
+                    assert!(app.keycode_picker.regular_grammar().is_none());
+                    assert_eq!(app.keycode_picker.picker_phase(), Some(crate::keycode_picker::PickerPhase::Action));
+                    assert!(app.keycode_picker.picker_value_supported(0));
+                    assert!(app.keycode_picker.modifier_key_base().is_none());
+                    assert!(app.keycode_picker.tap_key_base().is_none());
+                    assert!(app.keycode_picker.original_tap_hold().is_none());
+                    assert!(app.keycode_picker.layer_picker_base().is_none());
+                    assert!(app.keycode_picker.tap_dance_editor_open.is_none());
+                    assert!(app.keycode_picker.macro_inline_selected.is_none());
+                    assert!(app.undo_stack.is_empty());
+                    assert_eq!(
+                        app.layout.as_ref().unwrap().get_key_binding(0, 0),
+                        0x0004.into(),
+                    );
+                    assert_eq!(
+                        app.layout.as_ref().unwrap().get_encoder_keycode(0, 0),
+                        0x0005,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn right_click_reopens_macro_tap_hold_without_changing_the_hold() {
         let ctx = egui::Context::default();
         let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -910,9 +986,9 @@ mod tests {
                 None,
             );
             assert!(app.secondary_click_handled);
-            assert!(app.keycode_picker.open);
-            assert_eq!(app.keycode_picker.vial_quantum_pending_mt, Some(base));
-            assert!(app.keycode_picker.rmk_native_key_actions_allowed_for_target);
+            assert!(app.keycode_picker.is_open());
+            assert_eq!(app.keycode_picker.tap_key_base(), Some(base));
+            assert!(app.keycode_picker.native_endpoint_permission());
         }
     }
 
@@ -936,12 +1012,12 @@ mod tests {
         );
 
         assert!(app.secondary_click_handled);
-        assert!(app.keycode_picker.open);
+        assert!(app.keycode_picker.is_open());
         assert_eq!(
-            app.keycode_picker.vial_quantum_pending_mt,
+            app.keycode_picker.tap_key_base(),
             Some(0x2000 | ((ModifierCombination::RCTRL.into_packed_bits() as u16) << 8))
         );
-        assert!(app.keycode_picker.rmk_native_key_actions_allowed_for_target);
+        assert!(app.keycode_picker.native_endpoint_permission());
     }
 
     #[test]
@@ -1005,8 +1081,8 @@ mod tests {
             let binding = app.layout.as_ref().unwrap().get_key_binding(0, 0);
             app.handle_secondary_target(&ctx, false, binding, Some(0), None);
             assert!(app.secondary_click_handled);
-            assert!(app.keycode_picker.open);
-            assert_eq!(app.keycode_picker.vial_quantum_pending_mt, Some(base));
+            assert!(app.keycode_picker.is_open());
+            assert_eq!(app.keycode_picker.tap_key_base(), Some(base));
             let _ = crate::app::discard_texture_deltas(
                 ctx.run_ui(
                     egui::RawInput {
@@ -1074,8 +1150,8 @@ mod tests {
             );
 
             assert!(app.secondary_click_handled);
-            assert!(app.keycode_picker.open);
-            assert_eq!(app.keycode_picker.vial_quantum_pending_mt, Some(base));
+            assert!(app.keycode_picker.is_open());
+            assert_eq!(app.keycode_picker.tap_key_base(), Some(base));
         }
     }
 
@@ -1130,7 +1206,7 @@ mod tests {
 
         app.apply_picker_results(&ctx);
 
-        assert_eq!(app.key_override_entries[0].trigger, 0x2204);
+        assert_eq!(app.key_override_entries[0].trigger, crate::keyboard::KeyBinding::Vial(0x2204));
         let request = recorder
             .requests()
             .into_iter()
@@ -1147,7 +1223,7 @@ mod tests {
         let binding =
             crate::universal_symbols::binding(crate::universal_symbols::USER_SYMBOL_START);
         app.key_override_entries = vec![KeyOverrideEntry {
-            trigger: 0x0004,
+            trigger: 0x0004.into(),
             ..Default::default()
         }];
         app.key_override_pick_target = Some(KeyOverridePickField::Trigger);
@@ -1156,7 +1232,7 @@ mod tests {
 
         app.apply_picker_results(&ctx);
 
-        assert_eq!(app.key_override_entries[0].trigger, 0x0004);
+        assert_eq!(app.key_override_entries[0].trigger, crate::keyboard::KeyBinding::Vial(0x0004));
         assert!(app.status_msg.contains("not supported"));
     }
 
@@ -1574,9 +1650,9 @@ mod tests {
         );
 
         app.handle_secondary_target(&ctx, false, binding, Some(0), None);
-        assert!(app.keycode_picker.open);
+        assert!(app.keycode_picker.is_open());
         assert_eq!(
-            app.keycode_picker.vial_quantum_pending_mt,
+            app.keycode_picker.tap_key_base(),
             Some(0x2000 | ((ModifierCombination::RCTRL.into_packed_bits() as u16) << 8))
         );
     }

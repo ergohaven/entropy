@@ -1358,7 +1358,7 @@ impl EntropyApp {
                 self.key_override_entries = r.key_override_entries.clone();
                 let mut invalid_modifier_triggers = 0;
                 for entry in &mut self.key_override_entries {
-                    if matches!(entry.trigger, 0x00E0..=0x00E7) && entry.options.enabled {
+                    if entry.native.is_none() && matches!(entry.trigger, crate::keyboard::KeyBinding::Vial(0x00E0..=0x00E7)) && entry.options.enabled {
                         Self::normalize_key_override_entry(entry);
                         invalid_modifier_triggers += 1;
                     }
@@ -1385,6 +1385,7 @@ impl EntropyApp {
                     .resize(self.key_override_entries.len(), String::new());
                 self.key_override_visible_count = 1;
                 self.key_override_undo_stack.clear();
+                self.key_override_recovery_pending = false;
                 self.selected_key_override = 0;
                 self.combo_names = load_combo_names(&self.current_device_name);
                 self.combo_names
@@ -1503,6 +1504,7 @@ impl EntropyApp {
 
                 // Populate picker from this connection's evidence only.
                 self.keycode_picker.action_firmware = r.vial_features.action_firmware;
+                self.keycode_picker.action_evidence = r.vial_features.action_evidence;
                 self.keycode_picker.rynk_board = r.layout.firmware == FirmwareProtocol::Rynk;
                 self.keycode_picker.lighting_backend =
                     crate::action_support::LightingBackend::from_descriptor(r.layout.lighting_mode.as_deref());

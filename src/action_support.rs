@@ -95,6 +95,7 @@ pub(crate) enum Requirement {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Capabilities {
     pub(crate) firmware: FirmwareFamily,
+    pub(crate) action_evidence: crate::firmware_action_evidence::FirmwareActionEvidence,
     pub(crate) rgb: bool,
     pub(crate) lighting: LightingBackend,
     pub(crate) mouse_keys: bool,
@@ -175,7 +176,12 @@ pub(crate) fn requirement_support(requirement: Requirement, caps: &Capabilities)
         // A backend declaration proves its controls, not each compiled effect.
         // The current descriptor/protocol has no positive per-preset report.
         Requirement::RgbLightEffect => {
-            Support::Unknown("RGBLight preset availability is not reported")
+            let known = (0x782b..=0x7833).map(|keycode| caps.action_evidence.rgblight_preset_action(keycode));
+            if known.clone().any(|value| value == Some(true)) {
+                requirement_support(Requirement::RgbLight, caps)
+            } else {
+                explicit_support(known.flatten().next().map(|_| false))
+            }
         }
         Requirement::Mouse => positive(caps.mouse_keys, "Mouse-key support is not reported"),
         Requirement::Combo => positive(caps.combo, "Combo support is not reported"),
@@ -195,8 +201,8 @@ pub(crate) fn requirement_support(requirement: Requirement, caps: &Capabilities)
             FirmwareFamily::Rmk | FirmwareFamily::Rynk => {
                 Support::Unsupported("Firmware has no Dynamic Macro recording action")
             }
-            FirmwareFamily::Unknown | FirmwareFamily::Qmk => Support::Unknown(
-                "Existing protocol does not report Dynamic Macro recording support",
+            FirmwareFamily::Unknown | FirmwareFamily::Qmk => optional_action_support(
+                caps, crate::firmware_action_evidence::QmkOptionalAction::DynamicMacroRecording,
             ),
         },
         // The native decoder explicitly implements these primitives as actions
@@ -204,14 +210,32 @@ pub(crate) fn requirement_support(requirement: Requirement, caps: &Capabilities)
         // optional QMK builds have no equivalent feature report today.
         Requirement::GraveEscape | Requirement::SpaceCadet => match caps.firmware {
             FirmwareFamily::Rmk | FirmwareFamily::Rynk => Support::Supported,
-            FirmwareFamily::Unknown | FirmwareFamily::Qmk => {
-                Support::Unknown("Optional key behavior is not reported by this firmware")
-            }
+            FirmwareFamily::Unknown | FirmwareFamily::Qmk => optional_action_support(caps,
+                if requirement == Requirement::GraveEscape {
+                    crate::firmware_action_evidence::QmkOptionalAction::GraveEscape
+                } else {
+                    crate::firmware_action_evidence::QmkOptionalAction::SpaceCadet
+                }),
         },
-        Requirement::Make => Support::Unknown("Make support is not reported"),
-        Requirement::Debug => Support::Unknown("Debug-key support is not reported"),
-        Requirement::KeyLock => Support::Unknown("Key Lock support is not reported"),
+        Requirement::Make => optional_action_support(caps, crate::firmware_action_evidence::QmkOptionalAction::Make),
+        Requirement::Debug => optional_action_support(caps, crate::firmware_action_evidence::QmkOptionalAction::Debug),
+        Requirement::KeyLock => optional_action_support(caps, crate::firmware_action_evidence::QmkOptionalAction::KeyLock),
     }
+}
+
+fn explicit_support(evidence: Option<bool>) -> Support {
+    match evidence {
+        Some(true) => Support::Supported,
+        Some(false) => Support::Unsupported("The firmware reports no executable action for this keycode"),
+        None => Support::Unknown("Optional action support is not reported by this firmware"),
+    }
+}
+
+fn optional_action_support(caps: &Capabilities, action: crate::firmware_action_evidence::QmkOptionalAction) -> Support {
+    if matches!(caps.firmware, FirmwareFamily::Rmk | FirmwareFamily::Rynk) {
+        return Support::Unsupported("This optional QMK action is not implemented by the native firmware");
+    }
+    explicit_support(caps.action_evidence.optional_action(action))
 }
 
 fn lighting_support(caps: &Capabilities, matching_backend: bool) -> Support {
@@ -222,6 +246,44 @@ fn lighting_support(caps: &Capabilities, matching_backend: bool) -> Support {
     } else {
         positive(caps.rgb, "RGB support is not reported")
     }
+}
+
+/// Protocol layer primitives. The shared picker, builder validation and
+/// feature grammar use this one operation inventory, not UI-owned subsets.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LayerOperation {
+    pub(crate) base: u16,
+    pub(crate) name: &'static str,
+    pub(crate) hint: &'static str,
+    pub(crate) tap_macro: bool,
+    pub(crate) held_macro: bool,
+}
+
+pub(crate) const LAYER_OPERATIONS: &[LayerOperation] = &[
+    LayerOperation { base: 0x5220, name: "MO", hint: "Hold to activate, release to return", tap_macro: false, held_macro: true },
+    LayerOperation { base: 0x5260, name: "TG", hint: "Tap to toggle on/off", tap_macro: true, held_macro: false },
+    LayerOperation { base: 0x5280, name: "OSL", hint: "Active for next keypress only", tap_macro: true, held_macro: false },
+    LayerOperation { base: 0x52C0, name: "TT", hint: "Hold = MO, tap = toggle", tap_macro: false, held_macro: false },
+    LayerOperation { base: 0x5200, name: "TO", hint: "Switch and stay on this layer", tap_macro: true, held_macro: false },
+    LayerOperation { base: 0x5240, name: "DF", hint: "Set as permanent base layer", tap_macro: true, held_macro: false },
+    LayerOperation { base: 0x52E0, name: "PDF", hint: "key_picker.layer_pdf_tooltip", tap_macro: true, held_macro: false },
+    LayerOperation { base: 0x4000, name: "LT", hint: "key_picker_text.hold_activate_layer_tap_keycode_set_key_via_right_click_afterwards", tap_macro: false, held_macro: false },
+];
+
+/// Encode only the protocol's layer field, retaining modifier/tap payloads.
+/// Invalid masks, unknown operations and out-of-range layers are not choices.
+pub(crate) fn layer_builder_value(base: u16, layer: usize) -> Option<u16> {
+    if base & 0xF000 == 0x4000 {
+        return (layer < 16).then(|| (base & 0xF0FF) | ((layer as u16) << 8));
+    }
+    if base & 0xFE00 == 0x5000 {
+        return (layer < 16 && base & 0xF != 0)
+            .then(|| (base & 0xFE1F) | ((layer as u16) << 5));
+    }
+    LAYER_OPERATIONS.iter().any(|op| op.base == base & 0xFFE0 && op.base != 0x4000)
+        .then_some(())
+        .filter(|_| layer < 32)
+        .map(|_| (base & 0xFFE0) | layer as u16)
 }
 
 /// An unfinished picker constructor is not a final keycode: its tap key
@@ -235,15 +297,11 @@ pub(crate) enum ActionBuilder {
 
 pub(crate) fn builder_support(builder: ActionBuilder, caps: &Capabilities) -> Support {
     match builder {
-        ActionBuilder::Layer(0x4000) => requirement_support(Requirement::LayerTap, caps),
-        ActionBuilder::Layer(base)
-            if matches!(
-                base,
-                0x5200 | 0x5220 | 0x5240 | 0x5260 | 0x5280 | 0x52C0 | 0x52E0
-            ) =>
-        {
-            keycode_support(base, caps)
-        }
+        ActionBuilder::Layer(base) => match layer_builder_value(base, 0) {
+            Some(_) if base & 0xF000 == 0x4000 => requirement_support(Requirement::LayerTap, caps),
+            Some(value) => keycode_support(value, caps),
+            None => Support::Unsupported("The layer constructor is not classified"),
+        },
         ActionBuilder::ModifierChord(base)
             if (0x0100..=0x1F00).contains(&base) && base & 0xFF == 0 =>
         {
@@ -263,6 +321,19 @@ pub(crate) struct MacroCapabilities {
     pub(crate) universal: bool,
     pub(crate) symbols: bool,
     pub(crate) russian_letters: bool,
+    pub(crate) numero: bool,
+    pub(crate) extended_russian_letters: bool,
+}
+
+/// The native Rynk editor bridge is lossless for every named User action.
+/// Vial firmware retains its separately advertised, narrower alias codec.
+pub(crate) fn universal_macro_alias_id(value: u16, firmware: FirmwareFamily) -> Option<u8> {
+    if firmware != FirmwareFamily::Rynk
+        && !matches!(value, 0x7E80..=0x7E84 | 0x7E90..=0x7EB3)
+    {
+        return None;
+    }
+    crate::universal_symbols::macro_alias_user_id(value)
 }
 
 pub(crate) fn macro_keycode_support(
@@ -277,14 +348,17 @@ pub(crate) fn macro_keycode_support(
     if value >= 0x0100 && !codec.extended {
         return Support::Unsupported("The firmware does not support extended macro keycodes");
     }
-    if matches!(value, 0x7E80..=0x7E84 | 0x7E90..=0x7EB3) {
+    if let Some(id) = universal_macro_alias_id(value, caps.firmware) {
         if held {
             return Support::Unsupported("Universal macro aliases support Tap only");
         }
+        let russian = crate::universal_symbols::RUSSIAN_LETTERS.iter().any(|letter| letter.user_id == id);
+        let native = crate::universal_symbols::binding(id);
         return positive(
-            codec.universal
-                && codec.symbols
-                && (!(0x7EB0..=0x7EB3).contains(&value) || codec.russian_letters),
+            codec.universal && codec.symbols
+                && (!russian || codec.russian_letters)
+                && (!crate::universal_symbols::binding_contains_numero(native) || codec.numero)
+                && (!crate::universal_symbols::binding_contains_extended_russian_letter(native) || codec.extended_russian_letters),
             "The firmware does not advertise this macro action",
         );
     }
@@ -332,6 +406,10 @@ pub(crate) fn keycode_support(value: u16, caps: &Capabilities) -> Support {
             _ => return Support::Unsupported("Unclassified keycode"),
         }
     };
+    if requirement == Requirement::RgbLightEffect {
+        let support = explicit_support(caps.action_evidence.rgblight_preset_action(value));
+        return if support.is_supported() { requirement_support(Requirement::RgbLight, caps) } else { support };
+    }
     let support = requirement_support(requirement, caps);
     if !support.is_supported() {
         return support;
@@ -418,6 +496,7 @@ mod tests {
     fn reported_caps() -> Capabilities {
         Capabilities {
             firmware: FirmwareFamily::Qmk,
+            action_evidence: Default::default(),
             rgb: true,
             lighting: LightingBackend::RgbLight,
             mouse_keys: true,
@@ -749,6 +828,7 @@ mod tests {
             universal: true,
             symbols: true,
             russian_letters: false,
+            ..Default::default()
         };
         for code in [0x7E80, 0x7E90] {
             assert!(macro_keycode_support(code, false, &caps, codec).is_supported());
@@ -1052,4 +1132,25 @@ mod tests {
             assert!(support.reason().is_some());
         }
     }
+
+    #[test]
+    fn rynk_universal_native_alias_extension_keeps_vial_codec_limits() {
+        let mut caps = reported_caps();
+        let codec = MacroCapabilities {
+            extended: true, universal: true, symbols: true,
+            russian_letters: true, numero: true, extended_russian_letters: true,
+        };
+        for family in [FirmwareFamily::Qmk, FirmwareFamily::Rmk, FirmwareFamily::Rynk] {
+            caps.firmware = family;
+            for code in [0x7E80, 0x7E94, 0x7EB0] {
+                assert!(macro_keycode_support(code, false, &caps, codec).is_supported());
+            }
+            for code in 0x7EB4..=0x7EB7 {
+                assert_eq!(macro_keycode_support(code, false, &caps, codec).is_supported(), family == FirmwareFamily::Rynk);
+                assert!(!macro_keycode_support(code, true, &caps, codec).is_supported());
+            }
+            assert!(!macro_keycode_support(0x7E85, false, &caps, codec).is_supported());
+        }
+    }
+
 }

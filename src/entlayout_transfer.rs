@@ -150,6 +150,8 @@ enum Place {
     Encoder,
     Combo,
     TapDance,
+    OverrideTrigger,
+    OverrideReplacement,
     Profile,
 }
 
@@ -646,8 +648,12 @@ impl Reserved {
             }
         }
         for e in &bundle.data.key_overrides.entries {
-            r.code(e.trigger);
-            r.code(e.replacement);
+            let entry = entkey_override_model(bundle.version, e, NativeTarget::AsWritten)?;
+            r.binding(entry.trigger); r.binding(entry.replacement);
+            if entry.native.is_some() {
+                let config = crate::rynk::dynamic::fork(&entry)?;
+                r.binding(KeyBinding::Rynk(config.negative_output));
+            }
         }
         for e in &bundle.data.alt_repeat.entries {
             r.code(e.keycode);
@@ -1325,6 +1331,10 @@ impl Planner<'_> {
                 self.app.keycode_picker.magic_keycodes,
             )?;
         }
+        let binding = if !self.rynk && matches!(place, Place::OverrideTrigger | Place::OverrideReplacement) {
+            let entry = KeyOverrideEntry { trigger: binding, ..Default::default() };
+            KeyBinding::Vial(crate::rynk::dynamic::vial_key_override(&entry)?.0)
+        } else { binding };
         if !matches!(binding, KeyBinding::Vial(_)) && !self.rynk {
             let supported = match place {
                 Place::Key => self.app.keycode_picker.supports_rmk_native_key_actions,
@@ -1334,7 +1344,7 @@ impl Planner<'_> {
                         .keycode_picker
                         .supports_rmk_native_tap_dance_actions
                 }
-                Place::Profile | Place::Encoder => false,
+                Place::Profile | Place::Encoder | Place::OverrideTrigger | Place::OverrideReplacement => false,
             };
             anyhow::ensure!(
                 supported,
@@ -1365,6 +1375,9 @@ impl Planner<'_> {
             Place::Encoder => crate::keycode_picker::BindingTarget::Encoder,
             Place::Combo => crate::keycode_picker::BindingTarget::ComboOutput,
             Place::TapDance => crate::keycode_picker::BindingTarget::TapDance,
+            Place::OverrideTrigger if binding.is_no() => crate::keycode_picker::BindingTarget::Key,
+            Place::OverrideTrigger => crate::keycode_picker::BindingTarget::OverrideTrigger,
+            Place::OverrideReplacement => crate::keycode_picker::BindingTarget::OverrideReplacement,
         };
         let layers = if matches!(place, Place::Profile) { crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT } else { self.bundle.keyboard.layers };
         let view = self.app.action_admission_view(layers, self.macros.len(), self.bundle.data.tap_dance.entries.len());
@@ -1528,7 +1541,11 @@ impl Planner<'_> {
         }
         for i in 0..self.source.data.key_overrides.entries.len() {
             let entry = self.source.data.key_overrides.entries[i].clone();
-            if entry.trigger == 0 && entry.replacement == 0 {
+            let model = match entkey_override_model(self.source.version, &entry, NativeTarget::AsWritten) {
+                Ok(model) => model,
+                Err(error) => { self.skip(TransferPart::KeyOverrides, format!("key override {i}"), error); continue; }
+            };
+            if model.trigger.is_no() && model.replacement.is_no() && model.native.is_none() {
                 continue;
             }
             if let Err(e) = self.override_entry(i, entry) {
@@ -1637,10 +1654,20 @@ impl Planner<'_> {
     }
 
     fn override_entry(&mut self, source: usize, mut entry: EntKeyOverrideEntry) -> Result<()> {
-        entry.trigger = self.code(entry.trigger)?;
-        entry.replacement = self.code(entry.replacement)?;
-        self.app.check_action_assignment(entry.trigger.into(), None, if entry.trigger == 0 { crate::keycode_picker::BindingTarget::Key } else { crate::keycode_picker::BindingTarget::OverrideTrigger }).map_err(anyhow::Error::msg)?;
-        self.app.check_action_assignment(entry.replacement.into(), None, crate::keycode_picker::BindingTarget::OverrideReplacement).map_err(anyhow::Error::msg)?;
+        let mut model = entkey_override_model(self.source.version, &entry, NativeTarget::AsWritten)?;
+        // Opaque state cannot cross a native-library namespace. Canonical rules
+        // can use the normal semantic action/resource mapper losslessly.
+        if model.native.is_some() {
+            let canonical = KeyOverrideEntry { native: None, ..model.clone() };
+            anyhow::ensure!(crate::rynk::dynamic::identical_fork(
+                &crate::rynk::dynamic::fork(&model)?, &crate::rynk::dynamic::fork(&canonical)?),
+                "Native Fork state is not portable across libraries");
+            model.native = None;
+        }
+        model.trigger = self.binding(model.trigger, Place::OverrideTrigger)?;
+        model.replacement = self.binding(model.replacement, Place::OverrideReplacement)?;
+        if !self.rynk { crate::rynk::dynamic::vial_key_override(&model)?; }
+        entry = entkey_override_snapshot(&model)?;
         let layers = self.bundle.keyboard.layers.min(16);
         let mask = if layers == 16 {
             u16::MAX
@@ -1651,13 +1678,17 @@ impl Planner<'_> {
             entry.layers == u16::MAX || entry.layers & !mask == 0,
             "Key override references missing layers"
         );
-        anyhow::ensure!(!self.rynk, "Rynk fork slot occupancy cannot be certified from the portable key-override projection");
+        // The target snapshot now retains complete Fork backing; occupancy is
+        // checked through that owner, never through a projected zero word.
         for old in &self.bundle.data.key_overrides.entries {
             if same_serialized(old, &entry)? {
                 return Ok(());
             }
             anyhow::ensure!(
-                old.trigger == 0 || old.trigger != entry.trigger,
+                {
+                    let old = entkey_override_model(self.bundle.version, old, NativeTarget::AsWritten)?;
+                    old.trigger.is_no() || old.trigger != model.trigger
+                },
                 "Conflicting target key override trigger"
             );
         }
@@ -1669,14 +1700,17 @@ impl Planner<'_> {
             .iter()
             .enumerate()
             .find(|(i, e)| {
-                e.trigger == 0
-                    && e.replacement == 0
+                entkey_override_model(self.bundle.version, e, NativeTarget::AsWritten)
+                    .is_ok_and(|entry| if self.rynk {
+                        crate::rynk::dynamic::fork(&entry).is_ok_and(|fork|
+                            crate::rynk::dynamic::identical_fork(&fork, &rmk_types_rynk::fork::Fork::empty()))
+                    } else { entry.trigger.is_no() && entry.replacement.is_no() })
                     && !has_name(&self.bundle.data.key_overrides.names, *i)
             })
             .map(|(i, _)| i)
             .context("No unoccupied target key override slot")?;
         anyhow::ensure!(
-            self.dynamics_writable,
+            self.dynamics_writable || self.rynk,
             "Existing RMK safety-mode apply skips dynamic resources"
         );
         self.bundle.data.key_overrides.entries[slot] = entry;

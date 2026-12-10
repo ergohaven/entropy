@@ -287,28 +287,19 @@ impl EntropyApp {
         let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let lang = self.app_settings.language;
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(metrics.value(18.0));
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, TrKey::AppSettingsTitle))
-                        .size(metrics.value(18.0))
-                        .strong(),
-                );
-                ui.add_space(metrics.value(6.0));
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, TrKey::AppSettingsDescription))
-                        .size(metrics.value(13.0))
-                        .color(app_muted_text(dark)),
-                );
-                ui.add_space(metrics.value(24.0));
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, TrKey::AppSettingsTitle),
+            crate::i18n::tr(lang, TrKey::AppSettingsDescription),
+            |ui| {
 
                 let list = allocate_adaptive_settings_list_viewport(
                     ui,
                     "app_settings",
                     metrics,
                     total_app_settings_rows(),
-                    metrics.value(44.0),
+                    settings_action_bar_reserve(metrics, metrics.size(168.0, 32.0)),
                 );
 
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
@@ -332,13 +323,8 @@ impl EntropyApp {
                 {
                     let button_size = metrics.size(168.0, 32.0);
                     let button_gap = metrics.value(10.0);
-                    let actions_width = button_size.x * 2.0 + button_gap;
-                    let actions_rect = egui::Rect::from_center_size(
-                        egui::pos2(
-                            list.viewport.center().x,
-                            list.viewport.bottom() + metrics.value(34.0),
-                        ),
-                        egui::vec2(actions_width, button_size.y),
+                    let actions_rect = fixed_settings_action_bar_rect(
+                        list.viewport, metrics, button_size, 2, button_gap,
                     );
                     crate::ui_style::allocate_ui_at_rect(ui, actions_rect, |ui| {
                         ui.set_min_size(actions_rect.size());
@@ -375,8 +361,8 @@ impl EntropyApp {
                         });
                     });
                 }
-            });
-        });
+            },
+        );
     }
 
     fn draw_app_settings_editor_content(

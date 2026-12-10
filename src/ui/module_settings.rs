@@ -1767,28 +1767,19 @@ impl EntropyApp {
         content_rect: egui::Rect,
     ) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr_catalog(
-                        lang,
-                        self.module_settings_title_key(),
-                    ))
-                    .size(18.0)
-                    .strong(),
-                );
-                if !self.velvet_qube_trackball_page() {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(crate::i18n::tr_catalog(lang, self.module_settings_description_key()))
-                            .size(13.0).color(app_muted_text(dark)),
-                    );
-                }
-                ui.add_space(24.0);
-
+        let title = crate::i18n::tr_catalog(lang, self.module_settings_title_key());
+        let description = if self.velvet_qube_trackball_page() {
+            ""
+        } else {
+            crate::i18n::tr_catalog(lang, self.module_settings_description_key())
+        };
+        settings_page(
+            ui,
+            content_rect,
+            title,
+            description,
+            |ui| {
                 if !self.module_settings.supported {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -1835,8 +1826,8 @@ impl EntropyApp {
                         list.track_hovered,
                     );
                 }
-            });
-        });
+            },
+        );
     }
 }
 

@@ -155,7 +155,7 @@ fn qwerty_picker_key_label(
 }
 
 /// One key of the Keys grid: its slot in the QWERTY layout and the row it
-/// renders as. Disabled cells stay visible but cannot be picked.
+/// renders as. Unavailable contextual cells leave their layout positions empty.
 pub(super) struct BasicGridCell {
     pub grid: QwertyPickerGridKey,
     pub row: PickerRow,
@@ -180,10 +180,12 @@ impl KeycodePicker {
                     self.language,
                     &keycode_tooltip(value, &[], &self.layer_names),
                 );
+                let row = self.vial_row(KeycodeTab::Basic, "", value, label, tooltip);
+                let admitted = self.picker_row_in_context(row.clone());
                 BasicGridCell {
                     grid: *key,
-                    enabled: self.picker_value_supported(value),
-                    row: self.vial_row(KeycodeTab::Basic, "", value, label, tooltip),
+                    enabled: admitted.is_some(),
+                    row: admitted.unwrap_or(row),
                 }
             })
             .collect()
@@ -198,6 +200,9 @@ impl KeycodePicker {
         gap: f32,
         cell: &BasicGridCell,
     ) {
+        if !cell.enabled && self.contextual_key_pick() {
+            return;
+        }
         let key = cell.grid;
         let x = origin.x + key.col as f32 * (cell_w + gap);
         let right_nav_extra_gap = if key.col >= 16 && matches!(key.row, 1 | 2) {
@@ -210,7 +215,7 @@ impl KeycodePicker {
         let rect = egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(width, cell_h));
         let resp = picker_keycap_button_in_rect(ui, rect, &cell.row.label, cell.enabled, false);
         set_accessible_description(ui, &resp, &cell.row.tooltip);
-        if resp.clicked() {
+        if cell.enabled && resp.clicked() {
             self.perform_picker_action(cell.row.action);
         }
         if resp.hovered() {
@@ -318,125 +323,6 @@ impl KeycodePicker {
             self.basic_key_button_at(ui, origin, cell_w, cell_h, gap, cell);
         }
     }
-
-    pub(super) fn show_qwerty_popup_key_grid(
-        &self,
-        ui: &mut egui::Ui,
-        is_allowed: impl Fn(u16) -> bool,
-    ) -> Option<u16> {
-        if qwerty_picker_grid_keys_for_values(&is_allowed).is_empty() {
-            return None;
-        }
-
-        const COLS: usize = 16;
-        const ROWS: usize = 6;
-
-        let scale = responsive_picker_element_scale(ui.ctx());
-        let gap = 4.0 * scale;
-        let available_width = ui.available_width();
-        let key_size = popup_key_button_size(ui, "");
-        let cell_w = key_size.x.floor();
-        let cell_h = key_size.y.floor();
-        let width = COLS as f32 * cell_w + (COLS.saturating_sub(1)) as f32 * gap;
-        let height = ROWS as f32 * cell_h + (ROWS.saturating_sub(1)) as f32 * gap;
-        let mut selected = None;
-
-        ui.add_space(2.0);
-        ui.label(
-            RichText::new(tr_picker(self.language, "key_picker.section_basic"))
-                .size(11.0)
-                .color(Color32::from_gray(150))
-                .strong(),
-        );
-        ui.add_space(4.0);
-
-        let content_width = available_width.max(width);
-        let (rect, _) =
-            ui.allocate_exact_size(Vec2::new(content_width, height), egui::Sense::hover());
-        let origin = rect.min;
-
-        for key in qwerty_picker_grid_keys() {
-            let value = key.value;
-            let enabled = is_allowed(value);
-            let x = origin.x + key.col as f32 * (cell_w + gap);
-            let right_nav_extra_gap = if key.col >= 16 && matches!(key.row, 1 | 2) {
-                10.0
-            } else {
-                0.0
-            };
-            let y = origin.y + key.row as f32 * (cell_h + gap) + right_nav_extra_gap;
-            let width = key.span as f32 * cell_w + key.span.saturating_sub(1) as f32 * gap;
-            let rect = egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(width, cell_h));
-            let label = qwerty_picker_key_label(
-                value,
-                key.label,
-                self.key_legend_layout,
-                self.show_shifted_number_symbols,
-                &self.layer_names,
-            );
-            let resp = picker_keycap_button_in_rect(ui, rect, &label, enabled, false);
-            if enabled && resp.clicked() {
-                selected = Some(value);
-            }
-            if enabled && resp.hovered() {
-                resp.on_hover_text(crate::i18n::tr_text(
-                    self.language,
-                    &keycode_tooltip(value, &[], &self.layer_names),
-                ));
-            }
-        }
-        ui.add_space(crate::ui_style::modal_space_sm());
-
-        selected
-    }
-
-    pub(super) fn show_popup_view_mode_toggle(&mut self, ui: &mut egui::Ui) {
-        let scale = responsive_picker_element_scale(ui.ctx());
-        let labels: Vec<String> = PickerViewMode::ALL
-            .iter()
-            .map(|mode| tr_picker(self.language, mode.i18n_key()).to_string())
-            .collect();
-        if let Some(index) = crate::ui_style::settings_segmented_control(
-            ui,
-            "key_picker_popup_view_mode",
-            &labels,
-            self.popup_view_mode.index(),
-            Vec2::new(184.0 * scale, 32.0 * scale),
-        ) {
-            self.popup_view_mode = PickerViewMode::from_index(index);
-        }
-    }
-
-    pub(super) fn show_popup_view_mode_header(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
-            self.show_popup_view_mode_toggle(ui);
-        });
-        ui.add_space(crate::ui_style::modal_space_sm());
-    }
-
-    pub(super) fn show_popup_key_choice_view(
-        &mut self,
-        ui: &mut egui::Ui,
-        key_choices: Vec<&'static crate::keycode::Keycode>,
-        friendly_mods: bool,
-    ) -> Option<u16> {
-        let key_choices: Vec<_> = key_choices.into_iter()
-            .filter(|kc| self.picker_value_supported(kc.value))
-            .collect();
-        match self.popup_view_mode {
-            PickerViewMode::Layout => self.show_qwerty_popup_key_grid(ui, |value| {
-                key_choices.iter().any(|kc| kc.value == value)
-            }),
-            PickerViewMode::List => show_grouped_popup_key_buttons(
-                ui,
-                key_choices,
-                &self.layer_names,
-                friendly_mods,
-                self.language,
-                self.key_legend_layout,
-            ),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -456,6 +342,24 @@ mod tests {
         assert!(keys
             .iter()
             .any(|key| key.row == 4 && key.col == 9 && key.label == "M" && key.value == 0x0010));
+    }
+
+    #[test]
+    fn basic_grid_keeps_positions_but_only_enables_context_admitted_actions() {
+        let mut picker = KeycodePicker::default();
+        picker.open_key_override_trigger_picker(0);
+        let cells = picker.basic_grid_cells();
+        assert_eq!(cells.len(), QWERTY_PICKER_GRID_KEYS.len());
+        for (cell, position) in cells.iter().zip(QWERTY_PICKER_GRID_KEYS) {
+            assert_eq!(cell.grid, *position);
+            let admitted = picker.picker_action_in_context(cell.row.action);
+            assert_eq!(cell.enabled, admitted.is_some());
+            if cell.enabled {
+                assert_eq!(admitted, Some(cell.row.action));
+            }
+        }
+        assert!(cells.iter().any(|cell| !cell.enabled && cell.grid.value == 0x00E0));
+        assert!(cells.iter().any(|cell| cell.enabled && cell.grid.value == 0x0004));
     }
 
     #[test]

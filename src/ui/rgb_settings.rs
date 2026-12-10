@@ -9,10 +9,10 @@ struct RgbModalLayout {
 }
 
 impl RgbModalLayout {
-    fn responsive(ctx: &egui::Context) -> Self {
-        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ctx);
+    fn responsive(ui: &egui::Ui) -> Self {
+        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         Self {
-            content_width: metrics.settings_content_width(),
+            content_width: crate::ui_style::settings_page_list_width(ui),
             top_padding: metrics.value(4.0),
             row_height: metrics.settings_row_height(),
             color_row_height: metrics.settings_row_height(),
@@ -223,22 +223,12 @@ impl EntropyApp {
             }
         };
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::RgbTitle))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::RgbDescription))
-                        .size(13.0)
-                        .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::RgbTitle),
+            crate::i18n::tr(lang, crate::i18n::Key::RgbDescription),
+            |ui| {
                 if !self.rgb_settings.supported {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -257,9 +247,9 @@ impl EntropyApp {
                     return;
                 }
 
-                self.draw_rgb_editor_content(ui, dark, &RgbModalLayout::responsive(ui.ctx()));
-            });
-        });
+                self.draw_rgb_editor_content(ui, dark, &RgbModalLayout::responsive(ui));
+            },
+        );
     }
 
     pub(in crate::app) fn reload_rgb_settings(&mut self) -> bool {

@@ -644,6 +644,7 @@ use std::sync::mpsc;
 pub(crate) struct VialFeatureSupport {
     /// A positive protocol identity. Missing legacy evidence stays Unknown.
     pub(crate) action_firmware: crate::action_support::FirmwareFamily,
+    pub(crate) action_evidence: crate::firmware_action_evidence::FirmwareActionEvidence,
     pub(crate) universal_macros: bool,
     pub(crate) caps_word: bool,
     pub(crate) layer_lock: bool,
@@ -1723,16 +1724,34 @@ impl KeyOverrideOptionsState {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct KeyOverrideEntry {
-    pub(crate) trigger: u16,
-    pub(crate) replacement: u16,
+    pub(crate) trigger: crate::keyboard::KeyBinding,
+    pub(crate) replacement: crate::keyboard::KeyBinding,
+    /// Original native Fork backing for fields not exposed by the Vial-shaped
+    /// editor. Edits merge into this source; snapshots and backups retain it.
+    pub(crate) native: Option<rmk_types_rynk::fork::Fork>,
     pub(crate) layers: u16,
     pub(crate) trigger_mods: u8,
     pub(crate) negative_mod_mask: u8,
     pub(crate) suppressed_mods: u8,
     pub(crate) options: KeyOverrideOptionsState,
 }
+
+impl PartialEq for KeyOverrideEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.trigger == other.trigger && self.replacement == other.replacement
+            && self.layers == other.layers && self.trigger_mods == other.trigger_mods
+            && self.negative_mod_mask == other.negative_mod_mask
+            && self.suppressed_mods == other.suppressed_mods && self.options == other.options
+            && match (&self.native, &other.native) {
+                (None, None) => true,
+                (Some(a), Some(b)) => crate::rynk::dynamic::identical_fork(a, b),
+                _ => false,
+            }
+    }
+}
+impl Eq for KeyOverrideEntry {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AltRepeatKeyOptionsState {
@@ -6128,6 +6147,8 @@ pub struct EntropyApp {
     pub(crate) key_override_entries: Vec<KeyOverrideEntry>,
     pub(crate) key_override_names: Vec<String>,
     pub(crate) key_override_dirty: bool,
+    /// Recovery intent belongs to this queued draft, not to action capability.
+    pub(crate) key_override_recovery_pending: bool,
     pub(crate) key_override_visible_count: usize,
     pub(crate) key_override_undo_stack: Vec<(Vec<KeyOverrideEntry>, Vec<String>, usize, usize)>,
     pub(crate) text_expander_deleted_rules: Vec<(usize, crate::text_expander::TextExpansionRule)>,

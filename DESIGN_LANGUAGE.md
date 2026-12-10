@@ -9,7 +9,7 @@ Use the existing owners instead of recreating controls or layout rules inside a 
 - [src/ui_style.rs](src/ui_style.rs): shared controls, typography, colors, responsive metrics and navigation-to-content spacing
 - [src/ui/layout_chrome.rs](src/ui/layout_chrome.rs): the main navigation and entry into the settings shell
 - [src/ui/settings_shell.rs](src/ui/settings_shell.rs): the common content rectangle and page routing
-- [src/ui/settings_viewport.rs](src/ui/settings_viewport.rs): adaptive settings lists, visible rows, scrollbar geometry and fixed action bars
+- [src/ui/settings_viewport.rs](src/ui/settings_viewport.rs): the `settings_page` frame, adaptive settings lists, visible rows, scrollbar geometry and fixed action bars
 - [src/ui/sm62_scroll.rs](src/ui/sm62_scroll.rs): the SM62 preview/settings group and its floating scrollbar
 
 Keep design rules and their owning implementation consistent. Change a shared rule at its owner; do not compensate for it with offsets, copied painters or alternate state in individual pages. A scoped change is not permission to redesign unrelated pages or migrate every existing control.
@@ -25,6 +25,16 @@ All Config and Advanced pages receive their vertical origin through the common s
 - Keep bottom hints and page actions anchored to their existing viewport, rather than moving them with scrolling content
 
 The content origin is not the top of the title's visible glyphs: a page can retain its established internal header layout. The shared origin is the control for moving the entire settings area closer to the navigation.
+
+## Standard page frame
+
+Standard Config/Advanced pages use `settings_viewport::settings_page(ui, content_rect, title, description, body)`. The frame owns the top padding, shared title/description, control gap and page clipping. Pages provide their content and retain existing capability, persistence and device-write owners; do not copy the header or recalculate the body height from the original content rectangle. An empty description omits that line without adding a blank placeholder.
+
+Use the adaptive list's available height, row count and actual footer reserve. Never cap a full settings page to an arbitrary number of visible rows, force a minimum editor height beyond the page, or reserve the Layout tab's absent controls. A short list keeps natural height; a longer list uses every complete row that fits and scrolls only when necessary. Use `settings_action_bar_reserve` together with `fixed_settings_action_bar_rect` for standard page actions so footer allocation and positioning describe the same geometry.
+
+The keyboard matrix tester and focus-mode typing trainer remain specialized canvases inside the common settings shell. Display previews and macro editors retain their specialized body layout inside the standard page frame; uniform chrome does not turn them into ordinary settings rows. Modal dialogs have their own bounded viewport and are not full settings pages.
+
+The geometry regressions cover fitting rows in a large window, the last reachable row in a compact window and stationary in-bounds actions. When adding a standard page, connect it to the shared frame and list rather than copying the nearest page's offsets.
 
 ## Titles and descriptions
 
@@ -47,13 +57,158 @@ Use `ResponsiveMetrics` rather than copying numeric sizes into a page. Baseline 
 
 The standard settings list has:
 
-- A 470-point outer width and a 452-point row-content width
+- An adaptive centered outer width: 64% of the logical window width, bounded by the 470-point baseline and a 720-point maximum (both responsive-scaled), then clamped to the actual parent column
+- A fixed 18-point responsive-scaled scrollbar gutter; row width is the resulting outer width minus that gutter
 - 54-point rows
 - Labels on the left and controls aligned to a common right edge
 - Thin graphite separators
 - A reserved scrollbar gutter, so the list does not shift when scrolling becomes necessary
 
-Use `settings_list_row_with_tooltip` for labeled settings. Labels must stay within their own column. Long translations can wrap over two lines, but must not overlap the control or paint beyond the row. Do not stretch a bounded settings list across a wide window just to fill space.
+Use `ui_style::settings_page_list_width(ui)` for full-page lists and editor wrappers. It derives the target once from the logical window width, so nested wrappers do not repeatedly apply the proportion, and it respects the actual parent bounds. `AdaptiveSettingsListViewport::row_content_width` owns the width of rendered rows; editors receiving its content UI use that allocated width, not the compact baseline. Modal dialogs retain their own bounded widths.
+
+Use `settings_list_row_with_tooltip` for labeled settings. Labels must stay within their own column. Long translations can wrap over two lines, but must not overlap the control or paint beyond the row. Widen the distance between labels and right-aligned actions as the window grows, not the fonts, row heights or control sizes. The maximum width preserves a readable relationship on ultrawide windows; narrow windows shrink to the available space. Typography follows `ResponsiveMetrics::scale`, never the expanded row width.
+
+## Semantic groups and read-only values
+
+Keep accepted page widths unchanged when improving hierarchy. Group switching/behavior
+controls, the object being edited, and runtime status separately when they coexist.
+Use `settings_list_group_heading` for quiet, left-aligned subsection labels inside
+an adaptive list: no card surfaces, extra outlines or icons. Its allocated height
+must match the viewport slot, including when a group is partially scrolled.
+
+Name the edited object explicitly (for example, **Layout to edit**) independently
+of the active runtime object (**Active layout**). Name standalone actions with their
+object, such as **Add layout** and **Delete layout**, in both interface languages.
+
+Use `settings_value_label` for read-only values and explanations, not noninteractive
+text fields. A value changed through a separate picker stays plain text beside its
+compact Edit button. For Default's application explanation, omit that unavailable
+Edit action instead of presenting it as an input. Retain the shared disabled-button
+state and explanatory hover for actions that remain meaningful but unavailable,
+such as deleting Default. Never distinguish these semantics only through gray shades.
+
+Reuse shared dropdown dimensions, text-field padding, hover and focus states.
+Compact action buttons do not need to match dropdown widths; align their right
+edges on the same row grid. Keep page-level actions outside scrolling content.
+
+## Ordered action editors
+
+Macro properties and the action sequence are separate, quiet groups inside the
+existing page width. Derive viewport rows from one presentation inventory;
+conditional memory/status and warning rows must not change stored step indices.
+Display step numbers in execution order, without counting explanatory warnings.
+
+Compose sequence values and toolbars through `ui_style::settings_sequence_row_with_tooltip`.
+The type/number column stays readable, the value uses the remaining width, and
+reorder/delete controls occupy a fixed right-hand toolbar. A short duration must
+not pull its delete button left; show its localized time unit beside the value.
+Keep key selection, text editing, warnings and raw-byte preservation on their
+existing owners, not new persistence paths.
+
+A value slot is not a mandate to stretch every widget. Macro key choices use
+`modern_keycap_button` with the standard 54-point square and two-level legend
+renderer, as in Combo and Tap Dance. Use the existing 62-point keycap-row viewport
+so the key retains vertical breathing room; the value slot must not clip it to a
+32-point generic-button height. Right-align compact keycaps and the complete
+number-plus-unit duration group inside the value slot through
+`settings_value_control`; their right edge matches the Text preview's end,
+before the separate fixed toolbar. Keep group contents left-to-right and measure
+the localized unit with its actual font. This does not move Add step or the
+whole-macro commands, stretch keycaps or change Text alignment. Reorder/delete controls
+use the shared `modern_row_action_button` (the macro quiet style): glyphs remain visible, the full
+hit area is retained, and surface/focus feedback appears only during interaction.
+Text action previews use the shared settings-control width (clamped to the
+available value slot), right-aligned on the same value boundary; the full text
+editor remains accessible by clicking the preview. Show an ellipsis only when
+the text exceeds the actual preview width; short text that fits stays unchanged.
+Pass the original text to `modern_text_preview_field_sized` and let its real
+single-line layout handle elision, rather than appending a synthetic suffix or
+clipping overflow behind the frame. Do not stretch a short preview across the
+entire flexible value slot.
+
+Add step is a standard labeled section row with the shared separator: caption on
+the left, compact quiet buttons grouped on the right. Keep it outside scrolling
+content above the whole-macro commands. Reserve its measured wrapped height in
+compact windows from the actual control column, not the whole page width; never
+fit the buttons by shrinking their font or clipping an action.
+
+Text steps open a separate plain multiline editor through
+`modern_multiline_text_field_sized`. Do not offer emoji insertion for firmware
+macro Text: the firmware cannot type it. Text Expander retains its existing emoji
+editor independently. Keep only transient macro editor identity/focus state;
+all content edits still use existing snapshots, normalization, write queue and
+local undo. One opening of the Text editor is one macro-undo transaction,
+independent of typing pauses; reopening starts a new transaction. Keep detailed
+native text undo inside the field and the existing per-edit apply/write path.
+Group only history checkpoints using a transient session identity, never a
+second content draft. Keep add/remove/reorder actions separate, preserve current
+metadata on action/text undo, and drop a session's history entry when its text
+returns to the opening value. A last edit on the closing frame still belongs to
+that session. Dismiss the editor on slot invalidation, reset and page exit, and
+include it in modal guards. Retain the unsupported-character warning for pasted
+or previously stored Unicode; do not silently strip content while painting.
+
+After appending an action, request its logical inventory row through
+`request_settings_list_row_visible`. The existing adaptive viewport consumes the
+one-shot intent against the updated inventory and actual row height; reuse its
+scroll offset/target, not a second macro scroll field. Scope the request and
+viewport to the editor/slot, reveal even when adding opens a child editor, and
+leave later manual scrolling alone.
+
+Comparable row-level reorder and remove icons across settings pages share
+`modern_row_action_button`: neutral quiet feedback, visible glyphs and the
+caller's existing enabled gate and hit area. Window close, search-clear controls,
+actual arrow keycaps and named whole-object commands remain distinct.
+
+Every Pick key uses the main picker: the same search, categories, keycaps and
+navigation for Layout/encoders, macro Tap/Press/Release, Combo, Tap Dance,
+Override and other feature fields. Represent an active selection with one typed
+picker session: its destination, current phase and explicit return to a suspended
+parent session/navigation. Replace legacy independent flags rather than keeping
+a compatibility copy. A closed picker has no selection session; opening a new
+external request resets stale phases/results/search, while opening a feature
+field suspends and later restores its actual parent. Keep editor drafts and
+resource selections with their existing owners.
+
+Intersect the typed destination/phase with live firmware capabilities and the
+qualified native endpoint permission carried by the external request. Filter both primary and secondary row actions before
+rendering, hide empty categories and use the same gate for search, physical input
+and final assignment. Context changes must invalidate row and search caches.
+
+The shared named-key metadata catalog defines membership; grid layouts and
+curated captions are presentation overrides, not independent available-key lists.
+Every admitted named action must remain reachable in a visible category and
+search, including additional keyboard usages outside the physical Basic grid.
+Generate modifier families from all nonempty protocol masks and both sides;
+reuse that generator for Mod+Key, Mod-Tap, One-Shot and Layer+Mod. Keep one
+domain-owned layer-operation inventory and layer-field encoder, with dynamic
+resource bounds and the same destination/firmware admission. Do not append
+handpicked missing combinations or broaden codecs to fill a presentation gap.
+
+Keep one assignment dispatcher and return the admitted full binding to its
+existing destination handler; do not move snapshots, Undo, encoding, persistence
+or device writes into the picker UI. Preserve native bindings and TapHold timing
+profiles without flattening them to display keycodes. Only an explicitly supported
+destination codec may project a shared catalog entry, such as a universal symbol
+to the firmware macro alias.
+
+Feature assignments select admitted macro/Tap Dance slots from the same shared
+slot rows instead of opening a separate feature editor. Ordinary Layout resource
+editing remains available. Modifier/Mod-Tap tap-key selection uses the same main
+picker; numeric layer selection remains a builder phase, not another key picker.
+Escape returns from a composition phase before closing the current selection;
+closing or cancelling never assigns a value or closes its parent feature editor.
+
+Single-line text fields must advance the parent cursor past their full painted
+frame after allocating their inset editor. Adjacent units must start outside that
+frame with the normal shared horizontal gap, not be positioned from its inset.
+
+Keep Add step and whole-macro commands outside scrolling content. Derive the
+stacked footer reserve from the same action sizes and gaps used to paint it.
+Name whole-object clipboard/clear commands explicitly and distinguish macro-local
+undo from the application's global undo; explanations must match the existing
+history scope. Shared keyboard memory is read-only status beside the slot's
+properties, not an editable field or a per-slot capacity claim.
 
 ## Controls
 
@@ -102,6 +257,8 @@ Displaying an input-language indicator is not the same as changing the computer'
 Use the adaptive settings viewport where it applies, and render only the visible rows. Keep page-level action buttons outside scrolling content, using the existing fixed action-bar geometry.
 
 Scrollbars use the shared floating handle with a reserved gutter. Do not add a permanent framed scrollbar or reclaim its gutter when the handle is hidden. Preserve pointer, wheel and popup interaction when changing layout.
+
+Instruction dialogs use `modal_scroll_content` for a bounded, naturally wrapped body and keep Close/Cancel/Confirm in a stationary centered footer. Use `modal_instruction_step` for short numbered headings with separate body text. Put manual alternatives and last-resort commands in independent disclosures; label a destructive fallback's consequence in its closed heading and keep its full warning immediately above the command when opened. Copying a command must never execute it. Retain the existing confirmation and availability checks for system changes.
 
 ## Built-in key legends
 

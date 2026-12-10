@@ -269,85 +269,103 @@ fn action_binding(action: Action) -> KeyBinding {
     }
 }
 
-/// The key override a fork shows, as the firmware's
-/// `fork_to_vial_key_override` reads it.
+/// Project the editable fields without projecting native actions to u16.
+/// The original Fork owns every unexposed field and remains the merge source.
 pub(crate) fn key_override_entry(fork: &Fork) -> (KeyOverrideEntry, Vec<DynamicLoss>) {
-    let mut losses = Vec::new();
-    if fork.trigger == KeyAction::No {
-        return (KeyOverrideEntry::default(), losses);
-    }
-    let mut keycode = |action| {
-        exact_vial_keycode(action).unwrap_or_else(|| {
-            losses.push(DynamicLoss::Key(action));
-            0
-        })
-    };
-    let trigger = keycode(fork.trigger);
-    let replacement = keycode(fork.positive_output);
-    if !super::keycode::identical(fork.negative_output, fork.trigger) {
-        losses.push(DynamicLoss::NegativeOutput(fork.negative_output));
-    }
-    let modifiers_only = |state: StateBits| StateBits {
-        modifiers: state.modifiers,
-        ..Default::default()
-    };
-    if modifiers_only(fork.match_any) != fork.match_any
-        || modifiers_only(fork.match_none) != fork.match_none
-    {
-        losses.push(DynamicLoss::StateMatch);
-    }
-    if fork.bindable {
-        losses.push(DynamicLoss::Bindable);
-    }
-    let layers = match fork.layers {
-        u32::MAX => 0xFFFF,
-        layers if layers > 0xFFFF => {
-            losses.push(DynamicLoss::Layers(layers));
-            layers as u16
-        }
-        layers => layers as u16,
-    };
+    if identical_fork(fork, &Fork::empty()) { return (KeyOverrideEntry::default(), Vec::new()); }
     let entry = KeyOverrideEntry {
-        trigger,
-        replacement,
-        layers,
+        trigger: key_binding(fork.trigger),
+        replacement: key_binding(fork.positive_output),
+        native: Some(fork.clone()),
+        layers: if fork.layers == u32::MAX { u16::MAX } else { fork.layers as u16 },
         trigger_mods: fork.match_any.modifiers.into_bits(),
         negative_mod_mask: fork.match_none.modifiers.into_bits(),
         suppressed_mods: fork.suppressed_modifiers.into_bits(),
-        options: KeyOverrideOptionsState::from_bits(
-            fork.options.into_bits() & VIAL_KEY_OVERRIDE_OPTION_BITS,
-        ),
+        options: KeyOverrideOptionsState::from_bits(fork.options.into_bits()),
     };
-    (entry, losses)
+    (entry, Vec::new())
 }
 
-/// The fork a key override writes, as the firmware's
-/// `vial_key_override_to_fork` builds it.
+/// Host identity, unlike firmware matching equality, includes native timing.
+pub(crate) fn identical_fork(a: &Fork, b: &Fork) -> bool {
+    super::keycode::identical(a.trigger, b.trigger)
+        && super::keycode::identical(a.negative_output, b.negative_output)
+        && super::keycode::identical(a.positive_output, b.positive_output)
+        && a.match_any == b.match_any && a.match_none == b.match_none
+        && a.suppressed_modifiers == b.suppressed_modifiers
+        && a.layers == b.layers && a.options == b.options && a.bindable == b.bindable
+}
+
+/// Build a new Fork or merge changed editor fields into its native source.
+/// Unchanged high layer bits, branch actions, state and option bits survive.
 pub(crate) fn fork(entry: &KeyOverrideEntry) -> Result<Fork, DynamicError> {
-    let trigger = binding_action(KeyBinding::Vial(entry.trigger))?;
-    if trigger == KeyAction::No {
-        return Ok(Fork::empty());
-    }
+    let trigger = binding_action(entry.trigger)?;
+    let replacement = binding_action(entry.replacement)?;
     let state = |bits| StateBits {
         modifiers: ModifierCombination::from_bits(bits),
         ..Default::default()
     };
-    Ok(Fork {
-        trigger,
-        // The trigger passes through when the condition is not met.
-        negative_output: trigger,
-        positive_output: binding_action(KeyBinding::Vial(entry.replacement))?,
-        match_any: state(entry.trigger_mods),
-        match_none: state(entry.negative_mod_mask),
-        suppressed_modifiers: ModifierCombination::from_bits(entry.suppressed_mods),
-        layers: match entry.layers {
-            0xFFFF => u32::MAX,
-            layers => layers as u32,
-        },
-        options: ForkOptions::from_bits(entry.options.bits() & VIAL_KEY_OVERRIDE_OPTION_BITS),
-        // QMK key overrides don't cascade.
-        bindable: false,
-    })
+    let Some(source) = entry.native.as_ref() else {
+        if trigger == KeyAction::No { return Ok(Fork::empty()); }
+        return Ok(Fork {
+            trigger, negative_output: trigger, positive_output: replacement,
+            match_any: state(entry.trigger_mods), match_none: state(entry.negative_mod_mask),
+            suppressed_modifiers: ModifierCombination::from_bits(entry.suppressed_mods),
+            layers: if entry.layers == u16::MAX { u32::MAX } else { u32::from(entry.layers) },
+            options: ForkOptions::from_bits(entry.options.bits() & VIAL_KEY_OVERRIDE_OPTION_BITS),
+            bindable: false,
+        });
+    };
+    let mut merged = source.clone();
+    // Deleting a rule is explicit. Merely reading an inactive native slot is not.
+    if entry.trigger.is_no() && !key_binding(source.trigger).is_no() {
+        return Ok(Fork::empty());
+    }
+    if entry.trigger != key_binding(source.trigger) {
+        merged.trigger = trigger;
+        if super::keycode::identical(source.negative_output, source.trigger) {
+            merged.negative_output = trigger;
+        }
+    }
+    if entry.replacement != key_binding(source.positive_output) { merged.positive_output = replacement; }
+    merged.match_any.modifiers = ModifierCombination::from_bits(entry.trigger_mods);
+    merged.match_none.modifiers = ModifierCombination::from_bits(entry.negative_mod_mask);
+    merged.suppressed_modifiers = ModifierCombination::from_bits(entry.suppressed_mods);
+    let projected_layers = if source.layers == u32::MAX { u16::MAX } else { source.layers as u16 };
+    if entry.layers != projected_layers {
+        merged.layers = if entry.layers == u16::MAX { u32::MAX } else {
+            (source.layers & 0xffff_0000) | u32::from(entry.layers)
+        };
+    }
+    merged.options = ForkOptions::from_bits(
+        (source.options.into_bits() & !VIAL_KEY_OVERRIDE_OPTION_BITS)
+            | (entry.options.bits() & VIAL_KEY_OVERRIDE_OPTION_BITS),
+    );
+    Ok(merged)
+}
+
+/// The legacy endpoint has only two u16 words, never native payloads. Validate
+/// the entire rule too: its hidden native backing must not be discarded.
+pub(crate) fn vial_key_override(entry: &KeyOverrideEntry) -> anyhow::Result<(u16, u16)> {
+    let word = |binding| -> anyhow::Result<u16> {
+        if let KeyBinding::Vial(value) = binding { return Ok(value); }
+        let binding = super::keycode::rynk_board_binding(binding)
+            .ok_or_else(|| anyhow::anyhow!("Key Override action cannot cross to Vial losslessly"))?;
+        let action = binding_action(binding)?;
+        exact_vial_keycode(action)
+            .ok_or_else(|| anyhow::anyhow!("Key Override action has no lossless Vial keycode"))
+    };
+    let words = (word(entry.trigger)?, word(entry.replacement)?);
+    if entry.native.is_some() {
+        let canonical = KeyOverrideEntry {
+            trigger: words.0.into(), replacement: words.1.into(), native: None,
+            ..entry.clone()
+        };
+        if !identical_fork(&fork(entry)?, &fork(&canonical)?) {
+            anyhow::bail!("Key Override native Fork state cannot be represented by Vial");
+        }
+    }
+    Ok(words)
 }
 
 /// An encoder's keycodes, counter-clockwise first as Vial reads them.
@@ -539,14 +557,21 @@ mod tests {
     /// The firmware's Shift + Backspace → Delete entry (`shift_backspace_wire_entry`).
     fn shift_backspace() -> KeyOverrideEntry {
         KeyOverrideEntry {
-            trigger: 0x2A,
-            replacement: 0x4C,
+            native: None,
+            trigger: 0x2A.into(),
+            replacement: 0x4C.into(),
             layers: 0xFFFF,
             trigger_mods: 0x22,
             negative_mod_mask: 0x44,
             suppressed_mods: 0x02,
             options: KeyOverrideOptionsState::from_bits(0x80 | 0x08 | 0x07),
         }
+    }
+
+    fn override_projection(fork: &Fork) -> (KeyOverrideEntry, Vec<DynamicLoss>) {
+        let (mut entry, losses) = key_override_entry(fork);
+        entry.native = None;
+        (entry, losses)
     }
 
     #[test]
@@ -563,7 +588,7 @@ mod tests {
         assert_eq!(fork.suppressed_modifiers.into_bits(), 0x02);
         assert!(fork.options.one_mod());
         assert_eq!(fork.layers, u32::MAX);
-        assert_eq!(key_override_entry(&fork), (entry.clone(), vec![]));
+        assert_eq!(override_projection(&fork), (entry.clone(), vec![]));
 
         let and_mode = KeyOverrideEntry {
             layers: 0x0005,
@@ -574,7 +599,7 @@ mod tests {
         let fork = super::fork(&and_mode).unwrap();
         assert!(!fork.options.one_mod());
         assert_eq!(fork.layers, 0x0005);
-        assert_eq!(key_override_entry(&fork), (and_mode, vec![]));
+        assert_eq!(override_projection(&fork), (and_mode, vec![]));
 
         let options = KeyOverrideEntry {
             options: KeyOverrideOptionsState::from_bits(0x80 | 0b0011_0010),
@@ -586,14 +611,14 @@ mod tests {
         assert!(!fork.options.activate_on_negative_mod_up());
         assert!(fork.options.no_reregister_trigger());
         assert!(fork.options.no_unregister_on_other_key_down());
-        assert_eq!(key_override_entry(&fork), (options, vec![]));
+        assert_eq!(override_projection(&fork), (options, vec![]));
 
         assert_eq!(
             super::fork(&KeyOverrideEntry::default()).unwrap(),
             Fork::empty()
         );
         assert_eq!(
-            key_override_entry(&Fork::empty()),
+            override_projection(&Fork::empty()),
             (KeyOverrideEntry::default(), vec![])
         );
         let disabled = KeyOverrideEntry {
@@ -601,7 +626,7 @@ mod tests {
             ..entry
         };
         assert_eq!(
-            key_override_entry(&super::fork(&disabled).unwrap()),
+            override_projection(&super::fork(&disabled).unwrap()),
             (disabled, vec![])
         );
     }
@@ -613,8 +638,9 @@ mod tests {
             for options in 0..=u8::MAX {
                 let options = options & VIAL_KEY_OVERRIDE_OPTION_BITS;
                 let entry = KeyOverrideEntry {
-                    trigger: 0x04 + slot,
-                    replacement: 0x5220 + slot % 16,
+                    native: None,
+                    trigger: (0x04 + slot).into(),
+                    replacement: (0x5220 + slot % 16).into(),
                     layers: if slot == 31 {
                         0xFFFF
                     } else {
@@ -626,7 +652,7 @@ mod tests {
                     options: KeyOverrideOptionsState::from_bits(options),
                 };
                 let fork = fork(&entry).unwrap();
-                assert_eq!(key_override_entry(&fork), (entry, vec![]));
+                assert_eq!(override_projection(&fork), (entry, vec![]));
                 checked += 1;
             }
         }
@@ -634,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn forks_richer_than_a_key_override_are_reported() {
+    fn native_forks_richer_than_vial_are_retained_losslessly() {
         let mut fork = fork(&shift_backspace()).unwrap();
         let user = KeyAction::Single(Action::User(90));
         fork.negative_output = KeyAction::Transparent;
@@ -643,17 +669,91 @@ mod tests {
         fork.bindable = true;
         fork.layers = 1 << 20;
         let (entry, losses) = key_override_entry(&fork);
-        assert_eq!(entry.replacement, 0);
-        assert_eq!(
-            losses,
-            [
-                DynamicLoss::Key(user),
-                DynamicLoss::NegativeOutput(KeyAction::Transparent),
-                DynamicLoss::StateMatch,
-                DynamicLoss::Bindable,
-                DynamicLoss::Layers(1 << 20),
-            ]
-        );
+        assert_eq!(entry.replacement, KeyBinding::Rynk(user));
+        assert!(losses.is_empty());
+        assert!(identical_fork(&super::fork(&entry).unwrap(), &fork));
+    }
+
+    #[test]
+    fn native_override_actions_and_profile_indices_round_trip() {
+        let tap_hold = KeyAction::TapHold(Action::User(180), Action::LayerOn(1), 7);
+        let actions = [KeyAction::Single(Action::User(181)), tap_hold, KeyAction::Morse(3),
+            KeyAction::No, KeyAction::Single(Action::No),
+            KeyAction::Single(Action::Key(KeyCode::Hid(HidKeyCode::No)))];
+        for trigger in actions {
+            for replacement in actions {
+                let mut source = super::fork(&shift_backspace()).unwrap();
+                source.trigger = trigger;
+                source.negative_output = trigger;
+                source.positive_output = replacement;
+                let (entry, losses) = key_override_entry(&source);
+                assert!(losses.is_empty());
+                assert_eq!(entry.trigger, key_binding(trigger));
+                assert_eq!(entry.replacement, key_binding(replacement));
+                assert!(identical_fork(&super::fork(&entry).unwrap(), &source));
+            }
+        }
+    }
+
+    #[test]
+    fn native_override_field_edits_preserve_unexposed_fork_state() {
+        let mut source = super::fork(&shift_backspace()).unwrap();
+        source.trigger = KeyAction::TapHold(Action::User(180), Action::LayerOn(1), 9);
+        source.negative_output = KeyAction::TapHold(Action::User(181), Action::LayerOn(2), 11);
+        source.match_any.leds = source.match_any.leds.with_caps_lock(true);
+        source.match_none.mouse = rmk_types_rynk::mouse_button::MouseButtons::from_bits(3);
+        source.layers = 0x1234_5678;
+        source.bindable = true;
+        source.options = ForkOptions::from_bits(source.options.into_bits() | 0x40);
+        let mut entry = key_override_entry(&source).0;
+        entry.replacement = KeyBinding::Rynk(KeyAction::Morse(2));
+        let result = super::fork(&entry).unwrap();
+        let expected = Fork { positive_output: KeyAction::Morse(2), ..source };
+        assert!(identical_fork(&result, &expected));
+        entry.layers ^= 1;
+        let layered = super::fork(&entry).unwrap();
+        assert_eq!(layered.layers & 0xffff_0000, source.layers & 0xffff_0000);
+        assert_eq!(layered.layers as u16, entry.layers);
+        // A native non-pass-through branch must remain independent of trigger edits.
+        entry.trigger = KeyBinding::Rynk(KeyAction::Single(Action::User(182)));
+        let changed = super::fork(&entry).unwrap();
+        assert!(identical(changed.negative_output, source.negative_output));
+        // Pass-through branches follow only an explicitly edited trigger.
+        source.negative_output = source.trigger;
+        let mut entry = key_override_entry(&source).0;
+        entry.trigger = KeyBinding::Rynk(KeyAction::Morse(1));
+        let changed = super::fork(&entry).unwrap();
+        assert!(identical(changed.trigger, changed.negative_output));
+    }
+
+    #[test]
+    fn native_override_host_equality_includes_hidden_branch_profile() {
+        let mut source = super::fork(&shift_backspace()).unwrap();
+        source.negative_output = KeyAction::TapHold(Action::User(180), Action::LayerOn(1), 1);
+        let first = key_override_entry(&source).0;
+        source.negative_output = KeyAction::TapHold(Action::User(180), Action::LayerOn(1), 2);
+        assert_ne!(first, key_override_entry(&source).0);
+        let mut second = first.clone();
+        second.trigger = KeyBinding::Rynk(KeyAction::TapHold(Action::User(180), Action::LayerOn(1), 4));
+        let mut third = second.clone();
+        third.trigger = KeyBinding::Rynk(KeyAction::TapHold(Action::User(180), Action::LayerOn(1), 5));
+        assert_ne!(second, third);
+    }
+
+    #[test]
+    fn vial_override_codec_refuses_native_actions_and_hidden_state() {
+        let baseline = shift_backspace();
+        assert_eq!(vial_key_override(&baseline).unwrap(), (0x2a, 0x4c));
+        let native = KeyBinding::Rynk(KeyAction::Single(Action::User(180)));
+        for entry in [KeyOverrideEntry { trigger: native, ..baseline.clone() },
+                      KeyOverrideEntry { replacement: native, ..baseline.clone() }] {
+            assert!(vial_key_override(&entry).is_err());
+        }
+        let mut source = super::fork(&baseline).unwrap();
+        let read = key_override_entry(&source).0;
+        assert_eq!(vial_key_override(&read).unwrap(), (0x2a, 0x4c));
+        source.bindable = true;
+        assert!(vial_key_override(&key_override_entry(&source).0).is_err());
     }
 
     #[test]

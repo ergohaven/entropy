@@ -818,6 +818,10 @@ fn preflight_vial_entlayout(
     let Some(vial) = hid.as_vial() else {
         return Ok(());
     };
+    for (index, entry) in bundle.data.key_overrides.entries.iter().enumerate() {
+        let model = entkey_override_model(bundle.version, entry, NativeTarget::Vial)?;
+        hid.preflight_key_override(index.try_into().context("Too many Key Overrides")?, &model)?;
+    }
     if vial.vial_magic_keycodes_restricted() {
         // Validate every plain keycode before any native/dynamic preflight or
         // write. This covers layers and the Vial-shaped entries that bypass the
@@ -1453,15 +1457,72 @@ struct EntKeyOverrideData {
     names: Vec<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct EntKeyOverrideEntry {
     trigger: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rynk_trigger: Option<rmk_types_rynk::action::KeyAction>,
     replacement: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_replacement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rynk_replacement: Option<rmk_types_rynk::action::KeyAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rynk_fork: Option<EntNativeFork>,
     layers: u16,
     trigger_mods: u8,
     negative_mod_mask: u8,
     suppressed_mods: u8,
     options: u8,
+}
+
+/// Stable named action variants plus raw state/option masks. The upstream
+/// human-readable bitfield serde omits reserved bits; backups may not do so.
+#[derive(Clone, Serialize, Deserialize)]
+struct EntNativeFork {
+    trigger: rmk_types_rynk::action::KeyAction,
+    negative_output: rmk_types_rynk::action::KeyAction,
+    positive_output: rmk_types_rynk::action::KeyAction,
+    match_any: [u8; 3],
+    match_none: [u8; 3],
+    suppressed_modifiers: u8,
+    layers: u32,
+    options: u8,
+    bindable: bool,
+}
+
+impl From<rmk_types_rynk::fork::Fork> for EntNativeFork {
+    fn from(source: rmk_types_rynk::fork::Fork) -> Self {
+        let state = |state: rmk_types_rynk::fork::StateBits| [
+            state.modifiers.into_bits(), state.leds.into_bits(), state.mouse.into_bits(),
+        ];
+        Self {
+            trigger: source.trigger, negative_output: source.negative_output,
+            positive_output: source.positive_output,
+            match_any: state(source.match_any), match_none: state(source.match_none),
+            suppressed_modifiers: source.suppressed_modifiers.into_bits(),
+            layers: source.layers, options: source.options.into_bits(), bindable: source.bindable,
+        }
+    }
+}
+
+impl From<EntNativeFork> for rmk_types_rynk::fork::Fork {
+    fn from(source: EntNativeFork) -> Self {
+        let state = |[modifiers, leds, mouse]: [u8; 3]| rmk_types_rynk::fork::StateBits {
+            modifiers: rmk_types_rynk::modifier::ModifierCombination::from_bits(modifiers),
+            leds: rmk_types_rynk::led_indicator::LedIndicator::from_bits(leds),
+            mouse: rmk_types_rynk::mouse_button::MouseButtons::from_bits(mouse),
+        };
+        Self {
+            trigger: source.trigger, negative_output: source.negative_output,
+            positive_output: source.positive_output,
+            match_any: state(source.match_any), match_none: state(source.match_none),
+            suppressed_modifiers: rmk_types_rynk::modifier::ModifierCombination::from_bits(source.suppressed_modifiers),
+            layers: source.layers, options: rmk_types_rynk::fork::ForkOptions::from_bits(source.options), bindable: source.bindable,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -2273,7 +2334,9 @@ impl EntropyApp {
                         ]
                     }),
             )
-            .any(|binding| binding.rynk_action().is_some());
+            .chain(self.key_override_entries.iter().flat_map(|entry| [&entry.trigger, &entry.replacement]))
+            .any(|binding| binding.rynk_action().is_some())
+            || self.key_override_entries.iter().any(|entry| entry.native.is_some());
         Some(EntLayoutFile {
             format: ENTLAYOUT_FORMAT.to_owned(),
             version: if application_settings.is_some() && self.application_layout_target_geometry().is_some_and(|g| g.native()) {
@@ -2453,16 +2516,8 @@ impl EntropyApp {
                     entries: self
                         .key_override_entries
                         .iter()
-                        .map(|entry| EntKeyOverrideEntry {
-                            trigger: entry.trigger,
-                            replacement: entry.replacement,
-                            layers: entry.layers,
-                            trigger_mods: entry.trigger_mods,
-                            negative_mod_mask: entry.negative_mod_mask,
-                            suppressed_mods: entry.suppressed_mods,
-                            options: entry.options.bits(),
-                        })
-                        .collect(),
+                        .map(entkey_override_snapshot)
+                        .collect::<Result<Vec<_>>>().ok()?,
                     names: self.key_override_names.clone(),
                 },
                 alt_repeat: EntAltRepeatData {
@@ -3074,6 +3129,9 @@ impl EntropyApp {
             {
                 decode(encoded)?;
             }
+        }
+        for entry in &bundle.data.key_overrides.entries {
+            entkey_override_model(bundle.version, entry, NativeTarget::AsWritten)?;
         }
         let source_encoder_count = bundle_source_encoder_count(bundle);
         if bundle
@@ -3693,15 +3751,7 @@ impl EntropyApp {
             .enumerate()
         {
             if let Some(entry) = remap_entkey_override_entry(entry, bundle, layout, limits) {
-                key_overrides[idx] = KeyOverrideEntry {
-                    trigger: entry.trigger,
-                    replacement: entry.replacement,
-                    layers: entry.layers,
-                    trigger_mods: entry.trigger_mods,
-                    negative_mod_mask: entry.negative_mod_mask,
-                    suppressed_mods: entry.suppressed_mods,
-                    options: KeyOverrideOptionsState::from_bits(entry.options),
-                };
+                key_overrides[idx] = entkey_override_model(version, &entry, NativeTarget::AsWritten)?;
             }
         }
 
@@ -3709,6 +3759,7 @@ impl EntropyApp {
             &mut layers,
             &mut combos,
             &mut tap_dances,
+            &mut key_overrides,
         );
         losses.extend(crate::rynk::entlayout::rynk_import_losses(
             &crate::rynk::entlayout::RynkImport {
@@ -3771,8 +3822,11 @@ impl EntropyApp {
             }
         }
         for entry in &key_overrides {
-            check_keycode(entry.trigger)?;
-            check_keycode(entry.replacement)?;
+            if let Ok(config) = crate::rynk::dynamic::fork(entry) {
+                for action in [config.trigger, config.negative_output, config.positive_output] {
+                    crate::rynk::keycode::check_magic_action(action, magic_keycodes)?;
+                }
+            }
         }
         Ok(losses)
     }
@@ -3940,10 +3994,11 @@ impl EntropyApp {
 
         for (index, entry) in data.key_overrides.entries.iter_mut().enumerate() {
             if index >= capabilities.max_forks as usize {
-                (entry.trigger, entry.replacement) = (0, 0);
+                *entry = EntKeyOverrideEntry::default();
             } else if remap_entkey_override_entry(entry, &source, layout, limits).is_some() {
-                entry.trigger = lenient(entry.trigger);
-                entry.replacement = lenient(entry.replacement);
+                for (keycode, native, rynk) in entkey_override_fields(entry) {
+                    if native.is_none() && rynk.is_none() { *keycode = lenient(*keycode); }
+                }
             }
         }
 
@@ -3977,6 +4032,9 @@ impl EntropyApp {
     }
 
     pub(crate) fn current_device_is_likely_rmk(&self) -> bool {
+        // This legacy Vial safety mode must not disable the established native
+        // Fork endpoint merely because the board advertises “RMK” in its name.
+        if self.entlayout_target_is_rynk() { return false; }
         let selected_device = self
             .selected_device
             .and_then(|idx| self.device_manager.devices().get(idx));
@@ -4752,40 +4810,28 @@ impl EntropyApp {
                 .key_overrides
                 .entries
                 .iter()
-                .take(if preserve_opaque_rynk_resources { 0 } else { self.key_override_entries.len() })
+                .take(self.key_override_entries.len())
                 .enumerate()
             {
                 let Some(ko) = remap_entkey_override_entry(ko, bundle, &layout, limits) else {
                     continue;
                 };
+                let ko = entkey_override_model(bundle.version, &ko, target)?;
                 let current = &self.key_override_entries[idx];
-                if current.trigger == ko.trigger
-                    && current.replacement == ko.replacement
-                    && current.layers == ko.layers
-                    && current.trigger_mods == ko.trigger_mods
-                    && current.negative_mod_mask == ko.negative_mod_mask
-                    && current.suppressed_mods == ko.suppressed_mods
-                    && current.options.bits() == ko.options
-                {
-                    continue;
-                }
+                let same = if hid.is_rynk() {
+                    crate::rynk::dynamic::identical_fork(&crate::rynk::dynamic::fork(current)?, &crate::rynk::dynamic::fork(&ko)?)
+                } else { current == &ko };
+                if same { continue; }
                 if complete_entlayout_document(&bundle) {
                     self.deferred_device_load.mark_import_section_unconfirmed(DeferredLoadSection::KeyOverrides);
                 }
-                hid.set_key_override(
-                    idx as u8,
-                    ko.trigger,
-                    ko.replacement,
-                    ko.layers,
-                    ko.trigger_mods,
-                    ko.negative_mod_mask,
-                    ko.suppressed_mods,
-                    ko.options,
-                )?;
-                if complete_entlayout_document(&bundle)
-                    && hid.get_key_override(idx as u8)? != (ko.trigger,ko.replacement,ko.layers,ko.trigger_mods,ko.negative_mod_mask,ko.suppressed_mods,ko.options,
-                        ) {
-                    bail!("Key Override readback mismatch");
+                hid.set_key_override(idx as u8, &ko)?;
+                if complete_entlayout_document(&bundle) {
+                    let readback = hid.get_key_override_entry(idx as u8)?;
+                    let same = if hid.is_rynk() {
+                        crate::rynk::dynamic::identical_fork(&crate::rynk::dynamic::fork(&readback)?, &crate::rynk::dynamic::fork(&ko)?)
+                    } else { readback == ko };
+                    anyhow::ensure!(same, "Key Override readback mismatch");
                 }
             }
             Ok(())
@@ -5232,20 +5278,13 @@ impl EntropyApp {
                 .enumerate()
             {
                 if let Some(entry) = remap_entkey_override_entry(entry, bundle, layout, limits) {
-                    let mut mapped = KeyOverrideEntry {
-                        trigger: entry.trigger,
-                        replacement: entry.replacement,
-                        layers: entry.layers,
-                        trigger_mods: entry.trigger_mods,
-                        negative_mod_mask: entry.negative_mod_mask,
-                        suppressed_mods: entry.suppressed_mods,
-                        options: KeyOverrideOptionsState::from_bits(entry.options),
-                    };
+                    let mut mapped = entkey_override_model(bundle.version, &entry, target)?;
                     Self::normalize_key_override_entry(&mut mapped);
                     key_override_entries[idx] = mapped;
                 }
             }
             self.key_override_entries = key_override_entries;
+            self.key_override_recovery_pending = false;
 
             let mut alt_repeat_entries = self.alt_repeat_entries.clone();
             for (idx, entry) in bundle
@@ -5877,21 +5916,68 @@ fn rynk_tap_dance(
     ])
 }
 
+fn entkey_override_snapshot(entry: &KeyOverrideEntry) -> Result<EntKeyOverrideEntry> {
+    Ok(EntKeyOverrideEntry {
+        trigger: entry.trigger.vial_keycode(),
+        native_trigger: encode_native_binding(entry.trigger),
+        rynk_trigger: encode_rynk_key_action(entry.trigger),
+        replacement: entry.replacement.vial_keycode(),
+        native_replacement: encode_native_binding(entry.replacement),
+        rynk_replacement: encode_rynk_key_action(entry.replacement),
+        rynk_fork: entry.native.as_ref().map(|_| crate::rynk::dynamic::fork(entry)).transpose()?.map(EntNativeFork::from),
+        layers: entry.layers, trigger_mods: entry.trigger_mods,
+        negative_mod_mask: entry.negative_mod_mask, suppressed_mods: entry.suppressed_mods,
+        options: entry.options.bits(),
+    })
+}
+
+fn entkey_override_model(version: u16, entry: &EntKeyOverrideEntry, target: NativeTarget) -> Result<KeyOverrideEntry> {
+    // Legacy Override endpoints never carry native payloads, even on Vial-RMK.
+    // Keep the original representation until the lossless u16 check below.
+    let decode_target = if matches!(target, NativeTarget::Vial) { NativeTarget::AsWritten } else { target };
+    let native = entry.rynk_fork.clone().map(Into::into);
+    let mut model = KeyOverrideEntry {
+        trigger: entlayout_dynamic_binding(version, entry.trigger, entry.native_trigger.as_deref(), entry.rynk_trigger, decode_target)?,
+        replacement: entlayout_dynamic_binding(version, entry.replacement, entry.native_replacement.as_deref(), entry.rynk_replacement, decode_target)?,
+        native,
+        layers: entry.layers, trigger_mods: entry.trigger_mods,
+        negative_mod_mask: entry.negative_mod_mask, suppressed_mods: entry.suppressed_mods,
+        options: KeyOverrideOptionsState::from_bits(entry.options),
+    };
+    if matches!(target, NativeTarget::Rynk) && model.native.is_none() {
+        if !model.trigger.is_no() {
+            model.native = Some(crate::rynk::dynamic::fork(&model)?);
+        } else if !model.replacement.is_no() {
+            // A replacement may be picked/imported before its trigger. Native
+            // Forks can retain that disabled draft without discarding output.
+            model.native = Some(rmk_types_rynk::fork::Fork::empty());
+        }
+    }
+    if matches!(target, NativeTarget::Vial) {
+        let (trigger, replacement) = crate::rynk::dynamic::vial_key_override(&model)?;
+        model.trigger = trigger.into(); model.replacement = replacement.into(); model.native = None;
+    }
+    Ok(model)
+}
+
+fn entkey_override_fields(entry: &mut EntKeyOverrideEntry) -> [(&mut u16, &mut Option<String>, &mut Option<rmk_types_rynk::action::KeyAction>); 2] {
+    [(&mut entry.trigger, &mut entry.native_trigger, &mut entry.rynk_trigger),
+     (&mut entry.replacement, &mut entry.native_replacement, &mut entry.rynk_replacement)]
+}
+
 fn remap_entkey_override_entry(
     entry: &EntKeyOverrideEntry,
     bundle: &EntLayoutFile,
     layout: &KeyboardLayout,
     limits: EntLayoutKeycodeImportLimits,
 ) -> Option<EntKeyOverrideEntry> {
-    Some(EntKeyOverrideEntry {
-        trigger: try_map_entlayout_keycode(entry.trigger, bundle, layout, limits)?,
-        replacement: try_map_entlayout_keycode(entry.replacement, bundle, layout, limits)?,
-        layers: entry.layers,
-        trigger_mods: entry.trigger_mods,
-        negative_mod_mask: entry.negative_mod_mask,
-        suppressed_mods: entry.suppressed_mods,
-        options: entry.options,
-    })
+    let mut mapped = entry.clone();
+    for (code, native, rynk) in entkey_override_fields(&mut mapped) {
+        if native.is_none() && rynk.is_none() {
+            *code = try_map_entlayout_keycode(*code, bundle, layout, limits)?;
+        }
+    }
+    Some(mapped)
 }
 
 fn remap_entalt_repeat_entry(

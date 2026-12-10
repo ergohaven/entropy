@@ -8,7 +8,6 @@ impl EntropyApp {
     ) {
         let lang = self.app_settings.language;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-        let row_content_width = metrics.settings_row_content_width();
         let row_height = metrics.settings_row_height();
         let dropdown_width = metrics.value(220.0);
         let switch_width = metrics.value(46.0);
@@ -36,25 +35,12 @@ impl EntropyApp {
             .map(|layout| self.user_layout_option_indices(layout))
             .unwrap_or_default();
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::DisplayPresetsTitle))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(
-                        lang,
-                        crate::i18n::Key::DisplayPresetsDescription,
-                    ))
-                    .size(13.0)
-                    .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::DisplayPresetsTitle),
+            crate::i18n::tr(lang, crate::i18n::Key::DisplayPresetsDescription),
+            |ui| {
                 if display_option_indices.is_empty() {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -81,6 +67,7 @@ impl EntropyApp {
                     total_rows,
                     0.0,
                 );
+                let row_content_width = list.row_content_width;
                 let values = Self::unpack_layout_option_values(
                     &options,
                     self.layout_options_value.unwrap_or(0),
@@ -259,8 +246,8 @@ impl EntropyApp {
                         list.track_hovered,
                     );
                 }
-            });
-        });
+            },
+        );
     }
 
     pub(super) fn set_layout_option_value(&mut self, option_idx: usize, value: u32) {

@@ -1027,7 +1027,7 @@ impl EntropyApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn maybe_start_macro_write(&mut self, ctx: &egui::Context) {
         if !self.keycode_picker.macros_dirty
-            || self.keycode_picker.open
+            || self.keycode_picker.is_open()
             || self.hid_write_task_active()
             || self.keycode_picker.macro_attempted_revision
                 == Some(self.keycode_picker.macro_edit_revision)

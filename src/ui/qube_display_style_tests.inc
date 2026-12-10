@@ -207,10 +207,13 @@ fn qube_display_style_matches_frozen_module_metrics_ru_en() {
             let (reference, edges) = render(&mut app,false);
             let label=reference.iter().find(|(s,_,_)| s=="Тип модуля" || s=="Module type").expect("module type paint");
             println!("FROZEN_MODULE width={width} lang={lang:?} label={label:?} edges={edges:?}");
-            let expected_left=(width-470.0)/2.0;
+            let metrics=crate::ui_style::ResponsiveMetrics::from_ctx(&ctx);
+            let list_width=metrics.settings_page_content_width(width).min(width);
+            let expected_left=(width-list_width)/2.0;
+            let expected_row_width=metrics.settings_row_content_width_for(list_width);
             assert!((label.1.x-(expected_left+2.0)).abs()<0.1,"original reference moved");
             assert_eq!(label.2,13.0);
-            assert!(edges.iter().all(|&(left,right)| (left-expected_left).abs()<0.1 && (right-left-452.0).abs()<0.1));
+            assert!(edges.iter().all(|&(left,right)| (left-expected_left).abs()<0.1 && (right-left-expected_row_width).abs()<0.1));
             for brightness in [0,9,10,99,100] {
                 for choice in [0,1] {
                     app.module_settings.set_value(336,brightness);

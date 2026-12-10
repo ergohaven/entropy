@@ -22,25 +22,12 @@ impl EntropyApp {
             }
         };
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::AutoShiftTitle))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(
-                        lang,
-                        crate::i18n::Key::AutoShiftDescription,
-                    ))
-                    .size(13.0)
-                    .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::AutoShiftTitle),
+            crate::i18n::tr(lang, crate::i18n::Key::AutoShiftDescription),
+            |ui| {
                 if self.auto_shift_timeout.is_none() {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -70,8 +57,8 @@ impl EntropyApp {
 
                 let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
                 self.draw_auto_shift_editor_content(ui, dark, metrics);
-            });
-        });
+            },
+        );
     }
 
     fn draw_auto_shift_editor_content(

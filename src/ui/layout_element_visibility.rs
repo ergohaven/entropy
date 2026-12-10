@@ -159,7 +159,7 @@ impl EntropyApp {
             return;
         }
         self.main_menu_tab = MainMenuTab::Keyboard;
-        self.keycode_picker.open = false;
+        self.keycode_picker.reset_picker_session();
         self.selected_key = None;
         self.selected_encoder = None;
         self.hover_layer = None;
@@ -311,11 +311,11 @@ mod tests {
         ).unwrap());
         app.current_encoder_visibility_id = "vial_1111_test".to_owned();
         app.main_menu_tab = MainMenuTab::Settings;
-        app.keycode_picker.open = true;
+        app.keycode_picker.open_full_key_picker(app.keycode_picker.selected_tab);
         app.start_layout_visibility_edit();
         assert!(app.main_menu_tab == MainMenuTab::Keyboard);
         assert!(app.editing_layout_visibility);
-        assert!(!app.keycode_picker.open);
+        assert!(!app.keycode_picker.is_open());
         assert!(app.selected_key.is_none());
     }
 
@@ -446,7 +446,7 @@ mod tests {
         app.editing_layout_visibility = false;
         assert!(!app.main_layout_key_visible(&layout, &layout.keys[0]));
         assert!(!app.main_layout_encoder_visible(&layout, &layout.encoders[0]));
-        assert!(!app.keycode_picker.open);
+        assert!(!app.keycode_picker.is_open());
         assert_eq!(layout.layers[0][0].vial_keycode(), 4);
         assert_eq!(layout.encoder_layers[0][0], 2);
 
@@ -499,7 +499,7 @@ mod tests {
             )
             .drop_without_applying_deltas();
         }
-        assert!(!app.keycode_picker.open);
+        assert!(!app.keycode_picker.is_open());
     }
 
     #[test]

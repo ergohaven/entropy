@@ -138,7 +138,7 @@ impl EntropyApp {
         self.undo_stack.clear();
         self.pending_layout_undo = false;
         self.pending_layer_write = None;
-        self.keycode_picker.open = false;
+        self.keycode_picker.reset_picker_session();
         self.keycode_picker.reset_action_support();
         self.selected_key = None;
         self.selected_encoder = None;
@@ -265,7 +265,7 @@ impl EntropyApp {
         self.vial_unlock_polling = false;
         self.vial_unlock_last_poll = None;
         self.pending_layout_indicator_open_after_unlock = false;
-        self.keycode_picker.open = false;
+        self.keycode_picker.reset_picker_session();
         self.keycode_picker.reset_action_support();
         self.current_device_name.clear();
         self.current_keyboard_id = None;

@@ -66,9 +66,7 @@ pub(super) fn apply_picker_button_visuals(ui: &mut egui::Ui) {
     }
 }
 
-pub(super) fn popup_key_button_size(ui: &egui::Ui, _label: &str) -> Vec2 {
-    responsive_picker_key_size(ui.ctx())
-}
+
 
 pub(super) fn picker_keycap_button_in_rect(
     ui: &mut egui::Ui,
@@ -209,18 +207,6 @@ pub(super) fn key_picker_main_size(ctx: &egui::Context) -> Vec2 {
 
 pub(super) fn key_picker_main_content_height(picker_size: Vec2) -> f32 {
     (picker_size.y - 105.0).clamp(KEY_PICKER_MAIN_CONTENT_HEIGHT, 700.0)
-}
-
-pub(super) fn key_picker_popup_size(ctx: &egui::Context) -> Vec2 {
-    responsive_window_size(
-        ctx,
-        Vec2::new(KEY_PICKER_POPUP_WIDTH, KEY_PICKER_POPUP_HEIGHT),
-        Vec2::new(1_050.0, 760.0),
-    )
-}
-
-pub(super) fn key_picker_popup_scroll_height(popup_size: Vec2) -> f32 {
-    (popup_size.y - 130.0).clamp(KEY_PICKER_SCROLL_HEIGHT, 620.0)
 }
 
 pub(super) fn responsive_picker_element_scale(ctx: &egui::Context) -> f32 {

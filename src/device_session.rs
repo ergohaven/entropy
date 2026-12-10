@@ -328,41 +328,42 @@ impl DeviceSession {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn set_key_override(
-        &self,
-        idx: u8,
-        trigger: u16,
-        replacement: u16,
-        layers: u16,
-        trigger_mods: u8,
-        negative_mod_mask: u8,
-        suppressed_mods: u8,
-        options: u8,
-    ) -> Result<()> {
+    pub(crate) fn get_key_override_entry(&self, idx: u8) -> Result<crate::app::KeyOverrideEntry> {
         match self {
-            Self::Vial(hid) => hid.set_key_override(
-                idx,
-                trigger,
-                replacement,
-                layers,
-                trigger_mods,
-                negative_mod_mask,
-                suppressed_mods,
-                options,
-            ),
-            Self::Rynk(session) => session.set_key_override(
-                idx,
-                &crate::app::KeyOverrideEntry {
-                    trigger,
-                    replacement,
-                    layers,
-                    trigger_mods,
-                    negative_mod_mask,
-                    suppressed_mods,
+            Self::Vial(hid) => {
+                let (trigger, replacement, layers, trigger_mods, negative_mod_mask, suppressed_mods, options) = hid.get_key_override(idx)?;
+                Ok(crate::app::KeyOverrideEntry {
+                    trigger: trigger.into(), replacement: replacement.into(), native: None,
+                    layers, trigger_mods, negative_mod_mask, suppressed_mods,
                     options: crate::app::KeyOverrideOptionsState::from_bits(options),
-                },
-            ),
+                })
+            }
+            Self::Rynk(session) => session.get_key_override_entry(idx),
+        }
+    }
+
+    /// Run for every rewritten entry before the first SET in a batch.
+    pub(crate) fn preflight_key_override(&self, idx: u8, entry: &crate::app::KeyOverrideEntry) -> Result<()> {
+        match self {
+            Self::Vial(hid) => {
+                let (trigger, replacement) = crate::rynk::dynamic::vial_key_override(entry)?;
+                hid.validate_vial_magic_keycode(trigger)?;
+                hid.validate_vial_magic_keycode(replacement)?;
+                Ok(())
+            }
+            Self::Rynk(session) => session.preflight_key_override(idx, entry),
+        }
+    }
+
+    pub(crate) fn set_key_override(&self, idx: u8, entry: &crate::app::KeyOverrideEntry) -> Result<()> {
+        self.preflight_key_override(idx, entry)?;
+        match self {
+            Self::Vial(hid) => {
+                let (trigger, replacement) = crate::rynk::dynamic::vial_key_override(entry)?;
+                hid.set_key_override(idx, trigger, replacement, entry.layers, entry.trigger_mods,
+                    entry.negative_mod_mask, entry.suppressed_mods, entry.options.bits())
+            }
+            Self::Rynk(session) => session.set_key_override(idx, entry),
         }
     }
 

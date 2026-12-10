@@ -9,142 +9,35 @@ struct OneShotModifierChoice {
 }
 
 fn mod_tap_choices(lgui: &str) -> Vec<(String, u16, Option<u16>, String)> {
-    vec![
-        (
-            picker_mod_tap_label(0x2100),
-            0x2100,
-            Some(0x3100),
-            "Ctrl".into(),
-        ),
-        (
-            picker_mod_tap_label(0x2200),
-            0x2200,
-            Some(0x3200),
-            "Shift".into(),
-        ),
-        (
-            picker_mod_tap_label(0x2400),
-            0x2400,
-            Some(0x3400),
-            "Alt".into(),
-        ),
-        (
-            picker_mod_tap_label(0x2800),
-            0x2800,
-            Some(0x3800),
-            lgui.to_string(),
-        ),
-        (
-            picker_mod_tap_label(0x2300),
-            0x2300,
-            None,
-            "Ctrl+Shift".into(),
-        ),
-        (
-            picker_mod_tap_label(0x2500),
-            0x2500,
-            None,
-            "Ctrl+Alt".into(),
-        ),
-        (
-            picker_mod_tap_label(0x2900),
-            0x2900,
-            None,
-            format!("Ctrl+{lgui}"),
-        ),
-        (
-            picker_mod_tap_label(0x2600),
-            0x2600,
-            None,
-            "Shift+Alt (LSA)".into(),
-        ),
-        (
-            picker_mod_tap_label(0x2700),
-            0x2700,
-            None,
-            "Meh (Ctrl+Shift+Alt)".into(),
-        ),
-        (
-            picker_mod_tap_label(0x2A00),
-            0x2A00,
-            None,
-            format!("Shift+{lgui}"),
-        ),
-        (
-            picker_mod_tap_label(0x2F00),
-            0x2F00,
-            None,
-            format!("Hyper (Ctrl+Shift+Alt+{})", gui_mod_name()),
-        ),
-    ]
+    super::keycode_picker_constructors::modifier_mask_pairs()
+        .map(|(left, right)| {
+            let left_value = 0x2000 | (left << 8);
+            (
+                picker_mod_tap_label(left_value),
+                left_value,
+                Some(0x2000 | (right << 8)),
+                super::keycode_picker_constructors::modifier_name(left, lgui),
+            )
+        })
+        .collect()
 }
 
 fn one_shot_modifier_choices(gui_label: &str, gui_mod_name: &str) -> Vec<OneShotModifierChoice> {
-    vec![
-        OneShotModifierChoice {
-            label: "OSM\nCtrl".into(),
-            left_value: 0x52A1,
-            right_value: Some(0x52B1),
-            mod_name: "Ctrl".into(),
-        },
-        OneShotModifierChoice {
-            label: "OSM\nShift".into(),
-            left_value: 0x52A2,
-            right_value: Some(0x52B2),
-            mod_name: "Shift".into(),
-        },
-        OneShotModifierChoice {
-            label: "OSM\nAlt".into(),
-            left_value: 0x52A4,
-            right_value: Some(0x52B4),
-            mod_name: "Alt".into(),
-        },
-        OneShotModifierChoice {
-            label: format!("OSM\n{gui_label}"),
-            left_value: 0x52A8,
-            right_value: Some(0x52B8),
-            mod_name: gui_label.to_owned(),
-        },
-        OneShotModifierChoice {
-            label: "OSM\nC+S".into(),
-            left_value: 0x52A3,
-            right_value: Some(0x52B3),
-            mod_name: "Ctrl+Shift".into(),
-        },
-        OneShotModifierChoice {
-            label: "OSM\nC+A".into(),
-            left_value: 0x52A5,
-            right_value: Some(0x52B5),
-            mod_name: "Ctrl+Alt".into(),
-        },
-        OneShotModifierChoice {
-            label: "OSM\nS+A".into(),
-            left_value: 0x52A6,
-            right_value: Some(0x52B6),
-            mod_name: "Shift+Alt".into(),
-        },
-        OneShotModifierChoice {
-            label: format!("OSM\nS+{gui_label}"),
-            left_value: 0x52AA,
-            right_value: Some(0x52BA),
-            mod_name: format!("Shift+{gui_label}"),
-        },
-        OneShotModifierChoice {
-            label: "OSM\nMeh".into(),
-            left_value: 0x52A7,
-            right_value: None,
-            mod_name: "Meh (Ctrl+Shift+Alt)".into(),
-        },
-        OneShotModifierChoice {
-            label: "OSM\nHyper".into(),
-            left_value: 0x52AF,
-            right_value: None,
-            mod_name: format!("Hyper (Ctrl+Shift+Alt+{gui_mod_name})"),
-        },
-    ]
+    super::keycode_picker_constructors::modifier_mask_pairs()
+        .map(|(left, right)| OneShotModifierChoice {
+            label: super::keycode_picker_constructors::one_shot_modifier_label(left, gui_label),
+            left_value: 0x52A0 | left,
+            right_value: Some(0x52A0 | right),
+            mod_name: super::keycode_picker_constructors::modifier_name(
+                left,
+                if left == 0x0F { gui_mod_name } else { gui_label },
+            ),
+        })
+        .collect()
 }
 
-/// Universal Symbols controls and punctuation (native RMK actions).
+/// Shared Universal Symbols catalog. Context admission projects native actions
+/// to codec-specific aliases only where the destination requires them.
 pub(super) fn universal_symbol_rows(
     language: crate::i18n::Language,
     supports_numero: bool,
@@ -260,24 +153,6 @@ impl KeycodePicker {
         }
     }
 
-    pub(super) fn has_visible_custom_keycodes(&self) -> bool {
-        self.custom_keycodes
-            .iter()
-            .any(|(name, label, title, value)| {
-                self.picker_value_supported(*value)
-                    && self.custom_keycode_tab(name, label, title) == KeycodeTab::Custom
-            })
-    }
-
-    pub(super) fn has_visible_bluetooth_keycodes(&self) -> bool {
-        self.custom_keycodes
-            .iter()
-            .any(|(name, label, title, value)| {
-                self.picker_value_supported(*value)
-                    && is_bluetooth_custom_keycode(name, label, title)
-            })
-    }
-
     /// Device-defined keycodes, retaining their original Vial binding values.
     pub(super) fn custom_keycode_rows(&self, bluetooth: bool) -> Vec<PickerRow> {
         let tab = if bluetooth {
@@ -367,78 +242,8 @@ impl KeycodePicker {
                     row
                 }
             })
+            .filter_map(|row| self.picker_row_in_context(row))
             .collect()
-    }
-
-    /// Custom keycodes as a section inside another chooser (e.g. the Tap
-    /// Dance key picker). Returns the picked keycode.
-    pub(super) fn show_custom_keycode_choice_section(&self, ui: &mut egui::Ui) -> Option<u16> {
-        for (tab, heading) in [
-            (
-                KeycodeTab::Modifiers,
-                tr_picker(self.language, "key_picker.section_layers"),
-            ),
-            (
-                KeycodeTab::Custom,
-                tr_picker(self.language, "key_picker.section_custom_keycodes"),
-            ),
-            (
-                KeycodeTab::UniversalSymbols,
-                tr_picker(self.language, "key_picker.section_universal_symbols"),
-            ),
-            (
-                KeycodeTab::Special,
-                crate::i18n::tr_catalog(self.language, "key_picker_text.international"),
-            ),
-        ] {
-            if let Some(value) = self.show_device_keycode_tab_choice_section(ui, tab, heading) {
-                return Some(value);
-            }
-        }
-        None
-    }
-
-    pub(super) fn show_device_keycode_choice_section(
-        &self,
-        ui: &mut egui::Ui,
-        bluetooth: bool,
-    ) -> Option<u16> {
-        self.show_device_keycode_tab_choice_section(
-            ui,
-            if bluetooth {
-                KeycodeTab::Bluetooth
-            } else {
-                KeycodeTab::Custom
-            },
-            tr_picker(
-                self.language,
-                if bluetooth {
-                    "key_picker.tab_bluetooth"
-                } else {
-                    "key_picker.section_custom_keycodes"
-                },
-            ),
-        )
-    }
-
-    fn show_device_keycode_tab_choice_section(
-        &self,
-        ui: &mut egui::Ui,
-        tab: KeycodeTab,
-        heading: &'static str,
-    ) -> Option<u16> {
-        let rows = self.device_keycode_rows(tab, "");
-        if rows.is_empty() {
-            return None;
-        }
-        ui.add_space(2.0);
-        show_section_heading(ui, heading);
-        let picked = show_row_grid(ui, &rows);
-        ui.add_space(8.0);
-        match picked {
-            Some(PickerAction::Assign(crate::keyboard::KeyBinding::Vial(value))) => Some(value),
-            _ => None,
-        }
     }
 
     /// Keycodes from the shared table that belong to the tab.
@@ -446,49 +251,30 @@ impl KeycodePicker {
         KEYCODES
             .iter()
             .filter(|kc| tab.vial_matches(kc) && self.vial_keycode_supported(kc))
-            .map(|kc| self.table_keycode_row(tab, "", kc.value))
+            .filter_map(|kc| self.picker_row_in_context(self.table_keycode_row(tab, "", kc.value)))
             .collect()
     }
 
     /// Layer actions. Each opens the layer chooser for its operation.
     pub(super) fn layer_rows(&self, tab: KeycodeTab) -> Vec<PickerRow> {
         let section = tr_picker(self.language, "key_picker.section_layers");
-        let ops: [(u16, &'static str, &'static str); 6] = [
-            (0x5220, "MO", "Hold to activate, release to return"),
-            (0x5260, "TG", "Tap to toggle on/off"),
-            (0x5280, "OSL", "Active for next keypress only"),
-            (0x52C0, "TT", "Hold = MO, tap = toggle"),
-            (0x5200, "TO", "Switch and stay on this layer"),
-            (0x5240, "DF", "Set as permanent base layer"),
-        ];
-        let mut rows: Vec<PickerRow> = ops
-            .iter()
-            .map(|(base, op, hint)| {
-                PickerRow::new(
-                    tab,
-                    section,
-                    format!("Layer\n{op}"),
-                    crate::i18n::tr_catalog(self.language, hint),
-                    PickerAction::PickLayer(*base),
-                )
-                .with_aliases(*op)
-            })
-            .collect();
-        rows.push(
+        let mut rows: Vec<_> = crate::action_support::LAYER_OPERATIONS.iter().map(|op| {
             PickerRow::new(
-                tab,
-                section,
-                "Layer\nLT",
-                crate::i18n::tr_catalog(
-                    self.language,
-                    "key_picker_text.hold_activate_layer_tap_keycode_set_key_via_right_click_afterwards",
-                ),
-                PickerAction::PickLayer(0x4000),
-            )
-            .with_aliases("LT layer tap"),
-        );
-        // Advertised layer actions share this section, the search rows and
-        // nested chooser, without inventing a code or another write path.
+                tab, section, format!("Layer\n{}", op.name),
+                crate::i18n::tr_catalog(self.language, op.hint),
+                PickerAction::PickLayer(op.base),
+            ).with_aliases(op.name)
+        }).collect();
+        for (left, right) in keycode_picker_constructors::modifier_mask_pairs() {
+            let name = picker_modifier_label_from_bits(left);
+            let row = PickerRow::new(
+                tab, section, format!("LM\n{name}"),
+                tr_picker(self.language, "key_picker.layer_mod_tooltip"),
+                PickerAction::PickLayer(0x5000 | left),
+            ).with_secondary(PickerAction::PickLayer(0x5000 | right))
+                .with_aliases(format!("LM Layer Mod {}", keycode_picker_constructors::modifier_aliases(left, gui_label(false))));
+            rows.push(row);
+        }
         rows.extend(self.device_keycode_rows(tab, section));
         rows
     }
@@ -503,12 +289,14 @@ impl KeycodePicker {
         let mut rows = Vec::new();
 
         let plain_section = tr_picker(lang, "key_picker.section_plain_modifiers");
-        for (label, left_value, right_value, mod_name) in [
-            ("Ctrl", 0x00E0_u16, 0x00E4_u16, "Ctrl"),
-            ("Shift", 0x00E1, 0x00E5, "Shift"),
-            ("Alt", 0x00E2, 0x00E6, "Alt"),
-            (gui, 0x00E3, 0x00E7, gui),
-        ] {
+        for (index, (_, label, _, _)) in
+            super::keycode_picker_constructors::primitive_modifiers(gui)
+                .into_iter()
+                .enumerate()
+        {
+            let left_value = 0x00E0 + index as u16;
+            let right_value = 0x00E4 + index as u16;
+            let mod_name = label;
             if !self.picker_value_supported(left_value) && !self.picker_value_supported(right_value)
             {
                 continue;
@@ -534,7 +322,7 @@ impl KeycodePicker {
         rows.extend(self.layer_rows(tab));
 
         let mod_key_section = tr_picker(lang, "key_picker.section_mod_key");
-        for choice in mod_key_choices(false) {
+        for choice in mod_key_choices() {
             let tooltip = mod_combo_tooltip(&choice.mod_name, choice.right_value.is_some());
             let mut row = PickerRow::new(
                 tab,
@@ -543,7 +331,11 @@ impl KeycodePicker {
                 crate::i18n::tr_text(lang, &tooltip),
                 PickerAction::PickModKey(choice.left_value),
             )
-            .with_aliases(format!("Mod+Key {}", choice.mod_name));
+            .with_aliases(format!("Mod+Key {}", choice.mod_name))
+            .with_aliases(super::keycode_picker_constructors::modifier_aliases(
+                choice.left_value >> 8,
+                gui,
+            ));
             if let Some(right_value) = choice.right_value {
                 row = row.with_secondary(PickerAction::PickModKey(right_value));
             }
@@ -560,7 +352,11 @@ impl KeycodePicker {
                 crate::i18n::tr_text(lang, &tooltip),
                 PickerAction::PickModTap(left_value),
             )
-            .with_aliases(format!("Mod-Tap MT {mod_name}"));
+            .with_aliases(format!("Mod-Tap MT {mod_name}"))
+            .with_aliases(super::keycode_picker_constructors::modifier_aliases(
+                (left_value >> 8) & 0x1F,
+                gui,
+            ));
             if let Some(right_value) = right_value {
                 row = row.with_secondary(PickerAction::PickModTap(right_value));
             }
@@ -578,7 +374,11 @@ impl KeycodePicker {
                     choice.label,
                     crate::i18n::tr_text(lang, &tooltip),
                 )
-                .with_aliases(format!("One-Shot OSM {}", choice.mod_name));
+                .with_aliases(format!("One-Shot OSM {}", choice.mod_name))
+                .with_aliases(super::keycode_picker_constructors::modifier_aliases(
+                    choice.left_value & 0x1F,
+                    gui,
+                ));
             if let Some(right_value) = choice.right_value {
                 row = row.with_secondary(PickerAction::Assign(crate::keyboard::KeyBinding::Vial(
                     right_value,
@@ -612,10 +412,11 @@ mod tests {
                 vec!["LPREV", "LNEXT"],
             ] {
                 let mut picker = KeycodePicker::default();
+                picker.open_full_key_picker(KeycodeTab::Basic);
                 picker.action_firmware = firmware;
                 picker.rynk_board = firmware == FirmwareFamily::Rynk;
                 picker.supports_rmk_native_key_actions = firmware != FirmwareFamily::Qmk;
-                picker.rmk_native_key_actions_allowed_for_target = true;
+                picker.set_native_endpoint_permission(true);
                 picker.layer_count = 16;
                 // Firmware slot order and index must not dictate display order.
                 // RMK's Vial decoder accepts only USER00..63; QMK's descriptor
@@ -728,11 +529,12 @@ mod tests {
             FirmwareFamily::Rynk,
         ] {
             let mut picker = KeycodePicker::default();
+            picker.open_full_key_picker(KeycodeTab::Basic);
             picker.action_firmware = firmware;
             picker.rynk_board = firmware == FirmwareFamily::Rynk;
             let native_rmk = matches!(firmware, FirmwareFamily::Rmk | FirmwareFamily::Rynk);
             picker.supports_rmk_native_key_actions = native_rmk;
-            picker.rmk_native_key_actions_allowed_for_target = true;
+            picker.set_native_endpoint_permission(true);
             picker.custom_keycodes = ["LG_WORD", "LG_MOD", "LG_STORE", "LG_REVERT", "RESERVED"]
                 .into_iter()
                 .enumerate()
@@ -824,7 +626,7 @@ mod tests {
                 .find(|(_, left_value, _, _)| *left_value == value)
                 .expect("GUI Mod-Tap chord should be exposed in the picker");
 
-            assert_eq!(*right_value, None);
+            assert_eq!(*right_value, Some(value | 0x1000));
             assert_eq!(
                 label,
                 &format!("Hold {modifier}+{}/key", crate::keycode::gui_sym())

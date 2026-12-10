@@ -328,7 +328,7 @@ Repeat"
         }
 
         let international = crate::i18n::tr_catalog(lang, "key_picker_text.international");
-        if self.universal_russian_letters_available() {
+        if self.context_universal_letters_available() {
             rows.extend(universal_russian_letter_rows(lang, tab, international, self.supports_extended_russian_letters));
         }
         rows.extend(self.device_keycode_rows(tab, international));
@@ -407,6 +407,7 @@ mod layout_tests {
             },
             |ui| {
                 let mut picker = KeycodePicker::default();
+                picker.open_full_key_picker(KeycodeTab::Basic);
                 for tab in [KeycodeTab::Custom, KeycodeTab::Bluetooth] {
                     picker.selected_tab = tab;
                     widths.push(picker.tab_content_width(ui));

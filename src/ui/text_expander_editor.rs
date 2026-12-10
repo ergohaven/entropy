@@ -1,4 +1,5 @@
 use super::*;
+use super::text_expander_settings_ui::{text_expander_page_rows, TextExpanderPageRow};
 
 fn text_width_for_font(ui: &egui::Ui, text: &str, font_id: &FontId) -> f32 {
     ui.fonts_mut(|fonts| {
@@ -51,25 +52,35 @@ impl EntropyApp {
         let switch_size = metrics.size(46.0, 24.0);
         let switch_width = metrics.value(46.0);
         let tooltip = |text: &'static str| (!suppress_tooltips).then_some(text);
-        let setup_rows = text_expander_setup_row_count();
+        let rows = text_expander_page_rows(self.app_settings.text_expansion_rules.len());
 
         for visible_row_idx in row_range {
-            if visible_row_idx < setup_rows {
-                #[cfg(not(target_os = "windows"))]
-                self.draw_text_expander_setup_row(
-                    visible_row_idx,
-                    ui,
-                    content_width,
-                    row_height,
-                    metrics,
-                    lang,
-                    suppress_tooltips,
-                );
+            let Some(page_row) = rows.get(visible_row_idx).copied() else {
                 continue;
+            };
+            match page_row {
+                TextExpanderPageRow::Group(key) => {
+                    let heading = crate::ui_style::settings_list_group_heading(
+                        ui, content_width, row_height, crate::i18n::tr_catalog(lang, key),
+                    );
+                    if key == "text_expander.rules_group" && !suppress_tooltips {
+                        heading.on_hover_text(crate::i18n::tr_catalog(lang, "text_expander.quick_help"));
+                    }
+                    continue;
+                }
+                TextExpanderPageRow::Setup(index) => {
+                    #[cfg(not(target_os = "windows"))]
+                    self.draw_text_expander_setup_row(
+                        index, ui, content_width, row_height, metrics, lang, suppress_tooltips,
+                    );
+                    #[cfg(target_os = "windows")]
+                    let _ = index;
+                    continue;
+                }
+                _ => {}
             }
-            let row_idx = visible_row_idx - setup_rows;
 
-            if row_idx == 0 {
+            if page_row == TextExpanderPageRow::Enabled {
                 let mut enabled = self.app_settings.text_expander_enabled;
                 crate::ui_style::settings_list_row_with_tooltip(
                     ui,
@@ -98,7 +109,7 @@ impl EntropyApp {
                 continue;
             }
 
-            if row_idx == 1 {
+            if page_row == TextExpanderPageRow::ExcludedApplications {
                 let blacklist_entries =
                     parse_text_expander_blacklist(&self.app_settings.text_expander_app_blacklist);
                 let window_candidates = self.text_expander_window_candidates(&blacklist_entries);
@@ -503,7 +514,7 @@ impl EntropyApp {
                 continue;
             }
 
-            if row_idx == 2 {
+            if page_row == TextExpanderPageRow::RulesFolder {
                 let button_width = metrics.value(118.0);
                 crate::ui_style::settings_list_row_with_tooltip(
                     ui,
@@ -520,7 +531,7 @@ impl EntropyApp {
                         if crate::ui_style::modern_button(
                             ui,
                             crate::i18n::tr_catalog(lang, "text_expander.open_rules_file"),
-                            metrics.size(button_width, metrics.settings_control_height()),
+                            egui::vec2(button_width, metrics.settings_control_height()),
                             true,
                         )
                         .clicked()
@@ -532,7 +543,7 @@ impl EntropyApp {
                 continue;
             }
 
-            if row_idx == 3 {
+            if page_row == TextExpanderPageRow::ExtraFiles {
                 let control_width = metrics.value(250.0);
                 let mut add_file: Option<String> = None;
                 let mut remove_file: Option<usize> = None;
@@ -953,9 +964,7 @@ impl EntropyApp {
                 continue;
             }
 
-            let rules_start_row = 4;
-            let idx = row_idx - rules_start_row;
-            if self.app_settings.text_expansion_rules.is_empty() {
+            if page_row == TextExpanderPageRow::EmptyRules {
                 let control_width = metrics.value(250.0);
                 crate::ui_style::settings_list_row_with_tooltip(
                     ui,
@@ -981,6 +990,9 @@ impl EntropyApp {
                 );
                 continue;
             }
+            let TextExpanderPageRow::Rule(idx) = page_row else {
+                continue;
+            };
             let Some(original_rule) = self.app_settings.text_expansion_rules.get(idx).cloned()
             else {
                 continue;
@@ -989,7 +1001,6 @@ impl EntropyApp {
             let mut delete_rule = false;
             let mut edit_rule = None;
             let mut changed = false;
-            let mut should_flush_save = false;
             let issue = self.text_expander_rule_issue(idx, &rule);
             let label = format!(
                 "{}{} {}",
@@ -997,7 +1008,9 @@ impl EntropyApp {
                 crate::i18n::tr_catalog(lang, "text_expander.rule_label"),
                 idx + 1
             );
-            let control_width = metrics.value(344.0);
+            // The rule's text gets the available column space, not a fixed
+            // compact slot that leaves long replacements needlessly clipped.
+            let control_width = (content_width - metrics.value(104.0)).max(0.0);
             let rule_tooltip = issue
                 .map(|key| crate::i18n::tr_catalog(lang, key))
                 .unwrap_or_else(|| crate::i18n::tr_catalog(lang, "text_expander.rule_tooltip"));
@@ -1013,9 +1026,8 @@ impl EntropyApp {
                     let control_rect = ui.max_rect();
                     let field_height = metrics.settings_control_height();
                     let switch_size = metrics.size(34.0, 20.0);
-                    let trigger_width = metrics.value(82.0);
-                    let delete_size = metrics.size(30.0, field_height);
-                    let emoji_size = metrics.size(30.0, field_height);
+                    let trigger_width = metrics.value(100.0).min(control_width * 0.28);
+                    let delete_size = egui::vec2(metrics.value(30.0), field_height);
                     let gap = metrics.value(8.0);
                     let switch_gap = metrics.value(8.0);
                     let replacement_width = (control_width
@@ -1023,11 +1035,9 @@ impl EntropyApp {
                         - switch_gap
                         - trigger_width
                         - gap
-                        - emoji_size.x
-                        - gap
                         - delete_size.x
                         - gap)
-                        .max(metrics.value(120.0));
+                        .max(0.0);
                     let top = control_rect.center().y - field_height / 2.0;
                     let switch_top = control_rect.center().y - switch_size.y / 2.0;
                     let mut x = control_rect.left();
@@ -1044,8 +1054,6 @@ impl EntropyApp {
                         egui::pos2(x, top),
                         egui::vec2(replacement_width, field_height),
                     );
-                    x += replacement_width + gap;
-                    let emoji_rect = egui::Rect::from_min_size(egui::pos2(x, top), emoji_size);
                     let delete_rect = egui::Rect::from_min_size(
                         egui::pos2(control_rect.right() - delete_size.x, top),
                         delete_size,
@@ -1059,7 +1067,7 @@ impl EntropyApp {
                             ("text_expander_rule_enabled", idx),
                             &mut rule_enabled,
                             switch_size,
-                        ));
+                        ).on_hover_text(crate::i18n::tr_catalog(lang, "text_expander.rule_enabled_tooltip")));
                     });
                     if switch_resp.is_some_and(|resp| resp.changed()) {
                         rule.enabled = rule_enabled;
@@ -1113,64 +1121,12 @@ impl EntropyApp {
                         }
                     }
 
-                    let popup_id = ui.make_persistent_id(("text_expander_emoji_popup", idx));
-                    let mut emoji_resp = None;
-                    crate::ui_style::allocate_ui_at_rect(ui, emoji_rect, |ui| {
-                        emoji_resp = Some(
-                            super::text_expander_emoji::monochrome_emoji_picker_button(
-                                ui, emoji_size,
-                            )
-                            .on_hover_text(crate::i18n::tr_catalog(
-                                lang,
-                                "text_expander.emoji_button_tooltip",
-                            )),
-                        );
-                    });
-                    if let Some(emoji_resp) = emoji_resp {
-                        if emoji_resp.clicked() {
-                            let char_count = rule.replacement.chars().count();
-                            self.text_expander_emoji_target = Some((idx, char_count, char_count));
-                            if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
-                                self.text_expander_emoji_search.clear();
-                            }
-                            egui::Popup::toggle_id(ui.ctx(), popup_id);
-                        }
-
-                        if let Some(emoji) =
-                            super::text_expander_emoji::show_text_expander_emoji_popup(
-                                ui,
-                                popup_id,
-                                &emoji_resp,
-                                &mut self.text_expander_emoji_search,
-                                &mut self.text_expander_emoji_group,
-                                lang,
-                                metrics.scale,
-                            )
-                        {
-                            let (start, end) = self
-                                .text_expander_emoji_target
-                                .filter(|(rule_idx, _, _)| *rule_idx == idx)
-                                .map(|(_, start, end)| (start, end))
-                                .unwrap_or_else(|| {
-                                    let end = rule.replacement.chars().count();
-                                    (end, end)
-                                });
-                            super::text_expander_emoji::insert_emoji_at_char_range(
-                                &mut rule.replacement,
-                                start,
-                                end,
-                                emoji,
-                            );
-                            self.text_expander_emoji_target = None;
-                            changed = true;
-                            should_flush_save = true;
-                        }
-                    }
-
                     let mut delete_clicked = false;
                     crate::ui_style::allocate_ui_at_rect(ui, delete_rect, |ui| {
                         delete_clicked =
-                            crate::ui_style::modern_button(ui, "×", delete_size, true).clicked();
+                            crate::ui_style::modern_row_action_button(ui, "×", delete_size, true)
+                                .on_hover_text(crate::i18n::tr_catalog(lang, "text_expander.delete_rule_tooltip"))
+                                .clicked();
                     });
                     if delete_clicked {
                         delete_rule = true;
@@ -1200,9 +1156,6 @@ impl EntropyApp {
                     *stored_rule = rule;
                 }
                 self.queue_text_expander_settings_save();
-                if should_flush_save {
-                    self.flush_pending_text_expander_settings();
-                }
             }
         }
     }

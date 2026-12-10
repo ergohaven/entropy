@@ -113,7 +113,7 @@ impl EntropyApp {
         let revision = self.combo_edit_revision;
         let Some(plan) = super::app_lifecycle::combo_write_lifecycle_plan(
             self.combo_dirty,
-            self.keycode_picker.open,
+            self.keycode_picker.is_open(),
             &self.combo_entries,
             &self.combo_synced_entries,
         ) else {

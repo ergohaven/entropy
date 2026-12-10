@@ -104,6 +104,7 @@ impl EntropyApp {
         let mut view = KeycodePicker::default();
         view.language = self.app_settings.language;
         view.action_firmware = caps.firmware;
+        view.action_evidence = caps.action_evidence;
         view.rynk_board = source.rynk_board;
         view.supports_rgb = caps.rgb;
         view.lighting_backend = caps.lighting;

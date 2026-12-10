@@ -7,28 +7,14 @@ impl EntropyApp {
         content_rect: egui::Rect,
     ) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::MouseKeysTitle))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(
-                        lang,
-                        crate::i18n::Key::MouseKeysDescription,
-                    ))
-                    .size(13.0)
-                    .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::MouseKeysTitle),
+            crate::i18n::tr(lang, crate::i18n::Key::MouseKeysDescription),
+            |ui| {
                 if !self.mouse_keys_settings.supported {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -69,8 +55,8 @@ impl EntropyApp {
                         list.track_hovered,
                     );
                 }
-            });
-        });
+            },
+        );
     }
 
     fn write_mouse_keys_setting(&mut self, qsid: u16, value: u16) {

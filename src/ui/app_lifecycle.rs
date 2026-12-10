@@ -199,7 +199,7 @@ impl EntropyApp {
         self.application_categories_open
             || self.application_picker_open
             || self.text_expander_rule_editor.is_some()
-            || self.keycode_picker.open
+            || self.keycode_picker.has_open_modal()
             || self.unlock_open
             || self.vial_unlock_polling
             || self.close_to_tray_prompt_open
@@ -211,7 +211,7 @@ impl EntropyApp {
     }
 
     fn maybe_open_macro_unlock_preflight(&mut self) {
-        if !self.keycode_picker.open || self.keycode_picker.selected_tab != KeycodeTab::Macro {
+        if !self.keycode_picker.is_open() || self.keycode_picker.selected_tab != KeycodeTab::Macro {
             self.macro_auto_unlock_cancelled = false;
             return;
         }
@@ -281,7 +281,7 @@ impl EntropyApp {
         let hid_write_task_active = false;
 
         if self.combo_term_dirty
-            && !self.keycode_picker.open
+            && !self.keycode_picker.is_open()
             && !active_hid_is_bluetooth
             && !hid_write_task_active
         {
@@ -337,7 +337,7 @@ impl EntropyApp {
             && !self.vial_unlock_polling
             && should_write_dynamic_entries(
                 self.keycode_picker.tap_dance_dirty,
-                self.keycode_picker.open,
+                self.keycode_picker.is_open(),
                 active_hid_is_bluetooth,
                 hid_write_task_active,
             )
@@ -1411,7 +1411,7 @@ mod tests {
             .unwrap(),
         );
         app.vial_unlocked = Some(false);
-        app.keycode_picker.open = true;
+        app.keycode_picker.open_full_key_picker(app.keycode_picker.selected_tab);
         app.keycode_picker.selected_tab = KeycodeTab::Macro;
 
         app.maybe_open_macro_unlock_preflight();
@@ -1421,13 +1421,13 @@ mod tests {
         app.maybe_open_macro_unlock_preflight();
         assert!(!app.unlock_open);
 
-        app.keycode_picker.open = false;
+        app.keycode_picker.reset_picker_session();
         app.maybe_open_macro_unlock_preflight();
         app.keycode_picker.macros_dirty = true;
         app.maybe_start_macro_write(&egui::Context::default());
         assert!(!app.unlock_open);
         assert!(app.keycode_picker.macros_dirty);
-        app.keycode_picker.open = true;
+        app.keycode_picker.open_full_key_picker(app.keycode_picker.selected_tab);
         app.maybe_open_macro_unlock_preflight();
         assert!(app.unlock_open);
     }
@@ -1773,7 +1773,7 @@ mod tests {
 
         app.apply_picker_results(&ctx);
         assert_eq!(app.keycode_picker.result, Some(0x0004.into()));
-        assert_eq!(app.key_override_entries[0].trigger, 0);
+        assert_eq!(app.key_override_entries[0].trigger, crate::keyboard::KeyBinding::Vial(0));
 
         app.app_settings.minimize_to_tray_on_close = false;
         app.app_settings.close_to_tray_behavior = CloseToTrayBehavior::Close;
@@ -1831,10 +1831,10 @@ mod tests {
         assert!(app.hid_device.is_some());
 
         app.apply_picker_results(&ctx);
-        assert_eq!(app.key_override_entries[0].trigger, 0x0004);
+        assert_eq!(app.key_override_entries[0].trigger, crate::keyboard::KeyBinding::Vial(0x0004));
         assert!(app.keycode_picker.result.is_none());
         app.apply_picker_results(&ctx);
-        assert_eq!(app.key_override_entries[0].trigger, 0x0004);
+        assert_eq!(app.key_override_entries[0].trigger, crate::keyboard::KeyBinding::Vial(0x0004));
         app.flush_pending_key_override_writes();
 
         let first_close_output =
@@ -2260,7 +2260,7 @@ mod tests {
         let (mut app, ctx, _) = app_with_a_macro_edit_queued();
         app.linux_hidden_to_tray = true;
         // Hidden with the picker still open: the edit waits for it to close.
-        app.keycode_picker.open = true;
+        app.keycode_picker.open_full_key_picker(app.keycode_picker.selected_tab);
         assert!(app.defer_exit_until_hid_write_returns(&ctx));
 
         let mut commands = Vec::new();
@@ -2417,7 +2417,7 @@ impl eframe::App for EntropyApp {
         self.apply_picker_results(ctx);
 
         // Deselect key when picker is closed without choosing
-        if !self.keycode_picker.open
+        if !self.keycode_picker.is_open()
             && (self.selected_key.is_some() || self.selected_encoder.is_some())
             && self.keycode_picker.result.is_none()
         {
@@ -2859,19 +2859,19 @@ impl eframe::App for EntropyApp {
         }
 
         if self.combo_pick_target.is_some()
-            && !self.keycode_picker.open
+            && !self.keycode_picker.is_open()
             && self.keycode_picker.result.is_none()
         {
             self.combo_pick_target = None;
         }
         if self.key_override_pick_target.is_some()
-            && !self.keycode_picker.open
+            && !self.keycode_picker.is_open()
             && self.keycode_picker.result.is_none()
         {
             self.key_override_pick_target = None;
         }
         if self.alt_repeat_pick_target.is_some()
-            && !self.keycode_picker.open
+            && !self.keycode_picker.is_open()
             && self.keycode_picker.result.is_none()
         {
             self.alt_repeat_pick_target = None;
@@ -2897,7 +2897,7 @@ impl eframe::App for EntropyApp {
         let hid_write_task_active = false;
 
         if self.combo_term_dirty
-            && !self.keycode_picker.open
+            && !self.keycode_picker.is_open()
             && !active_hid_is_bluetooth
             && !hid_write_task_active
         {
@@ -2953,7 +2953,7 @@ impl eframe::App for EntropyApp {
             && !self.vial_unlock_polling
             && should_write_dynamic_entries(
                 self.keycode_picker.tap_dance_dirty,
-                self.keycode_picker.open,
+                self.keycode_picker.is_open(),
                 active_hid_is_bluetooth,
                 hid_write_task_active,
             )
@@ -3086,7 +3086,7 @@ impl eframe::App for EntropyApp {
         // Right-click anywhere = pop back one step (only if NOT hovering a layer key and not handled by key)
         if !settings_page_navigation_handled
             && !self.jump_back_stack.is_empty()
-            && !self.keycode_picker.open
+            && !self.keycode_picker.is_open()
             && !self.secondary_click_handled
         {
             let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));

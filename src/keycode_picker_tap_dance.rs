@@ -5,9 +5,9 @@ impl KeycodePicker {
         if (slot as usize) >= self.tap_dance_entries.len() {
             return;
         }
-        self.result = Some((0x5700 + slot as u16).into());
-        self.tap_dance_editor_open = Some(slot);
-        self.open = false;
+        if self.assign_picker_binding((0x5700 + slot as u16).into()) {
+            self.tap_dance_editor_open = Some(slot);
+        }
     }
 
     fn tap_dance_has_content(&self, n: usize) -> bool {
@@ -98,8 +98,8 @@ impl KeycodePicker {
 
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let scale = metrics.scale;
-        let content_width = metrics.settings_content_width();
-        let row_content_width = metrics.settings_row_content_width();
+        let content_width = crate::ui_style::settings_page_list_width(ui);
+        let row_content_width = metrics.settings_row_content_width_for(content_width);
         // Combo uses a 62px row around 54px keycaps, leaving a 4px gap above
         // and below each control instead of touching the row separators.
         let row_height = metrics.settings_row_height().max(metrics.value(62.0));
@@ -298,8 +298,7 @@ impl KeycodePicker {
                                         )
                                         .on_hover_text(hover_text);
                                         if response.clicked() {
-                                            self.td_mod_key_pick = None;
-                                            self.td_key_pick = Some((n, field_id));
+                                            self.open_tap_dance_field_picker(n, field_id);
                                         }
                                     },
                                 );
@@ -551,7 +550,7 @@ mod tests {
     #[test]
     fn explicit_slot_pick_assigns_tap_dance_without_marking_contents_dirty() {
         let mut picker = KeycodePicker {
-            open: true,
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::Action, suspended: None }),
             tap_dance_entries: vec![TapDanceEntry::default(); 4],
             ..Default::default()
         };
@@ -563,7 +562,7 @@ mod tests {
             Some(0x5703)
         );
         assert_eq!(picker.tap_dance_editor_open, Some(3));
-        assert!(!picker.open);
+        assert!(!picker.is_open());
         assert!(!picker.tap_dance_dirty);
     }
 }

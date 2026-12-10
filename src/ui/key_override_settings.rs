@@ -7,49 +7,13 @@ impl EntropyApp {
         content_rect: egui::Rect,
     ) {
         let lang = self.app_settings.language;
-        const KEY_OVERRIDE_PAGE_WIDTH: f32 = 548.0;
-        const KEY_OVERRIDE_TITLE_Y_OFFSET: f32 = 18.0;
-        const KEY_OVERRIDE_DESC_GAP: f32 = 6.0;
-        const KEY_OVERRIDE_BLOCK_TOP_GAP: f32 = 18.0;
-
-        let dark = ui.visuals().dark_mode;
-        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-        let scale = metrics.scale;
-        let page_width = KEY_OVERRIDE_PAGE_WIDTH * scale;
-
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(KEY_OVERRIDE_TITLE_Y_OFFSET * scale);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::KeyOverridesTitle))
-                        .size(18.0 * scale)
-                        .strong(),
-                );
-                ui.add_space(KEY_OVERRIDE_DESC_GAP * scale);
-                ui.label(
-                    RichText::new(crate::i18n::tr(
-                        lang,
-                        crate::i18n::Key::KeyOverridesDescription,
-                    ))
-                    .size(13.0 * scale)
-                    .color(app_muted_text(dark)),
-                );
-                ui.add_space(KEY_OVERRIDE_BLOCK_TOP_GAP * scale);
-                let editor_height = (content_rect.height()
-                    - KEY_OVERRIDE_TITLE_Y_OFFSET * scale
-                    - KEY_OVERRIDE_DESC_GAP * scale
-                    - KEY_OVERRIDE_BLOCK_TOP_GAP * scale
-                    - 64.0 * scale)
-                    .max(360.0 * scale);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(page_width, editor_height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        self.draw_key_override_editor_content(ui, true);
-                    },
-                );
-            });
-        });
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::KeyOverridesTitle),
+            crate::i18n::tr(lang, crate::i18n::Key::KeyOverridesDescription),
+            |ui| self.draw_key_override_editor_content(ui, true),
+        );
     }
 
     pub(super) fn push_key_override_undo(&mut self) {
@@ -65,18 +29,30 @@ impl EntropyApp {
     }
 
     fn write_all_key_overrides(&mut self) -> bool {
-        self.write_all_key_overrides_with_recovery(false)
+        self.write_all_key_overrides_with_recovery(self.key_override_recovery_pending)
     }
 
     fn write_all_key_overrides_with_recovery(&mut self, recovery: bool) -> bool {
+        self.key_override_recovery_pending = recovery;
         if self.hid_write_task_active() {
             self.key_override_dirty = true;
             return false;
+        }
+        for (index, entry) in self.key_override_entries.iter().enumerate() {
+            if let Some(device) = self.hid_device.as_ref() {
+                if let Err(error) = device.preflight_key_override(index as u8, entry) {
+                    self.status_msg = error.to_string();
+                    self.key_override_dirty = false;
+                    self.key_override_recovery_pending = false;
+                    return true;
+                }
+            }
         }
         if !recovery {
             if let Err(reason) = self.check_key_override_assignments(0..self.key_override_entries.len()) {
                 self.status_msg = reason;
                 self.key_override_dirty = false;
+                self.key_override_recovery_pending = false;
                 return true; // consumed refusal, draft remains intact
             }
         }
@@ -84,6 +60,7 @@ impl EntropyApp {
         for idx in 0..self.key_override_entries.len() {
             saved &= self.write_key_override_admitted(idx);
         }
+        if saved { self.key_override_recovery_pending = false; }
         saved
     }
 
@@ -91,14 +68,11 @@ impl EntropyApp {
         use crate::keycode_picker::BindingTarget;
         for index in indices {
             let Some(entry) = self.key_override_entries.get(index) else { continue; };
-            if let Some(vial) = self.hid_device.as_ref().and_then(|device| device.as_vial()) {
-                // This entire write-all batch must also be serializable before
-                // its first SET, including unchanged fields in whole entries.
-                vial.validate_vial_magic_keycode(entry.trigger).map_err(|error| error.to_string())?;
-                vial.validate_vial_magic_keycode(entry.replacement).map_err(|error| error.to_string())?;
+            if let Some(device) = self.hid_device.as_ref() {
+                device.preflight_key_override(index as u8, entry).map_err(|error| error.to_string())?;
             }
             // Zero is the editor's deletion sentinel, not a new trigger.
-            let trigger_target = if entry.trigger == 0 { BindingTarget::Key } else { BindingTarget::OverrideTrigger };
+            let trigger_target = if entry.trigger.is_no() { BindingTarget::Key } else { BindingTarget::OverrideTrigger };
             if self.check_action_assignment(entry.trigger.into(), None, trigger_target).is_ok()
                 && self.check_action_assignment(entry.replacement.into(), None, BindingTarget::OverrideReplacement).is_ok() { continue; }
             // This editor has no synced snapshot. Read the exact destination
@@ -106,16 +80,8 @@ impl EntropyApp {
             let previous = match self.hid_device.as_ref() {
                 Some(device) => {
                     let read_error = |error| format!("Action assignment refused: cannot confirm Key Override {}: {error}", index + 1);
-                    if let Some(session) = device.as_rynk() {
-                        let entries = session.read_forks().map_err(read_error)?;
-                        entries.get(index).map(|entry| {
-                            let (entry, _) = crate::rynk::dynamic::key_override_entry(entry);
-                            (entry.trigger, entry.replacement)
-                        })
-                    } else {
-                        let entry = device.get_key_override(index as u8).map_err(read_error)?;
-                        Some((entry.0, entry.1))
-                    }
+                    let entry = device.get_key_override_entry(index as u8).map_err(read_error)?;
+                    Some((entry.trigger, entry.replacement))
                 }
                 None => None,
             };
@@ -130,11 +96,12 @@ impl EntropyApp {
         // modifier masks without one must not turn an empty slot into an
         // enabled rule. QMK/Vial also require the trigger itself to be a
         // non-modifier key; modifiers belong in `trigger_mods`.
-        entry.trigger != 0 && !matches!(entry.trigger, 0x00E0..=0x00E7)
+        !entry.trigger.is_no() && (entry.native.is_some()
+            || !matches!(entry.trigger, crate::keyboard::KeyBinding::Vial(0x00E0..=0x00E7)))
     }
 
     pub(super) fn initialize_key_override_entry(entry: &mut KeyOverrideEntry) {
-        if entry.trigger != 0 {
+        if !entry.trigger.is_no() || entry.native.is_some() {
             return;
         }
 
@@ -155,10 +122,18 @@ impl EntropyApp {
     }
 
     pub(super) fn normalize_key_override_entry(entry: &mut KeyOverrideEntry) {
+        // Native reads must remain read-only, including intentionally disabled
+        // rules and modifier/compound triggers. Only an explicit trigger edit
+        // changes activation; all other edits retain the stored option bit.
+        if entry.native.as_ref().is_some_and(|source| {
+            crate::rynk::keycode::key_binding(source.trigger) == entry.trigger
+        }) { return; }
         entry.options.enabled = Self::key_override_entry_exists(entry);
     }
 
     pub(super) fn write_key_override(&mut self, idx: usize) -> bool {
+        // A later authored edit replaces the queued recovery intent.
+        self.key_override_recovery_pending = false;
         if self.hid_write_task_active() {
             self.key_override_dirty = true;
             return false;
@@ -184,21 +159,20 @@ impl EntropyApp {
             self.key_override_dirty = true;
             return false;
         };
-        if let Err(e) = hid.set_key_override(
-            idx as u8,
-            entry.trigger,
-            entry.replacement,
-            entry.layers,
-            entry.trigger_mods,
-            entry.negative_mod_mask,
-            entry.suppressed_mods,
-            entry.options.bits(),
-        ) {
+        if let Err(e) = hid.set_key_override(idx as u8, &entry) {
             self.status_msg = format!("Failed to save Key Override {}: {}", idx + 1, e);
             log::warn!("set_key_override({idx}) failed: {e}");
             self.key_override_dirty = true;
             false
         } else {
+            if hid.is_rynk() {
+                // Advance the merge source after a successful whole-Fork SET.
+                // Otherwise a later low-layer edit could resurrect old high
+                // bits after the user explicitly selected All layers.
+                if let Ok(config) = crate::rynk::dynamic::fork(&entry) {
+                    self.key_override_entries[idx] = crate::rynk::dynamic::key_override_entry(&config).0;
+                }
+            }
             true
         }
     }
@@ -223,10 +197,17 @@ impl EntropyApp {
             .unwrap_or_default();
         self.key_override_pick_target = Some(target);
         self.keycode_picker.layer_names = self.layer_names.clone();
+        if self.hid_device.as_ref().is_some_and(|device| device.is_rynk()) {
+            match target {
+                KeyOverridePickField::Trigger => self.keycode_picker.open_native_key_override_trigger_picker(current_value),
+                KeyOverridePickField::Replacement => self.keycode_picker.open_native_key_override_replacement_picker(current_value),
+            }
+            return;
+        }
         match target {
             KeyOverridePickField::Trigger => self
                 .keycode_picker
-                .open_key_override_trigger_picker(current_value),
+                .open_key_override_trigger_picker(current_value.vial_keycode()),
             KeyOverridePickField::Replacement => {
                 self.keycode_picker.open_key_override_replacement_picker(
                     self.hid_device.as_ref().is_some_and(|device| {
@@ -491,11 +472,10 @@ impl EntropyApp {
         let idx = self.selected_key_override;
         let current = self.key_override_entries[idx].clone();
         let mut edited = current.clone();
-        let page_center_x = ui.max_rect().center().x;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let scale = metrics.scale;
-        let content_width = metrics.settings_content_width();
-        let row_content_width = metrics.settings_row_content_width();
+        let content_width = crate::ui_style::settings_page_list_width(ui);
+        let row_content_width = metrics.settings_row_content_width_for(content_width);
         let row_height = metrics.settings_row_height();
         let control_width = metrics.settings_control_width();
         let control_height = metrics.settings_control_height();
@@ -528,14 +508,14 @@ impl EntropyApp {
         } else {
             ui.visuals().text_color()
         };
-        let trigger_label = if edited.trigger == 0 {
+        let trigger_label = if edited.trigger.is_no() {
             crate::i18n::tr_catalog(
                 self.app_settings.language,
                 "key_override_editor.pick_trigger",
             )
             .to_string()
         } else {
-            keycode_label_with_macro_names(
+            key_binding_label_with_macro_names(
                 edited.trigger,
                 custom,
                 &self.layer_names,
@@ -545,14 +525,14 @@ impl EntropyApp {
             )
             .replace('\n', " ")
         };
-        let replacement_label = if edited.replacement == 0 {
+        let replacement_label = if edited.replacement.is_no() {
             crate::i18n::tr_catalog(
                 self.app_settings.language,
                 "key_override_editor.pick_replacement",
             )
             .to_string()
         } else {
-            keycode_label_with_macro_names(
+            key_binding_label_with_macro_names(
                 edited.replacement,
                 custom,
                 &self.layer_names,
@@ -562,7 +542,7 @@ impl EntropyApp {
             )
             .replace('\n', " ")
         };
-        let trigger_tip = keycode_tooltip_with_macro_names(
+        let trigger_tip = key_binding_tooltip_with_macro_names(
             edited.trigger,
             custom,
             &self.layer_names,
@@ -570,7 +550,7 @@ impl EntropyApp {
             &self.keycode_picker.macro_descriptions,
             &self.keycode_picker.tap_dance_names,
         );
-        let replacement_tip = keycode_tooltip_with_macro_names(
+        let replacement_tip = key_binding_tooltip_with_macro_names(
             edited.replacement,
             custom,
             &self.layer_names,
@@ -589,7 +569,7 @@ impl EntropyApp {
                     "key_override_settings",
                     metrics,
                     ROW_COUNT,
-                    metrics.value(86.0),
+                    settings_action_bar_reserve(metrics, crate::ui_style::modal_action_button_size() * scale),
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
                     ui.set_clip_rect(list.viewport);
@@ -1166,11 +1146,8 @@ impl EntropyApp {
                 }
 
                 let action_size = crate::ui_style::modal_action_button_size() * scale;
-                let action_width = action_size.x * 2.0 + 8.0 * scale;
-                let action_top = list.viewport.bottom() + 14.0 * scale;
-                let action_rect = egui::Rect::from_min_size(
-                    egui::pos2(page_center_x - action_width / 2.0, action_top),
-                    Vec2::new(action_width, action_size.y),
+                let action_rect = fixed_settings_action_bar_rect(
+                    list.viewport, metrics, action_size, 2, metrics.value(8.0),
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, action_rect, |ui| {
                     ui.set_min_size(action_rect.size());
@@ -1262,139 +1239,160 @@ mod tests {
         use crate::rynk::session::RynkSession;
         use rmk_types_rynk::action::{Action, KeyAction};
 
-        for view in [
-            crate::keycode_picker::PickerViewMode::List,
-            crate::keycode_picker::PickerViewMode::Layout,
-        ] {
-            let ctx = egui::Context::default();
-            let creation_context = eframe::CreationContext::_new_kittest(ctx);
-            let mut app = EntropyApp::new(&creation_context);
-            let mut stored = Stored::new(1, 3, 3);
-            stored.capabilities.max_forks = 1;
-            stored.forks = vec![rmk_types_rynk::fork::Fork::default()];
-            let (board, stored) = board(stored);
-            let session = RynkSession::new(link(&format!("fork-layer-{view:?}"), &board));
-            app.hid_device = Some(session.into());
-            app.key_override_entries = vec![KeyOverrideEntry {
-                trigger: 0x5221,
-                layers: u16::MAX,
-                trigger_mods: 0x11,
-                suppressed_mods: 0x11,
-                options: KeyOverrideOptionsState::from_bits(0xAF),
-                ..Default::default()
-            }];
-            app.keycode_picker.layer_count = 3;
-            app.keycode_picker.popup_view_mode = view;
-            app.open_key_override_picker(KeyOverridePickField::Replacement);
+        let ctx = egui::Context::default();
+        let creation_context = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = EntropyApp::new(&creation_context);
+        let mut stored = Stored::new(1, 3, 3);
+        stored.capabilities.max_forks = 1;
+        stored.forks = vec![rmk_types_rynk::fork::Fork::default()];
+        let (board, stored) = board(stored);
+        let original_fork = stored.lock().unwrap().forks[0].clone();
+        let session = RynkSession::new(link("fork-layer-shared-picker", &board));
+        app.hid_device = Some(session.into());
+        app.key_override_entries = vec![KeyOverrideEntry {
+            trigger: 0x5221.into(),
+            layers: u16::MAX,
+            trigger_mods: 0x11,
+            suppressed_mods: 0x11,
+            options: KeyOverrideOptionsState::from_bits(0xAF),
+            ..Default::default()
+        }];
+        app.keycode_picker.action_firmware = crate::action_support::FirmwareFamily::Rynk;
+        app.keycode_picker.rynk_board = true;
+        app.keycode_picker.supports_rmk_native_key_actions = true;
+        app.keycode_picker.language = crate::i18n::Language::English;
+        app.keycode_picker.layer_count = 3;
+        app.layer_names = vec!["Base".into(), "Function".into(), "Navigation".into()];
+        app.open_key_override_picker(KeyOverridePickField::Replacement);
+        app.keycode_picker.selected_tab = crate::keycode_picker::KeycodeTab::Modifiers;
+        assert!(app.keycode_picker.regular_grammar().is_none());
 
-            let mut harness = egui_kittest::Harness::builder()
-                .allow_missing_glyphs()
-                .with_size(egui::vec2(1400.0, 1000.0))
-                .with_context_setup(crate::keycode_picker::setup_picker_test_fonts)
-                .build_ui_state(
-                    |ui, app: &mut EntropyApp| {
-                        let ctx = ui.ctx();
-                        app.keycode_picker.show(
-                            ctx,
-                            crate::keycode_picker::DeferredPickerDataState::Ready,
-                            crate::keycode_picker::DeferredPickerDataState::Ready,
-                        );
-                        app.apply_picker_results(ctx);
-                    },
-                    app,
-                );
-            harness.run();
-            harness.get_by_label("MO(2)").click();
-            harness.run();
-
-            assert_eq!(harness.state().key_override_entries[0].replacement, 0x5222);
-            let forks = harness
-                .state()
-                .hid_device
-                .as_ref()
-                .unwrap()
-                .as_rynk()
-                .unwrap()
-                .read_forks()
-                .unwrap();
-            assert_eq!(forks[0].trigger, KeyAction::Single(Action::LayerOn(1)));
-            assert_eq!(
-                forks[0].positive_output,
-                KeyAction::Single(Action::LayerOn(2))
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(1400.0, 1000.0))
+            .with_context_setup(crate::keycode_picker::setup_picker_test_fonts)
+            .build_ui_state(
+                |ui, app: &mut EntropyApp| {
+                    let ctx = ui.ctx();
+                    app.keycode_picker.show(
+                        ctx,
+                        crate::keycode_picker::DeferredPickerDataState::Ready,
+                        crate::keycode_picker::DeferredPickerDataState::Ready,
+                    );
+                    app.apply_picker_results(ctx);
+                },
+                app,
             );
-            assert!(forks[0].options.no_unregister_on_other_key_down());
-            assert_eq!(forks[0].suppressed_modifiers.into_bits(), 0x11);
-            assert_eq!(stored.lock().unwrap().forks[0], forks[0]);
-        }
+        harness.run();
+        assert_eq!(harness.state().key_override_entries[0].replacement, crate::keyboard::KeyBinding::Vial(0));
+        assert!(harness.state().key_override_undo_stack.is_empty());
+        assert_eq!(stored.lock().unwrap().forks[0], original_fork);
+        harness.get_by_label("Layer MO").click();
+        harness.run();
+        assert_eq!(harness.state().key_override_entries[0].replacement, crate::keyboard::KeyBinding::Vial(0));
+        assert!(harness.state().key_override_undo_stack.is_empty());
+        assert_eq!(stored.lock().unwrap().forks[0], original_fork);
+        harness.get_by_label("2: Navigation").click();
+        harness.run();
+
+        assert_eq!(harness.state().key_override_entries[0].replacement, crate::keyboard::KeyBinding::Vial(0x5222));
+        assert_eq!(harness.state().key_override_undo_stack.len(), 1);
+        assert!(!harness.state().keycode_picker.is_open());
+        let forks = harness
+            .state()
+            .hid_device
+            .as_ref()
+            .unwrap()
+            .as_rynk()
+            .unwrap()
+            .read_forks()
+            .unwrap();
+        assert_eq!(forks[0].trigger, KeyAction::Single(Action::LayerOn(1)));
+        assert_eq!(
+            forks[0].positive_output,
+            KeyAction::Single(Action::LayerOn(2))
+        );
+        assert!(forks[0].options.no_unregister_on_other_key_down());
+        assert_eq!(forks[0].suppressed_modifiers.into_bits(), 0x11);
+        assert_eq!(stored.lock().unwrap().forks[0], forks[0]);
     }
 
     #[test]
     fn k04_vial_020_replacement_picker_writes_a_momentary_layer() {
         let _storage = crate::app::app_storage::ScopedTempConfig::new();
-        for view in [
-            crate::keycode_picker::PickerViewMode::List,
-            crate::keycode_picker::PickerViewMode::Layout,
-        ] {
-            let ctx = egui::Context::default();
-            let creation_context = eframe::CreationContext::_new_kittest(ctx);
-            let mut app = EntropyApp::new(&creation_context);
-            let (hid, recorder) = crate::hid::HidDevice::test_device();
-            app.hid_device = Some(hid.into());
-            let target = crate::app::firmware_release_target(
-                0xE126,
-                0x0074,
-                Some("0.2.0"),
-                &serde_json::json!({}),
-                false,
-                false,
-            )
-            .expect("K04 0.2.0 must be identified as RMK");
-            assert_eq!(target.family, FirmwareReleaseFamily::Rmk);
-            app.device_about_info = Some(DeviceAboutInfo {
-                firmware_update_target: Some(target),
-                ..Default::default()
-            });
-            app.key_override_entries = vec![KeyOverrideEntry {
-                trigger: 0x5221,
-                layers: u16::MAX,
-                trigger_mods: 0x11,
-                suppressed_mods: 0x11,
-                options: KeyOverrideOptionsState::from_bits(0xAF),
-                ..Default::default()
-            }];
-            app.keycode_picker.layer_count = 3;
-            app.keycode_picker.popup_view_mode = view;
-            app.open_key_override_picker(KeyOverridePickField::Replacement);
-            let mut harness = egui_kittest::Harness::builder()
-                .allow_missing_glyphs()
-                .with_size(egui::vec2(1400.0, 1000.0))
-                .with_context_setup(crate::keycode_picker::setup_picker_test_fonts)
-                .build_ui_state(
-                    |ui, app: &mut EntropyApp| {
-                        let ctx = ui.ctx();
-                        app.keycode_picker.show(
-                            ctx,
-                            crate::keycode_picker::DeferredPickerDataState::Ready,
-                            crate::keycode_picker::DeferredPickerDataState::Ready,
-                        );
-                        app.apply_picker_results(ctx);
-                    },
-                    app,
-                );
-            harness.run();
-            harness.get_by_label("MO(2)").click();
-            harness.run();
-            assert_eq!(harness.state().key_override_entries[0].replacement, 0x5222);
-            let request = recorder
-                .requests()
-                .into_iter()
-                .find(|request| request[..4] == [0xFE, 0x0D, 0x06, 0])
-                .expect("layer override must reach the Vial transport");
-            assert_eq!(
-                &request[4..14],
-                &[0x21, 0x52, 0x22, 0x52, 0xFF, 0xFF, 0x11, 0, 0x11, 0xAF]
+        let ctx = egui::Context::default();
+        let creation_context = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = EntropyApp::new(&creation_context);
+        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        app.hid_device = Some(hid.into());
+        let target = crate::app::firmware_release_target(
+            0xE126,
+            0x0074,
+            Some("0.2.0"),
+            &serde_json::json!({}),
+            false,
+            false,
+        )
+        .expect("K04 0.2.0 must be identified as RMK");
+        assert_eq!(target.family, FirmwareReleaseFamily::Rmk);
+        app.device_about_info = Some(DeviceAboutInfo {
+            firmware_update_target: Some(target),
+            ..Default::default()
+        });
+        app.key_override_entries = vec![KeyOverrideEntry {
+            trigger: 0x5221.into(),
+            layers: u16::MAX,
+            trigger_mods: 0x11,
+            suppressed_mods: 0x11,
+            options: KeyOverrideOptionsState::from_bits(0xAF),
+            ..Default::default()
+        }];
+        app.keycode_picker.action_firmware = crate::action_support::FirmwareFamily::Rmk;
+        app.keycode_picker.language = crate::i18n::Language::English;
+        app.keycode_picker.layer_count = 3;
+        app.layer_names = vec!["Base".into(), "Function".into(), "Navigation".into()];
+        app.open_key_override_picker(KeyOverridePickField::Replacement);
+        app.keycode_picker.selected_tab = crate::keycode_picker::KeycodeTab::Modifiers;
+        assert_eq!(app.keycode_picker.regular_grammar(), Some((true, true)));
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(1400.0, 1000.0))
+            .with_context_setup(crate::keycode_picker::setup_picker_test_fonts)
+            .build_ui_state(
+                |ui, app: &mut EntropyApp| {
+                    let ctx = ui.ctx();
+                    app.keycode_picker.show(
+                        ctx,
+                        crate::keycode_picker::DeferredPickerDataState::Ready,
+                        crate::keycode_picker::DeferredPickerDataState::Ready,
+                    );
+                    app.apply_picker_results(ctx);
+                },
+                app,
             );
-        }
+        harness.run();
+        assert_eq!(harness.state().key_override_entries[0].replacement, crate::keyboard::KeyBinding::Vial(0));
+        assert!(harness.state().key_override_undo_stack.is_empty());
+        assert!(recorder.requests().is_empty());
+        harness.get_by_label("Layer MO").click();
+        harness.run();
+        assert_eq!(harness.state().key_override_entries[0].replacement, crate::keyboard::KeyBinding::Vial(0));
+        assert!(harness.state().key_override_undo_stack.is_empty());
+        assert!(recorder.requests().is_empty());
+        harness.get_by_label("2: Navigation").click();
+        harness.run();
+        assert_eq!(harness.state().key_override_entries[0].replacement, crate::keyboard::KeyBinding::Vial(0x5222));
+        assert_eq!(harness.state().key_override_undo_stack.len(), 1);
+        assert!(!harness.state().keycode_picker.is_open());
+        let request = recorder
+            .requests()
+            .into_iter()
+            .find(|request| request[..4] == [0xFE, 0x0D, 0x06, 0])
+            .expect("layer override must reach the Vial transport");
+        assert_eq!(
+            &request[4..14],
+            &[0x21, 0x52, 0x22, 0x52, 0xFF, 0xFF, 0x11, 0, 0x11, 0xAF]
+        );
     }
 
     #[test]
@@ -1423,7 +1421,128 @@ mod tests {
             );
         harness.run();
         assert!(harness.query_by_label("MO(2)").is_none());
-        assert!(harness.state().keycode_picker.regular_key_pick);
+        assert!(harness.state().keycode_picker.regular_grammar().is_some());
+    }
+
+    #[test]
+    fn override_batch_rejects_late_native_payload_before_first_vial_set() {
+        let ctx = egui::Context::default();
+        let creation = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = EntropyApp::new(&creation);
+        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        app.hid_device = Some(hid.into());
+        app.key_override_entries = vec![KeyOverrideEntry {
+            trigger: 4.into(), replacement: 5.into(), layers: u16::MAX,
+            options: KeyOverrideOptionsState::from_bits(0x87), ..Default::default()
+        }; 2];
+        app.key_override_entries[1].replacement = crate::keyboard::KeyBinding::Rynk(
+            rmk_types_rynk::action::KeyAction::Single(rmk_types_rynk::action::Action::User(180)));
+        let before = app.key_override_entries.clone();
+        assert!(app.write_all_key_overrides()); // consumed refusal, not busy/retry
+        assert!(recorder.requests().is_empty());
+        assert_eq!(app.key_override_entries, before);
+        // Explicit recovery bypasses authorship, never the lossless codec.
+        assert!(app.write_all_key_overrides_with_recovery(true));
+        assert!(recorder.requests().is_empty());
+    }
+
+    #[test]
+    fn native_override_batch_preflights_late_codec_error_before_set() {
+        use crate::rynk::session::{RynkSession, testing::{board, link, Stored}};
+        let ctx = egui::Context::default();
+        let creation = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = EntropyApp::new(&creation);
+        let mut state = Stored::new(1, 1, 1);
+        state.capabilities.max_forks = 2;
+        state.forks = vec![rmk_types_rynk::fork::Fork::empty(); 2];
+        let (board, state) = board(state);
+        app.hid_device = Some(RynkSession::new(link("override-late-codec-preflight", &board)).into());
+        app.key_override_entries = vec![KeyOverrideEntry {
+            trigger: 4.into(), replacement: 5.into(), layers: u16::MAX,
+            options: KeyOverrideOptionsState::from_bits(0x87), ..Default::default()
+        }; 2];
+        app.key_override_entries[1].replacement = 0xffff.into();
+        assert!(app.write_all_key_overrides());
+        assert!(state.lock().unwrap().writes().is_empty());
+        assert!(app.write_all_key_overrides_with_recovery(true));
+        assert!(state.lock().unwrap().writes().is_empty());
+    }
+
+    #[test]
+    fn native_override_picker_result_and_undo_keep_both_compound_fields() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        use crate::rynk::session::{RynkSession, testing::{board, link, Stored}};
+        use rmk_types_rynk::action::{Action, KeyAction};
+        use rmk_types_rynk::fork::Fork;
+        use rmk_types_rynk::keycode::{HidKeyCode, KeyCode};
+        let a = Action::Key(KeyCode::Hid(HidKeyCode::A));
+        let b = Action::Key(KeyCode::Hid(HidKeyCode::B));
+        let mut source = Fork::new(KeyAction::TapHold(a, b, 7), KeyAction::TapHold(b, a, 9),
+            KeyAction::TapHold(b, a, 11), Default::default(), Default::default(), Default::default(), true);
+        source.match_any.leds = source.match_any.leds.with_caps_lock(true);
+        source.layers = 0x10001;
+        let mut state = Stored::new(1, 2, 2);
+        state.capabilities.max_forks = 1;
+        state.forks = vec![source];
+        let (board, state) = board(state);
+        let device = RynkSession::new(link("override-compound-picker-and-undo", &board));
+        let ctx = egui::Context::default();
+        let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = EntropyApp::new(&creation);
+        app.hid_device = Some(device.into());
+        app.key_override_entries = vec![crate::rynk::dynamic::key_override_entry(&source).0];
+        // Match a real accepted connection: result conversion qualifies the
+        // board through its loaded layout, not merely a manually set picker bit.
+        let mut layout = KeyboardLayout::from_vial_json(&serde_json::json!({
+            "name": "Native Override", "matrix": {"rows": 1, "cols": 2},
+            "layouts": {"keymap": [["0,0", "0,1"]]}
+        })).unwrap();
+        layout.firmware = FirmwareProtocol::Rynk;
+        app.layout = Some(layout);
+        app.keycode_picker.action_firmware = crate::action_support::FirmwareFamily::Rynk;
+        app.keycode_picker.rynk_board = true;
+        app.keycode_picker.supports_rmk_native_key_actions = true;
+        app.keycode_picker.layer_count = 2;
+        app.open_key_override_picker(KeyOverridePickField::Replacement);
+        let chosen = crate::keyboard::KeyBinding::Rynk(KeyAction::TapHold(a, b, 13));
+        app.keycode_picker.result = Some(chosen);
+        app.apply_picker_results(&ctx);
+        assert_eq!(app.key_override_entries[0].replacement, chosen, "{0}", app.status_msg);
+        assert_eq!(app.key_override_entries[0].trigger, crate::keyboard::KeyBinding::Rynk(source.trigger));
+        assert_eq!(app.key_override_undo_stack.len(), 1);
+        let expected = Fork { positive_output: KeyAction::TapHold(a, b, 13), ..source };
+        assert!(crate::rynk::dynamic::identical_fork(&state.lock().unwrap().forks[0], &expected));
+        let (entries, _, _, _) = app.key_override_undo_stack.pop().unwrap();
+        app.key_override_entries = entries;
+        assert!(app.write_all_key_overrides_with_recovery(true));
+        assert!(crate::rynk::dynamic::identical_fork(&state.lock().unwrap().forks[0], &source));
+    }
+
+    #[test]
+    fn native_override_queued_undo_retains_recovery_intent_until_retry() {
+        let ctx = egui::Context::default();
+        let creation = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = EntropyApp::new(&creation);
+        use crate::rynk::session::{RynkSession, testing::{board, link, Stored}};
+        use rmk_types_rynk::action::{Action, KeyAction};
+        use rmk_types_rynk::fork::Fork;
+        let source = Fork::new(KeyAction::Single(Action::User(180)), KeyAction::Single(Action::User(180)),
+            KeyAction::Single(Action::User(181)), Default::default(), Default::default(), Default::default(), false);
+        app.key_override_entries = vec![crate::rynk::dynamic::key_override_entry(&source).0];
+        // Missing transport queues the exact recovery draft. Its actions need
+        // not be newly authorable under the current common capability view.
+        assert!(!app.write_all_key_overrides_with_recovery(true));
+        assert!(app.key_override_recovery_pending);
+        assert!(app.key_override_dirty);
+        let mut state = Stored::new(1, 1, 1);
+        state.capabilities.max_forks = 1;
+        state.forks = vec![Fork::empty()];
+        let (board, state) = board(state);
+        app.hid_device = Some(RynkSession::new(link("override-queued-recovery", &board)).into());
+        app.flush_pending_key_override_writes();
+        assert!(!app.key_override_dirty);
+        assert!(!app.key_override_recovery_pending);
+        assert!(crate::rynk::dynamic::identical_fork(&state.lock().unwrap().forks[0], &source));
     }
 
     #[test]
@@ -1431,7 +1550,7 @@ mod tests {
         let mut entry = KeyOverrideEntry::default();
 
         EntropyApp::initialize_key_override_entry(&mut entry);
-        entry.trigger = 0x002a;
+        entry.trigger = 0x002a.into();
         EntropyApp::normalize_key_override_entry(&mut entry);
 
         assert_eq!(entry.layers, u16::MAX);
@@ -1456,8 +1575,8 @@ mod tests {
     #[test]
     fn modifier_trigger_is_disabled_instead_of_poisoning_key_input() {
         let mut entry = KeyOverrideEntry {
-            trigger: 0x00E3,
-            replacement: 0x000A,
+            trigger: 0x00E3.into(),
+            replacement: 0x000A.into(),
             ..Default::default()
         };
 
@@ -1473,7 +1592,7 @@ mod tests {
         let creation_context = eframe::CreationContext::_new_kittest(ctx);
         let mut app = EntropyApp::new(&creation_context);
         app.key_override_entries = vec![KeyOverrideEntry {
-            trigger: 0x4104,
+            trigger: 0x4104.into(),
             ..Default::default()
         }];
 
@@ -1483,8 +1602,8 @@ mod tests {
             app.key_override_pick_target,
             Some(KeyOverridePickField::Trigger)
         ));
-        assert!(app.keycode_picker.open);
-        assert!(!app.keycode_picker.regular_key_pick);
+        assert!(app.keycode_picker.is_open());
+        assert!(!app.keycode_picker.regular_grammar().is_some());
         assert_eq!(
             app.keycode_picker.selected_tab,
             crate::keycode_picker::KeycodeTab::Modifiers

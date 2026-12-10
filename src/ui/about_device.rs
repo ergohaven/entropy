@@ -865,17 +865,15 @@ fn draw_about_rows(
 impl EntropyApp {
     pub(super) fn draw_about_device_page(&mut self, ui: &mut egui::Ui, content_rect: egui::Rect) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let Some(info) = self.device_about_info.clone() else {
-            crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-                crate::ui_style::modal_empty_state(
-                    ui,
-                    about_empty_title(lang),
-                    Some(about_empty_detail(lang)),
-                );
-
-            });
+            settings_page(
+                ui,
+                content_rect,
+                about_empty_title(lang),
+                about_empty_detail(lang),
+                |_| {},
+            );
             return;
         };
 
@@ -887,20 +885,14 @@ impl EntropyApp {
         let rows = device_about_rows(lang, &info, &self.firmware_update_check);
         let firmware_update_supported = info.firmware_update_target.is_some();
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(metrics.value(18.0));
-                ui.label(RichText::new(title).size(metrics.value(18.0)).strong());
-                ui.add_space(metrics.value(6.0));
-                ui.label(
-                    RichText::new(device_about_description(lang))
-                        .size(metrics.value(13.0))
-                        .color(app_muted_text(dark)),
-                );
-
-                ui.add_space(metrics.value(24.0));
+        settings_page(
+            ui,
+            content_rect,
+            &title,
+            device_about_description(lang),
+            |ui| {
                 let bottom_reserve = if firmware_update_supported {
-                    metrics.value(54.0)
+                    settings_action_bar_reserve(metrics, metrics.size(132.0, 32.0))
                 } else {
                     0.0
                 };
@@ -924,14 +916,8 @@ impl EntropyApp {
                 let button_size = egui::vec2(metrics.value(132.0), metrics.value(32.0));
                 let button_gap = metrics.value(8.0);
                 let button_count = 1 + 2 * usize::from(firmware_ready.is_some());
-                let actions_width = button_size.x * button_count as f32
-                    + button_gap * button_count.saturating_sub(1) as f32;
-                let actions_rect = egui::Rect::from_center_size(
-                    egui::pos2(
-                        list_viewport.center().x,
-                        list_viewport.bottom() + metrics.value(34.0),
-                    ),
-                    egui::vec2(actions_width, button_size.y),
+                let actions_rect = fixed_settings_action_bar_rect(
+                    list_viewport, metrics, button_size, button_count, button_gap,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, actions_rect, |ui| {
                     ui.set_min_size(actions_rect.size());
@@ -979,30 +965,20 @@ impl EntropyApp {
                         }
                     });
                 });
-            });
-        });
+            },
+        );
     }
 
     pub(super) fn draw_about_entropy_page(&mut self, ui: &mut egui::Ui, content_rect: egui::Rect) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(metrics.value(18.0));
-                ui.label(
-                    RichText::new(about_entropy_title(lang))
-                        .size(metrics.value(18.0))
-                        .strong(),
-                );
-                ui.add_space(metrics.value(6.0));
-                ui.label(
-                    RichText::new(about_entropy_description(lang))
-                        .size(metrics.value(13.0))
-                        .color(app_muted_text(dark)),
-                );
-                ui.add_space(metrics.value(12.0));
+        settings_page(
+            ui,
+            content_rect,
+            about_entropy_title(lang),
+            about_entropy_description(lang),
+            |ui| {
                 let development_label = match lang {
                     crate::i18n::Language::Russian => "Обновления для разработчиков (rynk)",
                     crate::i18n::Language::English => "Development updates (rynk)",
@@ -1022,7 +998,8 @@ impl EntropyApp {
                 ui.add_space(metrics.value(12.0));
                 let rows = about_entropy_update_rows(lang, &self.update_check);
                 let list_viewport =
-                    draw_about_rows(ui, "about_entropy", metrics, &rows, metrics.value(54.0));
+                    draw_about_rows(ui, "about_entropy", metrics, &rows,
+                        settings_action_bar_reserve(metrics, metrics.size(132.0, 32.0)));
 
                 let licenses_id = ui.make_persistent_id("font_licenses");
                 let mut show_licenses = ui
@@ -1055,14 +1032,8 @@ impl EntropyApp {
                 let button_size = egui::vec2(metrics.value(132.0), metrics.value(32.0));
                 let button_gap = metrics.value(8.0);
                 let button_count = 2 + usize::from(has_asset) + usize::from(ready.is_some());
-                let actions_width = button_size.x * button_count as f32
-                    + button_gap * button_count.saturating_sub(1) as f32;
-                let actions_rect = egui::Rect::from_center_size(
-                    egui::pos2(
-                        list_viewport.center().x,
-                        list_viewport.bottom() + metrics.value(34.0),
-                    ),
-                    egui::vec2(actions_width, button_size.y),
+                let actions_rect = fixed_settings_action_bar_rect(
+                    list_viewport, metrics, button_size, button_count, button_gap,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, actions_rect, |ui| {
                     ui.set_min_size(actions_rect.size());
@@ -1130,8 +1101,8 @@ impl EntropyApp {
                         }
                     });
                 });
-            });
-        });
+            },
+        );
     }
 }
 

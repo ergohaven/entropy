@@ -14,6 +14,7 @@ mod device_session;
 mod diagnostics;
 mod connect_timing;
 mod firmware;
+mod firmware_action_evidence;
 mod firmware_builtin_icons;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod golden_frames;

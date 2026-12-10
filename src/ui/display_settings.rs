@@ -1456,11 +1456,12 @@ impl EntropyApp {
             let lang = self.app_settings.language;
             let transport_ready = self.qmk_setting_transport_available();
             let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-            crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(18.0);
-                    ui.label(RichText::new(crate::i18n::tr_catalog(lang, "display_settings.title")).size(18.0).strong());
-                    ui.add_space(24.0);
+            settings_page(
+                ui,
+                content_rect,
+                crate::i18n::tr_catalog(lang, "display_settings.title"),
+                "",
+                |ui| {
                     // Use the Modules viewport as well as its row renderer: row width
                     // also determines the label font and the control-column position.
                     let list = allocate_adaptive_settings_list_viewport(
@@ -1481,8 +1482,8 @@ impl EntropyApp {
                         crate::ui_style::paint_floating_scrollbar_handle(ui, list.track_rect,
                             list.handle_height, list.scroll_ratio, list.track_hovered);
                     }
-                });
-            });
+                },
+            );
             return;
         }
         let selected_sm62 = self
@@ -1497,25 +1498,12 @@ impl EntropyApp {
         let dark = ui.visuals().dark_mode;
         let transport_ready = self.qmk_setting_transport_available();
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr_catalog(lang, "display_settings.title"))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr_catalog(
-                        lang,
-                        "display_settings.description",
-                    ))
-                    .size(13.0)
-                    .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr_catalog(lang, "display_settings.title"),
+            crate::i18n::tr_catalog(lang, "display_settings.description"),
+            |ui| {
                 if !self.display_settings.supported {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -1590,7 +1578,7 @@ impl EntropyApp {
                 let row_count = display_settings_row_count(&self.display_settings, mode);
                 let body = ui.available_rect_before_wrap();
                 let (preview_rect, settings_rect, _) =
-                    display_settings_panel_rects(body, metrics.settings_content_width());
+                    display_settings_panel_rects(body, crate::ui_style::settings_page_list_width(ui));
                 crate::ui_style::allocate_ui_at_rect(ui, preview_rect, |ui| {
                     ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                         if mode == 3 {
@@ -1616,7 +1604,9 @@ impl EntropyApp {
                             scroll_id,
                             metrics,
                             row_count,
-                            if mode == 3 { metrics.value(60.0) } else { 0.0 },
+                            if mode == 3 {
+                                settings_action_bar_reserve(metrics, crate::ui_style::modal_action_button_size() * metrics.scale)
+                            } else { 0.0 },
                         );
                         // This page renders its rows conditionally rather than from a slice.
                         // Move the complete list by the real scroll offset; using the helper's
@@ -1880,7 +1870,9 @@ impl EntropyApp {
                     let scale = (metrics.settings_row_height() / 54.0).clamp(1.0, 1.12);
                     let footer_viewport = egui::Rect::from_min_max(
                         body.min,
-                        egui::pos2(body.right(), body.bottom() - metrics.value(60.0)),
+                        egui::pos2(body.right(), body.bottom() - settings_action_bar_reserve(
+                            metrics, crate::ui_style::modal_action_button_size() * scale,
+                        )),
                     );
                     let rect = crate::app::fixed_settings_action_bar_rect(
                         footer_viewport,
@@ -1893,8 +1885,8 @@ impl EntropyApp {
                         self.draw_pictogram_footer(ui, scale)
                     });
                 }
-            });
-        });
+            },
+        );
     }
 
     fn apply_date_setting(&mut self, index: usize, value: u8) {
@@ -5284,7 +5276,8 @@ mod tests {
                     }, |ui| app.draw_sm62_display_settings_page(ui, ui.max_rect()))));
                 }
                 let result = result.unwrap();
-                let expected = crate::ui_style::ResponsiveMetrics::from_ctx(&ctx).settings_row_content_width();
+                let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(&ctx);
+                let expected = metrics.settings_row_content_width_for(metrics.settings_page_content_width(width).min(width));
                 let rows: Vec<_> = result.shapes.iter().filter_map(|shape| match &shape.shape {
                     egui::Shape::LineSegment { points, .. }
                         if (points[0].y - points[1].y).abs() < 0.1
@@ -5334,7 +5327,7 @@ mod tests {
             egui::Shape::Rect(r) if r.fill==Color32::from_rgb(62,62,66) && (r.rect.width()-6.0).abs()<0.1=>Some(r.rect),_=>None}).collect();
         assert_eq!(thumbs.len(),1,"common floating scrollbar handle must be painted once");
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(&ctx);
-        let block_width = SM62_DISPLAY_PREVIEW_WIDTH + SM62_DISPLAY_PANEL_GAP + metrics.settings_content_width();
+        let block_width = SM62_DISPLAY_PREVIEW_WIDTH + SM62_DISPLAY_PANEL_GAP + metrics.settings_page_content_width(ctx.content_rect().width());
         assert!((thumbs[0].right() - (1000.0 + block_width) / 2.0).abs() < 1.0,
             "scrollbar belongs beside the compact preview/settings group: {:?}", thumbs[0]);
     }
@@ -5447,7 +5440,7 @@ mod tests {
                 if width>=1000.0 {
                     let frame=top.shapes.iter().find_map(|s|match &s.shape {egui::Shape::Rect(r) if r.fill==Color32::from_rgb(7,7,5)&&r.stroke.color==Color32::from_gray(75)=>Some(r.rect),_=>None}).unwrap();
                     let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(&ctx);
-                    let group_width = SM62_DISPLAY_PREVIEW_WIDTH + SM62_DISPLAY_PANEL_GAP + metrics.settings_content_width();
+                    let group_width = SM62_DISPLAY_PREVIEW_WIDTH + SM62_DISPLAY_PANEL_GAP + metrics.settings_page_content_width(ctx.content_rect().width());
                     assert!((frame.left()-(width-group_width)/2.0).abs()<2.0,"preview must align with compact centered block left: {frame:?}");
                 }
                 let (_,max)=ctx.data(|d|d.get_temp::<(egui::Id,f32)>(egui::Id::unique("sm62_scroll_fixture"))).unwrap();
@@ -5460,7 +5453,7 @@ mod tests {
                 let left=bottom.shapes.iter().find_map(|s|match &s.shape {egui::Shape::Text(t) if t.galley.job.text==symbol=>Some(t.pos.x-2.0),_=>None}).unwrap();
                 let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(&ctx);
                 let gutter = metrics.settings_content_width() - metrics.settings_row_content_width();
-                let block_width=(full.width()-gutter).min(metrics.settings_row_content_width());
+                let block_width=(full.width()-gutter).min(metrics.settings_row_content_width_for(metrics.settings_page_content_width(width)));
                 assert!((left-(label.x-2.0)).abs()<2.0,"shared and half settings must have the same left edge: width={width}, shared={left}, half={}",label.x-2.0);
                 let symbol_top = bottom.shapes.iter().find_map(|shape| match &shape.shape {
                     egui::Shape::Text(t) if t.galley.job.text == symbol => Some(t.pos.y), _ => None,
@@ -6378,7 +6371,7 @@ impl EntropyApp {
     fn draw_sm62_display_settings_page(&mut self, ui: &mut egui::Ui, content_rect: egui::Rect) {
         let russian = self.app_settings.language == crate::i18n::Language::Russian;
         let settings_width = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx())
-            .settings_row_content_width();
+            .settings_row_content_width_for(crate::ui_style::settings_page_list_width(ui));
         let preview_language = match self.standby_preview_language() {
             "EN" => Some("EN"),
             "RU" => Some("RU"),
@@ -6424,22 +6417,16 @@ impl EntropyApp {
             .map(|device| device.path.as_str()).unwrap_or("");
         let half_id = ui.make_persistent_id(("sm62_display_half", device_path));
         let mut side = ui.ctx().data(|data| data.get_temp::<usize>(half_id)).unwrap_or(0).min(1);
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                crate::ui_style::settings_section_header(
-                    ui,
-                    if russian { "Дисплей" } else { "Display" },
-                    if russian {
-                        "Режимы экранов настраиваются отдельно; настройки сохраняются в клавиатуре"
-                    } else {
-                        "Display modes are configured independently; settings are saved on the keyboard"
-                    },
-                ).on_hover_text(if russian {
-                    "Выберите половинку, чтобы настроить её экран отдельно от другого"
-                } else {
-                    "Choose a half to configure its display independently"
-                });
+        settings_page(
+            ui,
+            content_rect,
+            if russian { "Дисплей" } else { "Display" },
+            if russian {
+                "Режимы экранов настраиваются отдельно; настройки сохраняются в клавиатуре"
+            } else {
+                "Display modes are configured independently; settings are saved on the keyboard"
+            },
+            |ui| {
                 if !supported {
                     ui.add_space(8.0);
                     ui.colored_label(egui::Color32::from_rgb(220, 92, 76), if russian {
@@ -6453,7 +6440,6 @@ impl EntropyApp {
                         "Нет связи с SM62. Переподключите клавиатуру для изменения настроек."
                     } else { "SM62 is disconnected. Reconnect the keyboard to change settings." });
                 }
-                ui.add_space(24.0);
                 // Preview and edit only the chosen half; shared rows remain global.
                 let scene = 0;
                 let body=ui.available_rect_before_wrap();
@@ -6539,7 +6525,11 @@ impl EntropyApp {
                             shared_settings(ui);
                         }
                     });
-            });
+            },
+        ).header_response.on_hover_text(if russian {
+            "Выберите половинку, чтобы настроить её экран отдельно от другого"
+        } else {
+            "Choose a half to configure its display independently"
         });
         self.display_settings.sm62_values = values;
         self.display_settings.sm62_date_values = date_values;

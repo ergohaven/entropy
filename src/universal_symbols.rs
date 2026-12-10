@@ -148,6 +148,18 @@ const fn russian_letter(offset: u8, letter: char) -> UniversalRussianLetter {
     }
 }
 
+/// Editor-only macro representation of an existing named native action.
+/// This does not extend ordinary Vial/keymap keycodes.
+pub(crate) fn macro_alias_for_user_id(id: u8) -> Option<u16> {
+    user_id(KeyAction::Single(Action::User(id))).map(|id| 0x7E00 | u16::from(id))
+}
+
+pub(crate) fn macro_alias_user_id(value: u16) -> Option<u8> {
+    if value & 0xFF00 != 0x7E00 { return None; }
+    let id = value as u8;
+    macro_alias_for_user_id(id).map(|_| id)
+}
+
 pub(crate) fn binding(user_id: u8) -> crate::keyboard::KeyBinding {
     KeyAction::Single(Action::User(user_id)).into()
 }

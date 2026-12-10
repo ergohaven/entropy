@@ -26,16 +26,59 @@ pub(super) struct MacroSnapshot {
     description: String,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum MacroUndoScope {
     Actions,
     Slot,
+    // Shared identity only: no second text draft or timer-based grouping.
+    TextSession(std::sync::Arc<()>),
+}
+
+impl MacroUndoScope {
+    fn preserves_metadata(&self) -> bool {
+        matches!(self, Self::Actions | Self::TextSession(_))
+    }
 }
 
 pub(super) struct MacroUndoEntry {
     slot: usize,
     snapshot: MacroSnapshot,
     scope: MacroUndoScope,
+}
+
+/// Keep the original checkpoint for a single opened Text editor. Content still
+/// applies every frame; only the existing undo history is coalesced.
+fn record_macro_undo(
+    history: &mut Vec<MacroUndoEntry>,
+    slot: usize,
+    previous: MacroSnapshot,
+    next: &MacroSnapshot,
+    scope: MacroUndoScope,
+) {
+    let continues_text_session = match (history.last(), &scope) {
+        (Some(entry), MacroUndoScope::TextSession(session)) if entry.slot == slot => {
+            matches!(&entry.scope, MacroUndoScope::TextSession(previous_session)
+                if std::sync::Arc::ptr_eq(previous_session, session))
+        }
+        _ => false,
+    };
+    if continues_text_session {
+        let origin = &history.last().expect("matched text session").snapshot;
+        if origin.bytecode == next.bytecode && origin.actions == next.actions {
+            // Native text Undo can return to the opening value. Do not retain
+            // a no-op transaction or merge later typing into an older session.
+            history.pop();
+        }
+        return;
+    }
+    history.push(MacroUndoEntry {
+        slot,
+        snapshot: previous,
+        scope,
+    });
+    if history.len() > 64 {
+        history.remove(0);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -46,10 +89,33 @@ enum MacroEditorCommand {
     Undo,
 }
 
-fn macro_settings_total_rows(action_rows: usize) -> usize {
-    // Slot, name, description, all action rows, and one trailing selector
-    // that creates the next action in place.
-    4 + action_rows
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MacroSettingsRow {
+    Group(&'static str),
+    Slot,
+    Memory,
+    Name,
+    Description,
+    Step(MacroActionRow),
+}
+
+/// One presentation inventory owns both viewport allocation and rendering.
+/// Warning rows do not consume step numbers or change storage/action indices.
+fn macro_settings_rows(actions: &[MacroAction], has_memory: bool) -> Vec<MacroSettingsRow> {
+    let mut rows = vec![
+        MacroSettingsRow::Group("macro_editor.group_properties"),
+        MacroSettingsRow::Slot,
+    ];
+    if has_memory {
+        rows.push(MacroSettingsRow::Memory);
+    }
+    rows.extend([
+        MacroSettingsRow::Name,
+        MacroSettingsRow::Description,
+        MacroSettingsRow::Group("macro_editor.group_sequence"),
+    ]);
+    rows.extend(macro_action_rows(actions).into_iter().map(MacroSettingsRow::Step));
+    rows
 }
 
 fn append_macro_key_action(encoded: &mut Vec<u8>, basic_opcode: u8, ext_opcode: u8, keycode: u16) {
@@ -385,14 +451,41 @@ fn macro_action_rows(actions: &[MacroAction]) -> Vec<MacroActionRow> {
     rows
 }
 
+#[derive(Default)]
+pub(super) struct MacroTextEditor {
+    slot: usize,
+    action: usize,
+    focus_pending: bool,
+    undo_session: std::sync::Arc<()>,
+}
+
+impl MacroTextEditor {
+    fn new(slot: usize, action: usize) -> Self {
+        Self {
+            slot,
+            action,
+            focus_pending: true,
+            undo_session: std::sync::Arc::new(()),
+        }
+    }
+
+    fn undo_scope_for_text_change(&self, before: &str, after: &str) -> Option<MacroUndoScope> {
+        (before != after).then(|| MacroUndoScope::TextSession(self.undo_session.clone()))
+    }
+
+    fn text_id(&self) -> egui::Id {
+        egui::Id::unique(("macro_text_action", self.slot, self.action))
+    }
+}
+
 impl KeycodePicker {
     pub(super) fn assign_macro_slot(&mut self, slot: u8) {
         if (slot as usize) >= self.macro_count {
             return;
         }
-        self.result = Some((0x7700 + slot as u16).into());
-        self.macro_inline_selected = Some(slot);
-        self.open = false;
+        if self.assign_picker_binding((0x7700 + slot as u16).into()) {
+            self.macro_inline_selected = Some(slot);
+        }
     }
 
     pub(super) fn show_macro_slot_grid(
@@ -489,13 +582,14 @@ impl KeycodePicker {
 
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let scale = metrics.scale;
-        let content_width = metrics.settings_content_width();
-        let row_content_width = metrics.settings_row_content_width();
-        let row_height = metrics.settings_row_height();
+        let content_width = crate::ui_style::settings_page_list_width(ui);
+        let row_content_width = metrics.settings_row_content_width_for(content_width);
+        let row_height = metrics.settings_row_height().max(metrics.value(62.0));
         let control_width = metrics.settings_control_width();
         let control_height = metrics.settings_control_height();
         let control_font_size = metrics.settings_control_font_size();
-        let action_control_width = metrics.value(300.0);
+        let action_control_width =
+            crate::ui_style::settings_sequence_control_width(metrics, row_content_width);
         let language = self.language;
         let custom_pairs = self.custom_keycode_pairs();
         let original = self.macro_snapshot(n);
@@ -516,30 +610,6 @@ impl KeycodePicker {
             crate::ui_style::modal_hint(ui, notice);
             ui.add_space(metrics.value(4.0));
         }
-        if let Some((used, capacity)) = memory_use {
-            let color = if used > capacity {
-                Color32::from_rgb(220, 92, 76)
-            } else {
-                crate::ui_style::muted_text(ui.visuals().dark_mode)
-            };
-            ui.label(
-                RichText::new(crate::i18n::tr_catalog_format(
-                    language,
-                    "macro_editor.memory_use",
-                    &[
-                        ("used", &used.to_string()),
-                        ("capacity", &capacity.to_string()),
-                    ],
-                ))
-                .size(11.0)
-                .color(color),
-            )
-            .on_hover_text(crate::i18n::tr_catalog(
-                language,
-                "macro_editor.memory_use_shared_by_all_macros",
-            ));
-            ui.add_space(metrics.value(4.0));
-        }
         if self
             .macro_text_ascii_replaced
             .is_some_and(|(macro_idx, _)| macro_idx != n)
@@ -558,19 +628,81 @@ impl KeycodePicker {
             ui.add_space(metrics.value(4.0));
         }
 
-        let action_rows = macro_action_rows(&edited_actions);
-        let total_rows = macro_settings_total_rows(action_rows.len());
+        let add_actions = [
+            (
+                "macro_editor.plus_text",
+                "macro_editor.type_characters",
+                MacroAction::Text(String::new()),
+            ),
+            (
+                "macro_editor.plus_tap",
+                "macro_editor.press_and_release_a_key",
+                MacroAction::Tap(0x04),
+            ),
+            (
+                "macro_editor.plus_down",
+                "macro_editor.hold_a_key",
+                MacroAction::Down(0x04),
+            ),
+            (
+                "macro_editor.plus_up",
+                "macro_editor.release_a_key",
+                MacroAction::Up(0x04),
+            ),
+            (
+                "macro_editor.plus_delay",
+                "macro_editor.pause_in_milliseconds",
+                MacroAction::Delay(100),
+            ),
+        ];
+        let add_gap = metrics.size(4.0, 4.0);
+        let add_control_width = action_control_width.min(row_content_width);
+        let add_sizes = add_actions
+            .iter()
+            .map(|(key, _, _)| {
+                crate::ui_style::modern_content_button_size(
+                    ui,
+                    crate::i18n::tr_catalog(language, key),
+                    control_height,
+                    metrics.value(10.5),
+                    metrics.value(48.0),
+                    add_control_width,
+                )
+            })
+            .collect::<Vec<_>>();
+        let add_group_width = (add_sizes.iter().map(|size| size.x).sum::<f32>()
+            + add_gap.x * add_sizes.len().saturating_sub(1) as f32)
+            .ceil()
+            .min(add_control_width);
+        let add_buttons_height =
+            crate::ui_style::modern_button_row_height(&add_sizes, add_group_width, add_gap);
+        let add_section_height = metrics
+            .settings_row_height()
+            .max(add_buttons_height + metrics.value(8.0));
+        let rows = macro_settings_rows(&edited_actions, memory_use.is_some());
+        let action_gap = metrics.value(8.0);
+        let mut action_size = crate::ui_style::modal_action_button_size() * scale;
+        action_size.x = action_size
+            .x
+            .min((row_content_width - 3.0 * action_gap) / 4.0)
+            .max(0.0);
         crate::ui_style::modal_content(
             ui,
             crate::ui_style::ModalLayout::new(content_width).with_top_padding(metrics.value(4.0)),
             |ui| {
+                if self.macro_text_editor.is_some() {
+                    ui.disable();
+                }
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let list = crate::app::allocate_adaptive_settings_list_viewport(
+                let list = crate::app::allocate_adaptive_settings_list_viewport_with_row_height(
                     ui,
-                    "macro_settings",
+                    ("macro_settings", grid_id, n),
                     metrics,
-                    total_rows,
-                    metrics.value(94.0),
+                    rows.len(),
+                    crate::app::settings_action_bar_reserve(metrics, action_size)
+                        + add_section_height
+                        + action_gap,
+                    row_height,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
                     ui.set_clip_rect(list.viewport);
@@ -578,8 +710,26 @@ impl KeycodePicker {
                     ui.spacing_mut().item_spacing.y = 0.0;
 
                     for row_idx in list.first_visible_row..list.last_visible_row {
-                        match row_idx {
-                            0 => {
+                        match rows[row_idx] {
+                            MacroSettingsRow::Group(key) => {
+                                let response = crate::ui_style::settings_list_group_heading(
+                                    ui,
+                                    row_content_width,
+                                    row_height,
+                                    crate::i18n::tr_catalog(language, key),
+                                );
+                                if !list.suppress_tooltips {
+                                    response.on_hover_text(crate::i18n::tr_catalog(
+                                        language,
+                                        if key == "macro_editor.group_properties" {
+                                            "macro_editor.group_properties_help"
+                                        } else {
+                                            "macro_editor.group_sequence_help"
+                                        },
+                                    ));
+                                }
+                            }
+                            MacroSettingsRow::Slot => {
                                 let labels = (0..slot_count)
                                     .map(|idx| {
                                         let name = self
@@ -597,7 +747,7 @@ impl KeycodePicker {
                                     ui,
                                     row_content_width,
                                     row_height,
-                                    crate::i18n::tr_catalog(language, "macro_editor.picker_item"),
+                                    crate::i18n::tr_catalog(language, "macro_editor.macro_to_edit"),
                                     true,
                                     (!list.suppress_tooltips).then_some(crate::i18n::tr_catalog(
                                         language,
@@ -621,7 +771,49 @@ impl KeycodePicker {
                                     },
                                 );
                             }
-                            1 => {
+                            MacroSettingsRow::Memory => {
+                                if let Some((used, capacity)) = memory_use {
+                                    crate::ui_style::settings_list_row_with_tooltip(
+                                        ui,
+                                        row_content_width,
+                                        row_height,
+                                        crate::i18n::tr_catalog(
+                                            language,
+                                            "macro_editor.memory_shared",
+                                        ),
+                                        false,
+                                        (!list.suppress_tooltips).then_some(
+                                            crate::i18n::tr_catalog(
+                                                language,
+                                                "macro_editor.memory_use_shared_by_all_macros",
+                                            ),
+                                        ),
+                                        action_control_width,
+                                        |ui| {
+                                            let value = crate::i18n::tr_catalog_format(
+                                                language,
+                                                "macro_editor.memory_use_value",
+                                                &[
+                                                    ("used", &used.to_string()),
+                                                    ("capacity", &capacity.to_string()),
+                                                ],
+                                            );
+                                            let color = if used > capacity {
+                                                Color32::from_rgb(220, 92, 76)
+                                            } else {
+                                                crate::ui_style::muted_text(ui.visuals().dark_mode)
+                                            };
+                                            crate::ui_style::settings_value_label(
+                                                ui,
+                                                RichText::new(value)
+                                                    .size(metrics.value(11.0))
+                                                    .color(color),
+                                            );
+                                        },
+                                    );
+                                }
+                            }
+                            MacroSettingsRow::Name => {
                                 crate::ui_style::settings_list_row_with_tooltip(
                                     ui,
                                     row_content_width,
@@ -645,7 +837,7 @@ impl KeycodePicker {
                                                 "macro_editor.macro_name",
                                             ),
                                             MACRO_NAME_CHAR_LIMIT,
-                                            egui::Align::Center,
+                                            egui::Align::Min,
                                         );
                                         if response.changed() {
                                             limit_chars(&mut edited_name, MACRO_NAME_CHAR_LIMIT);
@@ -653,7 +845,7 @@ impl KeycodePicker {
                                     },
                                 );
                             }
-                            2 => {
+                            MacroSettingsRow::Description => {
                                 crate::ui_style::settings_list_row_with_tooltip(
                                     ui,
                                     row_content_width,
@@ -695,123 +887,35 @@ impl KeycodePicker {
                                     },
                                 );
                             }
-                            action_row => {
-                                let action_idx = match action_rows.get(action_row - 3) {
-                                    Some(&MacroActionRow::Action(idx)) => idx,
-                                    Some(&MacroActionRow::UntypableText(idx)) => {
-                                        let warning = match edited_actions.get(idx) {
-                                            Some(MacroAction::Text(text)) => {
-                                                macro_text_untypable_warning(language, text)
-                                            }
-                                            _ => None,
-                                        };
-                                        crate::ui_style::settings_list_row(
-                                            ui,
-                                            row_content_width,
-                                            row_height,
-                                            "",
-                                            false,
-                                            action_control_width,
-                                            |ui| {
-                                                if let Some(warning) = warning {
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(warning)
-                                                                .size(metrics.value(11.0))
-                                                                .color(Color32::from_rgb(
-                                                                    220, 92, 76,
-                                                                )),
-                                                        )
-                                                        .wrap(),
-                                                    );
-                                                }
-                                            },
-                                        );
-                                        continue;
+                            MacroSettingsRow::Step(MacroActionRow::UntypableText(idx)) => {
+                                let warning = match edited_actions.get(idx) {
+                                    Some(MacroAction::Text(text)) => {
+                                        macro_text_untypable_warning(language, text)
                                     }
-                                    None => edited_actions.len(),
+                                    _ => None,
                                 };
-                                if action_idx == edited_actions.len() {
-                                    let mut added_action = None;
-                                    crate::ui_style::settings_list_row_with_tooltip(
-                                        ui,
-                                        row_content_width,
-                                        row_height,
-                                        crate::i18n::tr_catalog(language, "macro_editor.actions"),
-                                        true,
-                                        (!list.suppress_tooltips).then_some(
-                                            crate::i18n::tr_catalog(
-                                                language,
-                                                "macro_editor.add_actions_below",
-                                            ),
-                                        ),
-                                        action_control_width,
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.x = metrics.value(4.0);
-                                            let add_width =
-                                                (action_control_width - metrics.value(16.0)) / 5.0;
-                                            let add_size = egui::vec2(add_width, control_height);
-                                            for (label_key, tooltip_key, action) in [
-                                                (
-                                                    "macro_editor.plus_text",
-                                                    "macro_editor.type_characters",
-                                                    MacroAction::Text(String::new()),
-                                                ),
-                                                (
-                                                    "macro_editor.plus_tap",
-                                                    "macro_editor.press_and_release_a_key",
-                                                    MacroAction::Tap(0x04),
-                                                ),
-                                                (
-                                                    "macro_editor.plus_down",
-                                                    "macro_editor.hold_a_key",
-                                                    MacroAction::Down(0x04),
-                                                ),
-                                                (
-                                                    "macro_editor.plus_up",
-                                                    "macro_editor.release_a_key",
-                                                    MacroAction::Up(0x04),
-                                                ),
-                                                (
-                                                    "macro_editor.plus_delay",
-                                                    "macro_editor.pause_in_milliseconds",
-                                                    MacroAction::Delay(100),
-                                                ),
-                                            ] {
-                                                if crate::ui_style::modern_button_with_font(
-                                                    ui,
-                                                    crate::i18n::tr_catalog(language, label_key),
-                                                    add_size,
-                                                    metrics.value(10.5),
-                                                    true,
+                                crate::ui_style::settings_list_row(
+                                    ui,
+                                    row_content_width,
+                                    row_height,
+                                    "",
+                                    false,
+                                    action_control_width,
+                                    |ui| {
+                                        if let Some(warning) = warning {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(warning)
+                                                        .size(metrics.value(11.0))
+                                                        .color(Color32::from_rgb(220, 92, 76)),
                                                 )
-                                                .on_hover_text(crate::i18n::tr_catalog(
-                                                    language,
-                                                    tooltip_key,
-                                                ))
-                                                .clicked()
-                                                {
-                                                    added_action = Some(action);
-                                                }
-                                            }
-                                        },
-                                    );
-                                    if let Some(action) = added_action {
-                                        let opens_key_picker = matches!(
-                                            action,
-                                            MacroAction::Tap(_)
-                                                | MacroAction::Down(_)
-                                                | MacroAction::Up(_)
-                                        );
-                                        edited_actions.push(action);
-                                        if opens_key_picker {
-                                            self.macro_key_pick =
-                                                Some((n, edited_actions.len() - 1));
+                                                .wrap(),
+                                            );
                                         }
-                                    }
-                                    continue;
-                                }
-
+                                    },
+                                );
+                            }
+                            MacroSettingsRow::Step(MacroActionRow::Action(action_idx)) => {
                                 let action_count = edited_actions.len();
                                 let action = &mut edited_actions[action_idx];
                                 let (label, tooltip) = match action {
@@ -850,42 +954,186 @@ impl KeycodePicker {
                                             "macro_editor.wait_before_next_action",
                                         ),
                                     ),
-                                    MacroAction::Raw(_) => {
-                                        ("Raw", "Raw macro bytes preserved for compatibility")
-                                    }
+                                    MacroAction::Raw(_) => (
+                                        crate::i18n::tr_catalog(language, "macro_editor.raw"),
+                                        crate::i18n::tr_catalog(language, "macro_editor.raw_help"),
+                                    ),
                                 };
 
-                                crate::ui_style::settings_list_row_with_tooltip(
+                                crate::ui_style::settings_sequence_row_with_tooltip(
                                     ui,
                                     row_content_width,
                                     row_height,
+                                    action_idx + 1,
                                     label,
-                                    true,
                                     (!list.suppress_tooltips).then_some(tooltip),
-                                    action_control_width,
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = metrics.value(4.0);
-                                        let small_size = metrics.size(26.0, control_height / scale);
-                                        let up_response = crate::ui_style::modern_button_with_font(
-                                            ui,
-                                            "↑",
-                                            small_size,
-                                            control_font_size,
-                                            action_idx > 0,
-                                        )
-                                        .on_hover_text(crate::i18n::tr_catalog(
-                                            language,
-                                            "macro_editor.move_up",
-                                        ));
+                                    |ui, editor_width| match action {
+                                        MacroAction::Text(text) => {
+                                            let preview_width = control_width.min(editor_width);
+                                            if crate::ui_style::settings_value_control(
+                                                ui,
+                                                preview_width,
+                                                |ui| {
+                                                    crate::ui_style::modern_text_preview_field_sized(
+                                                        ui,
+                                                        ui.make_persistent_id((
+                                                            "macro_text_preview",
+                                                            grid_id,
+                                                            n,
+                                                            action_idx,
+                                                        )),
+                                                        text,
+                                                        preview_width,
+                                                        control_height,
+                                                        crate::i18n::tr_catalog(
+                                                            language,
+                                                            "macro_editor.type_text_here",
+                                                        ),
+                                                    )
+                                                },
+                                            )
+                                            .on_hover_text(crate::i18n::tr_catalog(
+                                                language,
+                                                "macro_editor.edit_text_tooltip",
+                                            ))
+                                            .clicked()
+                                            {
+                                                self.macro_text_editor =
+                                                    Some(MacroTextEditor::new(n, action_idx));
+                                            }
+                                        }
+                                        MacroAction::Tap(keycode)
+                                        | MacroAction::Down(keycode)
+                                        | MacroAction::Up(keycode) => {
+                                            let button_label = (self.supports_universal_macros
+                                                && *keycode & 0xFF00 == 0x7E00)
+                                                .then(|| {
+                                                    crate::universal_symbols::label_for_user_id(
+                                                        *keycode as u8,
+                                                    )
+                                                })
+                                                .flatten()
+                                                .unwrap_or_else(|| {
+                                                    keycode_label_with_names_and_layout(
+                                                        *keycode,
+                                                        &custom_pairs,
+                                                        &self.layer_names,
+                                                        self.key_legend_layout,
+                                                    )
+                                                });
+                                            let response = crate::ui_style::settings_value_control(
+                                                ui,
+                                                metrics.value(54.0),
+                                                |ui| {
+                                                    crate::ui_style::modern_keycap_button(
+                                                        ui,
+                                                        &button_label,
+                                                        metrics.size(54.0, 54.0),
+                                                        true,
+                                                    )
+                                                },
+                                            )
+                                            .on_hover_text(tooltip);
+                                            if response.clicked() {
+                                                self.open_macro_step_picker(n, action_idx);
+                                            }
+                                        }
+                                        MacroAction::Delay(ms) => {
+                                            let suffix = crate::i18n::tr_catalog(
+                                                language,
+                                                "macro_editor.milliseconds_short",
+                                            );
+                                            let unit_width = ui
+                                                .painter()
+                                                .layout_no_wrap(
+                                                    suffix.to_owned(),
+                                                    egui::FontId::proportional(control_font_size),
+                                                    ui.visuals().text_color(),
+                                                )
+                                                .size()
+                                                .x;
+                                            let gap = ui.spacing().item_spacing.x;
+                                            let field_width = metrics
+                                                .value(82.0)
+                                                .min((editor_width - gap - unit_width).max(0.0));
+                                            crate::ui_style::settings_value_control(
+                                                ui,
+                                                field_width + gap + unit_width,
+                                                |ui| {
+                                                    let mut value = ms.to_string();
+                                                    if crate::ui_style::modern_text_field_sized(
+                                                        ui,
+                                                        ui.make_persistent_id((
+                                                            "macro_delay",
+                                                            grid_id,
+                                                            n,
+                                                            action_idx,
+                                                        )),
+                                                        &mut value,
+                                                        field_width,
+                                                        control_height,
+                                                        "",
+                                                        5,
+                                                        egui::Align::Center,
+                                                    )
+                                                    .on_hover_text(crate::i18n::tr_catalog(
+                                                        language,
+                                                        "macro_editor.delay_is_in_milliseconds",
+                                                    ))
+                                                    .changed()
+                                                    {
+                                                        if let Ok(parsed) = value.parse::<u16>() {
+                                                            *ms = parsed;
+                                                        }
+                                                    }
+                                                    ui.label(
+                                                        RichText::new(suffix)
+                                                            .size(control_font_size)
+                                                            .color(crate::ui_style::muted_text(
+                                                                ui.visuals().dark_mode,
+                                                            )),
+                                                    );
+                                                },
+                                            );
+                                        }
+                                        MacroAction::Raw(bytes) => {
+                                            ui.add_sized(
+                                                egui::vec2(editor_width, control_height),
+                                                egui::Label::new(
+                                                    RichText::new(format_raw_macro_bytes(bytes))
+                                                        .size(control_font_size)
+                                                        .color(crate::ui_style::muted_text(
+                                                            ui.visuals().dark_mode,
+                                                        )),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(crate::i18n::tr_catalog(
+                                                language,
+                                                "macro_editor.raw_help",
+                                            ));
+                                        }
+                                    },
+                                    |ui, small_size| {
+                                        let up_response =
+                                            crate::ui_style::modern_row_action_button(
+                                                ui,
+                                                "↑",
+                                                small_size,
+                                                action_idx > 0,
+                                            )
+                                            .on_hover_text(crate::i18n::tr_catalog(
+                                                language,
+                                                "macro_editor.move_up",
+                                            ));
                                         if up_response.clicked() && action_idx > 0 {
                                             move_up = Some(action_idx);
                                         }
                                         let down_response =
-                                            crate::ui_style::modern_button_with_font(
+                                            crate::ui_style::modern_row_action_button(
                                                 ui,
                                                 "↓",
                                                 small_size,
-                                                control_font_size,
                                                 action_idx + 1 < action_count,
                                             )
                                             .on_hover_text(crate::i18n::tr_catalog(
@@ -897,143 +1145,9 @@ impl KeycodePicker {
                                             move_down = Some(action_idx);
                                         }
 
-                                        let editor_width = metrics.value(200.0);
-                                        match action {
-                                            MacroAction::Text(text) => {
-                                                let text_id = ui.make_persistent_id((
-                                                    "macro_text_action",
-                                                    grid_id,
-                                                    n,
-                                                    action_idx,
-                                                ));
-                                                let response =
-                                                    crate::ui_style::modern_text_field_sized(
-                                                        ui,
-                                                        text_id,
-                                                        text,
-                                                        editor_width,
-                                                        control_height,
-                                                        crate::i18n::tr_catalog(
-                                                            language,
-                                                            "macro_editor.type_text_here",
-                                                        ),
-                                                        // The keyboard's shared macro memory
-                                                        // is the only limit; see the memory line.
-                                                        usize::MAX,
-                                                        egui::Align::Min,
-                                                    )
-                                                    .on_hover_text(crate::i18n::tr_catalog(
-                                                        language,
-                                                        "macro_editor.characters_to_type_when_this_macro_runs",
-                                                    ));
-                                                // Only an edit rewrites a step, so
-                                                // text read from the keyboard stays
-                                                // as read until the user touches it.
-                                                if response.changed() {
-                                                    if let Some((normalized, replaced)) =
-                                                        normalize_macro_text_typography(text)
-                                                    {
-                                                        move_text_cursor_past_typography(
-                                                            ui.ctx(),
-                                                            text_id,
-                                                            text,
-                                                        );
-                                                        *text = normalized;
-                                                        ascii_replaced += replaced;
-                                                    }
-                                                    // The warning row and the notice
-                                                    // follow the edit on the next frame.
-                                                    ui.ctx().request_repaint();
-                                                }
-                                            }
-                                            MacroAction::Tap(keycode)
-                                            | MacroAction::Down(keycode)
-                                            | MacroAction::Up(keycode) => {
-                                                let button_label = (self.supports_universal_macros
-                                                    && *keycode & 0xFF00 == 0x7E00)
-                                                    .then(|| {
-                                                        crate::universal_symbols::label_for_user_id(
-                                                            *keycode as u8,
-                                                        )
-                                                    })
-                                                    .flatten()
-                                                    .unwrap_or_else(|| {
-                                                        keycode_label_with_names_and_layout(
-                                                            *keycode,
-                                                            &custom_pairs,
-                                                            &self.layer_names,
-                                                            self.key_legend_layout,
-                                                        )
-                                                    });
-                                                let response =
-                                                    crate::ui_style::modern_button_with_font(
-                                                        ui,
-                                                        &button_label,
-                                                        egui::vec2(editor_width, control_height),
-                                                        control_font_size,
-                                                        true,
-                                                    )
-                                                    .on_hover_text(tooltip);
-                                                if response.clicked() {
-                                                    self.macro_key_pick = Some((n, action_idx));
-                                                }
-                                            }
-                                            MacroAction::Delay(ms) => {
-                                                let mut value = ms.to_string();
-                                                if crate::ui_style::modern_text_field_sized(
-                                                    ui,
-                                                    ui.make_persistent_id((
-                                                        "macro_delay",
-                                                        grid_id,
-                                                        n,
-                                                        action_idx,
-                                                    )),
-                                                    &mut value,
-                                                    metrics.value(82.0),
-                                                    control_height,
-                                                    "",
-                                                    5,
-                                                    egui::Align::Center,
-                                                )
-                                                .on_hover_text(crate::i18n::tr_catalog(
-                                                    language,
-                                                    "macro_editor.delay_is_in_milliseconds",
-                                                ))
-                                                .changed()
-                                                {
-                                                    if let Ok(parsed) = value.parse::<u16>() {
-                                                        *ms = parsed;
-                                                    }
-                                                }
-                                            }
-                                            MacroAction::Raw(bytes) => {
-                                                ui.add_sized(
-                                                    egui::vec2(
-                                                        editor_width,
-                                                        control_height,
-                                                    ),
-                                                    egui::Label::new(
-                                                        RichText::new(format_raw_macro_bytes(bytes))
-                                                            .size(control_font_size)
-                                                            .color(crate::ui_style::muted_text(
-                                                                ui.visuals().dark_mode,
-                                                            )),
-                                                    )
-                                                    .truncate(),
-                                                )
-                                                .on_hover_text(
-                                                    "Entropy cannot edit these macro bytes yet, but will save them unchanged",
-                                                );
-                                            }
-                                        }
-
                                         let remove_response =
-                                            crate::ui_style::modern_button_with_font(
-                                                ui,
-                                                "×",
-                                                small_size,
-                                                control_font_size,
-                                                true,
+                                            crate::ui_style::modern_row_action_button(
+                                                ui, "×", small_size, true,
                                             )
                                             .on_hover_text(crate::i18n::tr_catalog(
                                                 language,
@@ -1059,19 +1173,88 @@ impl KeycodePicker {
                     );
                 }
 
-                let action_gap = metrics.value(8.0);
-                let mut action_size = crate::ui_style::modal_action_button_size() * scale;
-                action_size.x = action_size
-                    .x
-                    .min((list.viewport.width() - 3.0 * action_gap) / 4.0)
-                    .max(0.0);
-                let actions_rect = crate::app::fixed_settings_action_bar_rect(
+                let base_actions_rect = crate::app::fixed_settings_action_bar_rect(
                     list.viewport,
                     metrics,
                     action_size,
                     4,
                     action_gap,
                 );
+                let add_rect = egui::Rect::from_min_size(
+                    egui::pos2(list.viewport.left(), base_actions_rect.top()),
+                    egui::vec2(row_content_width, add_section_height),
+                );
+                let mut added_action = None;
+                crate::ui_style::allocate_ui_at_rect(ui, add_rect, |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(add_rect));
+                    crate::ui_style::settings_list_row_with_tooltip(
+                        ui,
+                        row_content_width,
+                        add_section_height,
+                        crate::i18n::tr_catalog(language, "macro_editor.actions"),
+                        true,
+                        Some(crate::i18n::tr_catalog(
+                            language,
+                            "macro_editor.add_actions_below",
+                        )),
+                        add_control_width,
+                        |ui| {
+                            crate::ui_style::settings_value_control(ui, add_group_width, |ui| {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(add_group_width, add_buttons_height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = add_gap;
+                                            for ((label_key, tooltip_key, action), size) in
+                                                add_actions.into_iter().zip(add_sizes.iter())
+                                            {
+                                                if crate::ui_style::modern_quiet_button_with_font(
+                                                    ui,
+                                                    crate::i18n::tr_catalog(language, label_key),
+                                                    *size,
+                                                    metrics.value(10.5),
+                                                    true,
+                                                )
+                                                .on_hover_text(crate::i18n::tr_catalog(
+                                                    language,
+                                                    tooltip_key,
+                                                ))
+                                                .clicked()
+                                                {
+                                                    added_action = Some(action);
+                                                }
+                                            }
+                                        });
+                                    },
+                                );
+                            });
+                        },
+                    );
+                });
+                if let Some(action) = added_action {
+                    let opens_key_picker = matches!(
+                        action,
+                        MacroAction::Tap(_) | MacroAction::Down(_) | MacroAction::Up(_)
+                    );
+                    let opens_text_editor = matches!(action, MacroAction::Text(_));
+                    edited_actions.push(action);
+                    let action_idx = edited_actions.len() - 1;
+                    if let Some(row) = macro_settings_rows(&edited_actions, memory_use.is_some()).iter().position(|row| {
+                        matches!(row, MacroSettingsRow::Step(MacroActionRow::Action(idx)) if *idx == action_idx)
+                    }) {
+                        crate::app::request_settings_list_row_visible(ui, ("macro_settings", grid_id, n), row);
+                    }
+                    if opens_text_editor {
+                        self.macro_text_editor =
+                            Some(MacroTextEditor::new(n, edited_actions.len() - 1));
+                    }
+                    if opens_key_picker {
+                        self.open_macro_step_picker(n, edited_actions.len() - 1);
+                    }
+                }
+                let actions_rect =
+                    base_actions_rect.translate(egui::vec2(0.0, add_section_height + action_gap));
                 let paste_blocked = self.macro_paste_blocked(n, memory_use);
                 crate::ui_style::allocate_ui_at_rect(ui, actions_rect, |ui| {
                     ui.horizontal(|ui| {
@@ -1094,14 +1277,14 @@ impl KeycodePicker {
                                 MacroEditorCommand::Paste,
                             ),
                             (
-                                "alt_repeat_editor.clear",
-                                "key_picker_text.remove_all_actions_from_this_macro",
+                                "macro_editor.clear",
+                                "macro_editor.clear_tooltip",
                                 can_clear,
                                 MacroEditorCommand::Clear,
                             ),
                             (
-                                "alt_repeat_editor.undo",
-                                "key_picker_text.undo_last_change",
+                                "macro_editor.undo",
+                                "macro_editor.undo_tooltip",
                                 can_undo,
                                 MacroEditorCommand::Undo,
                             ),
@@ -1124,14 +1307,17 @@ impl KeycodePicker {
             },
         );
 
+        let text_edit_undo =
+            self.show_macro_text_editor(ui.ctx(), n, &mut edited_actions, &mut ascii_replaced);
+
         if let Some(idx) = remove_idx {
             if idx < edited_actions.len() {
                 edited_actions.remove(idx);
                 if self
-                    .macro_key_pick
+                    .macro_step_destination()
                     .is_some_and(|(macro_idx, action_idx)| macro_idx == n && action_idx >= idx)
                 {
-                    self.macro_key_pick = None;
+                    self.cancel_picker_selection(false);
                 }
             }
         }
@@ -1168,7 +1354,7 @@ impl KeycodePicker {
                     name: edited_name,
                     description: edited_description,
                 },
-                actions_changed.then_some(MacroUndoScope::Actions),
+                actions_changed.then_some(text_edit_undo.unwrap_or(MacroUndoScope::Actions)),
             );
         }
         let replaced_slot = match command {
@@ -1197,7 +1383,7 @@ impl KeycodePicker {
                 {
                     let entry = self.macro_undo_stack.remove(position);
                     let mut snapshot = entry.snapshot;
-                    if matches!(entry.scope, MacroUndoScope::Actions) {
+                    if entry.scope.preserves_metadata() {
                         snapshot.name = self.macro_names[n].clone();
                         snapshot.description = self.macro_descriptions[n].clone();
                     }
@@ -1210,9 +1396,9 @@ impl KeycodePicker {
             _ => false,
         };
         if replaced_slot {
+            self.dismiss_macro_text_editor(ui.ctx());
             self.macro_text_ascii_replaced = None;
-            self.macro_key_pick = None;
-            self.macro_mod_key_pick = None;
+            if self.macro_step_destination().is_some() { self.cancel_picker_selection(false); }
         }
         if let Some(slot) = picked_slot {
             selected_macro = slot;
@@ -1220,6 +1406,116 @@ impl KeycodePicker {
         }
 
         selected_macro
+    }
+
+    pub(crate) fn dismiss_macro_text_editor(&mut self, ctx: &egui::Context) {
+        if let Some(editor) = self.macro_text_editor.take() {
+            ctx.memory_mut(|memory| memory.surrender_focus(editor.text_id()));
+        }
+    }
+
+    fn show_macro_text_editor(
+        &mut self,
+        ctx: &egui::Context,
+        slot: usize,
+        actions: &mut [MacroAction],
+        ascii_replaced: &mut usize,
+    ) -> Option<MacroUndoScope> {
+        let Some(mut editor) = self.macro_text_editor.take() else {
+            return None;
+        };
+        let text_id = editor.text_id();
+        if editor.slot != slot {
+            ctx.memory_mut(|memory| memory.surrender_focus(text_id));
+            return None;
+        }
+        let Some(MacroAction::Text(text)) = actions.get_mut(editor.action) else {
+            ctx.memory_mut(|memory| memory.surrender_focus(text_id));
+            return None;
+        };
+        let before_text = text.clone();
+        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ctx);
+        let size = metrics
+            .size(520.0, 370.0)
+            .min((ctx.content_rect().size() - metrics.size(32.0, 64.0)).max(egui::vec2(1.0, 1.0)));
+        let width = (size.x - metrics.value(42.0)).max(1.0);
+        let focus = std::mem::take(&mut editor.focus_pending);
+        let language = self.language;
+        let mut open = true;
+        let mut done = false;
+        crate::ui_style::centered_modal_window(
+            ctx,
+            crate::i18n::tr_catalog(language, "macro_editor.text_editor_title"),
+            egui::Id::unique(("macro_text_editor", slot, editor.action)),
+            &mut open,
+            size,
+        )
+        .movable(false)
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.label(
+                RichText::new(crate::i18n::tr_catalog(language, "macro_editor.text"))
+                    .size(metrics.value(13.0)),
+            );
+            ui.add_space(metrics.value(6.0));
+            let response = crate::ui_style::modern_multiline_text_field_sized(
+                ui,
+                text_id,
+                text,
+                egui::vec2(width, (size.y - metrics.value(154.0)).max(1.0)),
+                crate::i18n::tr_catalog(language, "macro_editor.type_text_here"),
+                usize::MAX,
+            );
+            if focus {
+                response.request_focus();
+            }
+            if response.changed() {
+                if let Some((normalized, replaced)) = normalize_macro_text_typography(text) {
+                    move_text_cursor_past_typography(ctx, response.id, text);
+                    *text = normalized;
+                    *ascii_replaced += replaced;
+                }
+                ctx.request_repaint();
+            }
+            ui.add_space(metrics.value(8.0));
+            if let Some(warning) = macro_text_untypable_warning(language, text) {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(warning)
+                            .size(metrics.value(11.0))
+                            .color(Color32::from_rgb(220, 92, 76)),
+                    )
+                    .wrap(),
+                )
+                .on_hover_text(crate::i18n::tr_catalog(
+                    language,
+                    "macro_editor.text_unicode_warning",
+                ));
+            }
+            ui.add_space(metrics.value(14.0));
+            ui.vertical_centered(|ui| {
+                done = crate::ui_style::modern_button(
+                    ui,
+                    crate::i18n::tr_catalog(language, "text_expander.rule_editor_done"),
+                    metrics.size(108.0, 32.0),
+                    true,
+                )
+                .clicked();
+            });
+        });
+        // Capture the session before Done/Escape/window-close drops the editor;
+        // a last edit in that same frame belongs to the same undo transaction.
+        let undo_scope = editor.undo_scope_for_text_change(&before_text, text);
+        let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        if escape {
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
+        if !open || done || escape {
+            ctx.memory_mut(|memory| memory.surrender_focus(text_id));
+        } else {
+            self.macro_text_editor = Some(editor);
+        }
+        undo_scope
     }
 
     fn macro_snapshot(&self, n: usize) -> MacroSnapshot {
@@ -1246,14 +1542,7 @@ impl KeycodePicker {
         let metadata_changed =
             previous.name != snapshot.name || previous.description != snapshot.description;
         if let Some(scope) = undo_scope {
-            self.macro_undo_stack.push(MacroUndoEntry {
-                slot: n,
-                snapshot: previous,
-                scope,
-            });
-            if self.macro_undo_stack.len() > 64 {
-                self.macro_undo_stack.remove(0);
-            }
+            record_macro_undo(&mut self.macro_undo_stack, n, previous, &snapshot, scope);
         }
         self.macro_texts[n] = snapshot.bytecode;
         self.macro_actions[n] = snapshot.actions;
@@ -1284,10 +1573,10 @@ impl KeycodePicker {
     }
 
     pub(crate) fn reset_macro_editor(&mut self) {
+        self.macro_text_editor = None;
         self.macro_clipboard = None;
         self.macro_undo_stack.clear();
-        self.macro_key_pick = None;
-        self.macro_mod_key_pick = None;
+        if self.macro_step_destination().is_some() { self.cancel_picker_selection(false); }
     }
 
     fn macro_has_content(&self, n: usize) -> bool {
@@ -1403,165 +1692,311 @@ impl KeycodePicker {
 mod tests {
     use super::*;
 
+    fn text_session_snapshot(text: &str) -> MacroSnapshot {
+        let actions = vec![MacroAction::Text(text.to_owned())];
+        MacroSnapshot {
+            bytecode: encode_macro_actions(&actions),
+            actions,
+            name: "name".into(),
+            description: "description".into(),
+        }
+    }
+
     #[test]
-    fn macro_tap_hold_slots_are_selectable_in_both_views() {
+    fn text_session_undo_groups_typing_and_reopen_starts_a_new_step() {
+        let editor = MacroTextEditor::new(0, 0);
+        let mut history = Vec::new();
+        let mut previous = text_session_snapshot("");
+        for text in ["h", "he", "hel", "hell", "hello"] {
+            let next = text_session_snapshot(text);
+            let MacroAction::Text(before) = &previous.actions[0] else {
+                panic!()
+            };
+            record_macro_undo(
+                &mut history,
+                0,
+                previous.clone(),
+                &next,
+                editor.undo_scope_for_text_change(before, text).unwrap(),
+            );
+            previous = next;
+        }
+        assert_eq!(
+            history.len(),
+            1,
+            "typing in one open editor is one undo step"
+        );
+        assert_eq!(
+            history[0].snapshot.actions,
+            text_session_snapshot("").actions
+        );
+        // A final edit and closing can happen in the same frame. The scope must
+        // outlive the editor and remain part of that same history transaction.
+        let final_scope = editor
+            .undo_scope_for_text_change("hello", "hello!")
+            .unwrap();
+        drop(editor);
+        let next = text_session_snapshot("hello!");
+        record_macro_undo(&mut history, 0, previous, &next, final_scope);
+        assert_eq!(history.len(), 1);
+        let reopened = MacroTextEditor::new(0, 0);
+        let edited = text_session_snapshot("second edit");
+        record_macro_undo(
+            &mut history,
+            0,
+            next.clone(),
+            &edited,
+            reopened
+                .undo_scope_for_text_change("hello!", "second edit")
+                .unwrap(),
+        );
+        assert_eq!(
+            history.len(),
+            2,
+            "reopening the same Text starts a separate undo step"
+        );
+        assert_eq!(history.pop().unwrap().snapshot.actions, next.actions);
+        assert_eq!(
+            history.pop().unwrap().snapshot.actions,
+            text_session_snapshot("").actions
+        );
+    }
+
+    #[test]
+    fn text_session_undo_ignores_noop_and_drops_a_reverted_session() {
+        let older = MacroTextEditor::new(0, 0);
+        let editor = MacroTextEditor::new(0, 0);
+        let a = text_session_snapshot("A");
+        let b = text_session_snapshot("B");
+        let c = text_session_snapshot("C");
+        let mut history = Vec::new();
+        record_macro_undo(
+            &mut history,
+            0,
+            text_session_snapshot("older"),
+            &a,
+            older.undo_scope_for_text_change("older", "A").unwrap(),
+        );
+        assert!(editor.undo_scope_for_text_change("A", "A").is_none());
+        record_macro_undo(
+            &mut history,
+            0,
+            a.clone(),
+            &b,
+            editor.undo_scope_for_text_change("A", "B").unwrap(),
+        );
+        record_macro_undo(
+            &mut history,
+            0,
+            b,
+            &a,
+            editor.undo_scope_for_text_change("B", "A").unwrap(),
+        );
+        assert_eq!(
+            history.len(),
+            1,
+            "returning to the session's original text is not an undo step"
+        );
+        record_macro_undo(
+            &mut history,
+            0,
+            a.clone(),
+            &c,
+            editor.undo_scope_for_text_change("A", "C").unwrap(),
+        );
+        assert_eq!(
+            history.len(),
+            2,
+            "further typing must not merge into an older session after a local undo"
+        );
+        assert_eq!(history[1].snapshot.actions, a.actions);
+    }
+
+    #[test]
+    fn text_session_undo_keeps_add_remove_other_slots_and_history_limit_separate() {
+        let mut history = Vec::new();
+        let empty = MacroSnapshot::default();
+        let created = text_session_snapshot("");
+        record_macro_undo(
+            &mut history,
+            0,
+            empty.clone(),
+            &created,
+            MacroUndoScope::Actions,
+        );
+        let editor = MacroTextEditor::new(0, 0);
+        let mut previous = created.clone();
+        for i in 1..=80 {
+            let text = "a".repeat(i);
+            let next = text_session_snapshot(&text);
+            let MacroAction::Text(before) = &previous.actions[0] else {
+                panic!()
+            };
+            record_macro_undo(
+                &mut history,
+                0,
+                previous.clone(),
+                &next,
+                editor.undo_scope_for_text_change(before, &text).unwrap(),
+            );
+            previous = next;
+        }
+        assert_eq!(
+            history.len(),
+            2,
+            "typing must retain the independent add step and not evict older undo history"
+        );
+        assert_eq!(history[0].snapshot.actions, empty.actions);
+        assert_eq!(history[1].snapshot.actions, created.actions);
+        record_macro_undo(
+            &mut history,
+            0,
+            previous.clone(),
+            &empty,
+            MacroUndoScope::Actions,
+        );
+        assert_eq!(history.len(), 3, "removing the action is its own step");
+        record_macro_undo(
+            &mut history,
+            1,
+            empty.clone(),
+            &created,
+            MacroUndoScope::Slot,
+        );
+        assert_eq!(history.len(), 4);
+        assert_eq!(history.last().unwrap().slot, 1);
+        for _ in 0..80 {
+            record_macro_undo(
+                &mut history,
+                1,
+                empty.clone(),
+                &created,
+                MacroUndoScope::Actions,
+            );
+        }
+        assert_eq!(
+            history.len(),
+            64,
+            "the existing bounded history policy stays intact"
+        );
+    }
+
+    #[test]
+    fn text_session_undo_preserves_metadata_but_whole_slot_undo_does_not() {
+        let editor = MacroTextEditor::new(0, 0);
+        assert!(
+            editor
+                .undo_scope_for_text_change("before", "after")
+                .unwrap()
+                .preserves_metadata()
+        );
+        assert!(MacroUndoScope::Actions.preserves_metadata());
+        assert!(!MacroUndoScope::Slot.preserves_metadata());
+    }
+
+
+    #[test]
+    fn macro_tap_hold_slots_are_selectable_from_shared_search() {
         use rmk_types::action::{Action, KeyAction};
         use rmk_types::modifier::ModifierCombination;
-        for view in [PickerViewMode::Layout, PickerViewMode::List] {
-            for (base, hold) in [
-                (0x3100, Action::Modifier(ModifierCombination::RCTRL)),
-                (0x4300, Action::LayerOn(3)),
-            ] {
-                let ctx = egui::Context::default();
-                let mut picker = KeycodePicker {
-                    open: true,
-                    popup_view_mode: view,
-                    supports_rmk_native_key_actions: true,
-                    rmk_native_key_actions_allowed_for_target: true,
-                    vial_quantum_pending_mt: Some(base),
-                    macro_count: 8,
-                    ..Default::default()
-                };
-                let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-                let mut output = macro_picker_frame(&mut picker, &ctx, vec![]);
-                let mut pos = macro_picker_text_position(&output, "M5");
-                for _ in 0..16 {
-                    if pos.is_some() {
-                        break;
-                    }
-                    output = macro_picker_frame(
-                        &mut picker,
-                        &ctx,
-                        vec![
-                            egui::Event::PointerMoved(egui::pos2(550.0, 550.0)),
-                            egui::Event::MouseWheel {
-                                unit: egui::MouseWheelUnit::Point,
-                                delta: egui::vec2(0.0, -300.0),
-                                modifiers: egui::Modifiers::NONE,
-                                phase: egui::TouchPhase::Move,
-                                source: egui::MouseWheelSource::Unknown,
-                            },
-                        ],
-                    );
-                    pos = macro_picker_text_position(&output, "M5");
-                }
-                macro_picker_click(&mut picker, &ctx, pos.expect("tap macro choice"));
-                assert_eq!(
-                    picker.result,
-                    Some(
-                        KeyAction::TapHold(Action::TriggerMacro(5), hold, Default::default())
-                            .into()
-                    )
-                );
-                assert!(!picker.open);
-                assert!(picker.vial_quantum_pending_mt.is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn tap_dance_hold_macros_are_selectable_in_both_views() {
-        for view in [PickerViewMode::Layout, PickerViewMode::List] {
-            for field in [1, 3] {
-                let ctx = egui::Context::default();
-                let mut picker = KeycodePicker {
-                    popup_view_mode: view,
-                    supports_rmk_native_key_actions: true,
-                    supports_rmk_native_tap_dance_actions: true,
-                    td_key_pick: Some((0, field)),
-                    tap_dance_entries: vec![TapDanceEntry::default()],
-                    macro_count: 1,
-                    ..Default::default()
-                };
-                let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-                let mut output = macro_picker_frame(&mut picker, &ctx, vec![]);
-                let mut pos = macro_picker_text_position(&output, "M0");
-                for _ in 0..16 {
-                    if pos.is_some() {
-                        break;
-                    }
-                    output = macro_picker_frame(
-                        &mut picker,
-                        &ctx,
-                        vec![
-                            egui::Event::PointerMoved(egui::pos2(550.0, 550.0)),
-                            egui::Event::MouseWheel {
-                                unit: egui::MouseWheelUnit::Point,
-                                delta: egui::vec2(0.0, -300.0),
-                                modifiers: egui::Modifiers::NONE,
-                                phase: egui::TouchPhase::Move,
-                                source: egui::MouseWheelSource::Unknown,
-                            },
-                        ],
-                    );
-                    pos = macro_picker_text_position(&output, "M0");
-                }
-                macro_picker_click(&mut picker, &ctx, pos.expect("hold macro choice"));
-                let entry = &picker.tap_dance_entries[0];
-                assert_eq!(
-                    if field == 1 {
-                        entry.on_hold
-                    } else {
-                        entry.on_tap_hold
-                    },
-                    0x7700.into()
-                );
-                assert!(picker.tap_dance_dirty);
-                assert!(picker.td_key_pick.is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn native_universal_macro_choices_select_and_round_trip_in_both_views() {
-        for view in [PickerViewMode::Layout, PickerViewMode::List] {
+        for (base, hold) in [
+            (0x3100, Action::Modifier(ModifierCombination::RCTRL)),
+            (0x4300, Action::LayerOn(3)),
+        ] {
             let ctx = egui::Context::default();
             let mut picker = KeycodePicker {
-                popup_view_mode: view,
-                supports_universal_macros: true,
-                supports_universal_symbols: true,
-                supports_universal_russian_letters: true,
-                supports_extended_russian_letters: false,
-                macro_key_pick: Some((0, 0)),
-                macro_actions: vec![vec![MacroAction::Tap(4)]],
+                supports_rmk_native_key_actions: true,
+                supports_macro: true,
+                macro_count: 8,
+                layer_count: 4,
                 ..Default::default()
             };
-            let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-            let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-            let pos = macro_picker_text_position(&output, "EN").expect("native EN macro choice");
-            macro_picker_click(&mut picker, &ctx, pos);
-            assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x7E82)]);
-            assert_eq!(picker.macro_texts[0], [1, 5, 0x82, 0x7E]);
-            assert_eq!(
-                decode_macro_actions(&picker.macro_texts[0]),
-                picker.macro_actions[0]
+            picker.open_full_key_picker(KeycodeTab::Basic);
+            picker.set_native_endpoint_permission(true);
+            assert!(picker.begin_picker_phase(PickerPhase::TapKey { base, original: None }));
+            click_shared_picker_search_action(
+                &mut picker, &ctx, "M5", PickerAction::Assign(0x7705u16.into()),
             );
-            assert!(picker.macros_dirty);
-            assert!(picker.macro_key_pick.is_none());
+            assert_eq!(picker.result, Some(
+                KeyAction::TapHold(Action::TriggerMacro(5), hold, Default::default()).into()
+            ));
+            assert!(!picker.is_open());
+            assert!(picker.tap_key_base().is_none());
+            assert!(!picker.macros_dirty);
         }
+    }
+
+    #[test]
+    fn tap_dance_hold_macros_are_selectable_from_shared_search() {
+        for field in [1, 3] {
+            let ctx = egui::Context::default();
+            let original = TapDanceEntry::default();
+            let mut picker = KeycodePicker {
+                supports_rmk_native_key_actions: true,
+                supports_rmk_native_tap_dance_actions: true,
+                supports_tap_dance: true,
+                tap_dance_entries: vec![original.clone()],
+                supports_macro: true,
+                macro_count: 1,
+                ..Default::default()
+            };
+            picker.open_tap_dance_field_picker(0, field);
+            click_shared_picker_search_action(
+                &mut picker, &ctx, "M0", PickerAction::Assign(0x7700u16.into()),
+            );
+            let entry = &picker.tap_dance_entries[0];
+            assert_eq!(if field == 1 { entry.on_hold } else { entry.on_tap_hold }, 0x7700u16.into());
+            assert_eq!(entry.on_tap, original.on_tap);
+            assert_eq!(entry.on_double_tap, original.on_double_tap);
+            assert_eq!(if field == 1 { entry.on_tap_hold } else { entry.on_hold },
+                if field == 1 { original.on_tap_hold } else { original.on_hold });
+            assert!(picker.tap_dance_dirty);
+            assert_eq!(picker.tap_dance_undo_stack.len(), 1);
+            assert!(picker.tap_dance_destination().is_none());
+            assert!(picker.result.is_none());
+            assert!(!picker.macros_dirty);
+        }
+    }
+
+    #[test]
+    fn native_universal_macro_choices_select_and_round_trip_from_shared_search() {
+        let ctx = egui::Context::default();
+        let mut picker = shared_macro_picker(MacroAction::Tap(4), true);
+        picker.supports_universal_macros = true;
+        picker.supports_universal_symbols = true;
+        picker.supports_universal_russian_letters = true;
+        picker.supports_extended_russian_letters = false;
+        click_shared_picker_search_action(
+            &mut picker, &ctx, "Universal EN", PickerAction::Assign(0x7E82u16.into()),
+        );
+        assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x7E82)]);
+        assert_eq!(picker.macro_texts[0], [1, 5, 0x82, 0x7E]);
+        assert_eq!(decode_macro_actions(&picker.macro_texts[0]), picker.macro_actions[0]);
+        assert!(picker.macros_dirty);
+        assert!(picker.macro_step_destination().is_none());
+        assert!(picker.result.is_none());
     }
 
     #[test]
     fn universal_macro_actions_are_only_offered_as_taps() {
-        for view in [PickerViewMode::Layout, PickerViewMode::List] {
-            for action in [MacroAction::Down(4), MacroAction::Up(4)] {
-                let ctx = egui::Context::default();
-                let mut picker = KeycodePicker {
-                    popup_view_mode: view,
-                    supports_universal_macros: true,
-                    supports_universal_symbols: true,
-                    macro_key_pick: Some((0, 0)),
-                    macro_actions: vec![vec![action.clone()]],
-                    ..Default::default()
-                };
-                let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-                let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-                assert!(macro_picker_text_position(&output, "EN").is_none());
-                picker.set_macro_key_pick_value(0, 0, 0x7E82);
-                assert_eq!(picker.macro_actions[0], [action]);
-                assert_eq!(picker.macro_key_pick, Some((0, 0)));
-                assert!(!picker.macros_dirty);
-            }
+        for action in [MacroAction::Down(4), MacroAction::Up(4)] {
+            let ctx = egui::Context::default();
+            let mut picker = shared_macro_picker(action.clone(), true);
+            picker.supports_universal_macros = true;
+            picker.supports_universal_symbols = true;
+            let before = picker.macro_snapshot(0);
+            let alias = PickerAction::Assign(0x7E82u16.into());
+            assert!(!shared_picker_search(&mut picker, "Universal EN").iter().any(|row| row.action == alias));
+            assert!(picker.tab_rows(KeycodeTab::UniversalSymbols).is_empty());
+            let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
+            assert!(!picker.assign_picker_binding(crate::universal_symbols::binding(0x82)));
+            assert!(!picker.assign_picker_binding(0x7E82u16.into()));
+            assert_eq!(picker.macro_snapshot(0), before);
+            assert_eq!(picker.macro_actions[0], [action]);
+            assert_eq!(picker.macro_step_destination(), Some((0, 0)));
+            assert!(!picker.macros_dirty);
+            assert!(picker.macro_undo_stack.is_empty());
+            assert!(picker.result.is_none());
         }
     }
 
@@ -1569,41 +2004,44 @@ mod tests {
     fn native_universal_macro_choices_require_firmware_capability() {
         let mut picker = KeycodePicker {
             supports_universal_symbols: true,
+            supports_macro: true,
+            supports_macro_ext_keycodes: true,
+            macro_count: 1,
             macro_actions: vec![vec![MacroAction::Tap(4)]],
             ..Default::default()
         };
-        assert!(picker
-            .macro_universal_key_choices(MacroKeyPickKind::Tap)
-            .is_empty());
-        picker.set_macro_key_pick_value(0, 0, 0x7E82);
+        picker.open_macro_step_picker(0, 0);
+        assert!(!picker.picker_value_supported(0x7E82));
+        assert!(!picker.assign_picker_binding(0x7E82.into()));
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(4)]);
         picker.supports_universal_macros = true;
-        let choices = picker.macro_universal_key_choices(MacroKeyPickKind::Tap);
-        assert!(choices.iter().any(|(value, _, _)| *value == 0x7E82));
-        assert!(!choices.iter().any(|(value, _, _)| *value == 0x7EB0));
-        picker.set_macro_key_pick_value(0, 0, 0x7EB0);
+        assert!(picker.picker_value_supported(0x7E82));
+        assert!(!picker.picker_value_supported(0x7EB0));
+        assert!(!picker.assign_picker_binding(0x7EB0.into()));
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(4)]);
         picker.supports_macro_ext_keycodes = false;
-        assert!(picker
-            .macro_universal_key_choices(MacroKeyPickKind::Tap)
-            .is_empty());
+        assert!(!picker.picker_value_supported(0x7E82));
     }
 
     #[test]
     fn numero_is_not_a_supported_macro_choice_even_with_keymap_capability() {
         for numero in [false, true] {
-            let picker = KeycodePicker {
+            let mut picker = KeycodePicker {
                 supports_universal_numero: numero,
                 supports_universal_macros: true,
                 supports_universal_symbols: true,
                 supports_universal_russian_letters: true,
                 supports_extended_russian_letters: false,
+                supports_macro: true,
+                supports_macro_ext_keycodes: true,
+                macro_count: 1,
+                macro_actions: vec![vec![MacroAction::Tap(4)]],
                 ..Default::default()
             };
-            let choices = picker.macro_universal_key_choices(MacroKeyPickKind::Tap);
-            assert!(!choices.iter().any(|(value, _, _)| *value == 0x7EB4));
+            picker.open_macro_step_picker(0, 0);
+            assert!(!picker.picker_value_supported(0x7EB4));
             for supported in [0x7E82, 0x7E90, 0x7EB3] {
-                assert!(choices.iter().any(|(value, _, _)| *value == supported));
+                assert!(picker.picker_value_supported(supported));
             }
         }
     }
@@ -1617,24 +2055,70 @@ mod tests {
                 MacroAction::Up(4),
             ] {
                 let mut picker = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::Action, suspended: None }),
                     supports_universal_numero: numero,
                     supports_universal_macros: true,
                     supports_universal_symbols: true,
                     supports_universal_russian_letters: true,
                     supports_extended_russian_letters: false,
                     macro_actions: vec![vec![action.clone()]],
-                    macro_key_pick: Some((0, 0)),
                     ..Default::default()
                 };
                 picker.encode_macro(0);
                 let bytes = picker.macro_texts.clone();
-                picker.set_macro_key_pick_value(0, 0, 0x7EB4);
+                picker.assign_picker_binding((0x7EB4).into());
                 assert_eq!(picker.macro_actions[0], [action]);
                 assert_eq!(picker.macro_texts, bytes);
-                assert_eq!(picker.macro_key_pick, Some((0, 0)));
+                assert_eq!(picker.macro_step_destination(), Some((0, 0)));
                 assert!(!picker.macros_dirty);
             }
         }
+    }
+
+    // Positive firmware/slot/codec evidence is explicit; production defaults stay conservative.
+    fn shared_macro_picker(action: MacroAction, extended: bool) -> KeycodePicker {
+        let mut picker = KeycodePicker {
+            action_firmware: crate::action_support::FirmwareFamily::Qmk,
+            language: crate::i18n::Language::English,
+            supports_macro: true,
+            macro_count: 1,
+            supports_macro_ext_keycodes: extended,
+            layer_count: 2,
+            macro_texts: vec![encode_macro_actions(&[action.clone()])],
+            macro_actions: vec![vec![action]],
+            ..Default::default()
+        };
+        picker.open_macro_step_picker(0, 0);
+        picker
+    }
+
+    fn shared_picker_search(picker: &mut KeycodePicker, query: &str) -> Vec<PickerRow> {
+        picker.search.query = query.into();
+        picker.refresh_vial_search_results();
+        picker.search.results().to_vec()
+    }
+
+    fn click_shared_picker_label(picker: &mut KeycodePicker, ctx: &egui::Context, label: &str) {
+        let _ = macro_picker_frame(picker, ctx, vec![]);
+        let _ = macro_picker_frame(picker, ctx, vec![]);
+        let output = macro_picker_frame(picker, ctx, vec![]);
+        let pos = macro_picker_button_position(&output, label)
+            .unwrap_or_else(|| panic!("missing shared picker button {label:?}"));
+        macro_picker_click(picker, ctx, pos);
+    }
+
+    fn click_shared_picker_search_action(
+        picker: &mut KeycodePicker,
+        ctx: &egui::Context,
+        query: &str,
+        action: PickerAction,
+    ) {
+        let row = shared_picker_search(picker, query).into_iter()
+            .find(|row| row.action == action)
+            .unwrap_or_else(|| panic!("missing shared search action {action:?} for {query:?}"));
+        assert_eq!(picker.picker_action_in_context(row.action), Some(row.action));
+        // Locate the actual keycap, not the identical painted search query.
+        click_shared_picker_label(picker, ctx, &row.accessible_name());
     }
 
     fn macro_picker_frame(
@@ -1642,6 +2126,7 @@ mod tests {
         ctx: &egui::Context,
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
+        ctx.enable_accesskit();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1657,6 +2142,18 @@ mod tests {
                 DeferredPickerDataState::Ready,
             );
         }))
+    }
+
+    fn macro_picker_button_position(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        output.platform_output.accesskit_update.as_ref()?.nodes.iter().find_map(|(_, node)| {
+            if !matches!(node.role(), egui::accesskit::Role::Button | egui::accesskit::Role::Tab)
+                || node.label() != Some(label)
+            {
+                return None;
+            }
+            let bounds = node.bounds()?;
+            Some(egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, ((bounds.y0 + bounds.y1) * 0.5) as f32))
+        })
     }
 
     fn macro_picker_shape_text_position(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
@@ -1706,315 +2203,191 @@ mod tests {
     }
 
     #[test]
-    fn macro_profile_switch_selects_layer_and_bluetooth_in_both_views() {
-        for view in PickerViewMode::ALL {
-            let ctx = egui::Context::default();
-            let mut picker = KeycodePicker {
-                language: crate::i18n::Language::English,
-                popup_view_mode: view,
-                macro_key_pick: Some((0, 0)),
-                macro_actions: vec![vec![MacroAction::Tap(0x04); 3]],
-                layer_count: 2,
-                custom_keycodes: vec![
-                    (
-                        "BT0".into(),
-                        "BT0".into(),
-                        "Bluetooth Profile 0".into(),
-                        0x7E00,
-                    ),
-                    (
-                        "BT1".into(),
-                        "BT1".into(),
-                        "Bluetooth Profile 1".into(),
-                        0x7E01,
-                    ),
-                ],
-                ..Default::default()
-            };
-            for (idx, label) in [(0, "DF(1)"), (1, "BT0"), (2, "BT1")] {
-                picker.macro_key_pick = Some((0, idx));
-                let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-                let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-                let pos = macro_picker_text_position(&output, label)
-                    .unwrap_or_else(|| panic!("missing {label} in {view:?}"));
-                macro_picker_click(&mut picker, &ctx, pos);
-                assert!(picker.macro_key_pick.is_none());
-            }
-            assert_eq!(
-                picker.macro_actions[0],
-                [
-                    MacroAction::Tap(0x5241),
-                    MacroAction::Tap(0x7E00),
-                    MacroAction::Tap(0x7E01)
-                ]
-            );
-            assert_eq!(
-                picker.macro_texts[0],
-                [1, 5, 0x41, 0x52, 1, 5, 0x7E, 0xFF, 1, 5, 0x01, 0x7E]
-            );
-            assert_eq!(
-                decode_macro_actions(&picker.macro_texts[0]),
-                picker.macro_actions[0]
-            );
-            assert!(picker.macros_dirty);
+    fn macro_profile_switch_selects_layer_and_denies_bluetooth_in_shared_picker() {
+        let ctx = egui::Context::default();
+        let mut picker = shared_macro_picker(MacroAction::Tap(4), true);
+        picker.macro_actions[0] = vec![MacroAction::Tap(4); 3];
+        picker.encode_macro(0);
+        picker.custom_keycodes = vec![
+            ("BT0".into(), "BT0".into(), "Bluetooth Profile 0".into(), 0x7E00),
+            ("BT1".into(), "BT1".into(), "Bluetooth Profile 1".into(), 0x7E01),
+        ];
+        click_shared_picker_search_action(&mut picker, &ctx, "DF", PickerAction::PickLayer(0x5240));
+        assert_eq!(picker.picker_phase(), Some(PickerPhase::Layer { base: 0x5240 }));
+        click_shared_picker_label(&mut picker, &ctx, "Layer 1");
+        assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x5241), MacroAction::Tap(4), MacroAction::Tap(4)]);
+        assert_eq!(picker.macro_texts[0], [1, 5, 0x41, 0x52, 1, 1, 4, 1, 1, 4]);
+        assert_eq!(decode_macro_actions(&picker.macro_texts[0]), picker.macro_actions[0]);
+        assert!(picker.macros_dirty);
+        assert!(picker.macro_step_destination().is_none());
+        picker.macros_dirty = false;
+        for (idx, query, value) in [(1, "BT0", 0x7E00u16), (2, "BT1", 0x7E01)] {
+            picker.open_macro_step_picker(0, idx);
+            let before = picker.macro_snapshot(0);
+            assert!(picker.binding_support(value.into(), BindingTarget::Key).is_supported());
+            assert!(!picker.binding_support(value.into(), BindingTarget::Macro).is_supported());
+            assert!(shared_picker_search(&mut picker, query).is_empty());
+            assert!(picker.tab_rows(KeycodeTab::Bluetooth).is_empty());
+            assert!(!picker.assign_picker_binding(value.into()));
+            assert_eq!(picker.macro_snapshot(0), before);
+            assert_eq!(picker.macro_step_destination(), Some((0, idx)));
+            assert!(!picker.macros_dirty);
             assert!(picker.result.is_none());
+            picker.cancel_picker_selection(false);
         }
     }
 
     #[test]
-    fn macro_special_choices_follow_capabilities_and_action_kind() {
-        for view in PickerViewMode::ALL {
-            for supported in [true, false] {
-                for pending_mod in [None, Some(0x0F00)] {
-                    for action in [
-                        MacroAction::Tap(0x04),
-                        MacroAction::Down(0x04),
-                        MacroAction::Up(0x04),
-                    ] {
-                        let ctx = egui::Context::default();
-                        let tap = matches!(action, MacroAction::Tap(_));
-                        let mut picker = KeycodePicker {
-                            language: crate::i18n::Language::English,
-                            popup_view_mode: view,
-                            supports_macro_ext_keycodes: supported,
-                            macro_mod_key_pick: pending_mod,
-                            macro_key_pick: Some((0, 0)),
-                            macro_actions: vec![vec![action]],
-                            layer_count: 1,
-                            custom_keycodes: vec![
-                                (
-                                    "BT1".into(),
-                                    "BT1".into(),
-                                    "Bluetooth Profile 1".into(),
-                                    0x7E01,
-                                ),
-                                (
-                                    "Layout EN".into(),
-                                    "Layout EN".into(),
-                                    "Layout EN".into(),
-                                    0x7E02,
-                                ),
-                            ],
-                            ..Default::default()
-                        };
-                        let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-                        let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-                        let visible = supported && pending_mod.is_none();
-                        for (label, expected) in [
-                            ("BT1", visible),
-                            ("Layout EN", visible),
-                            ("DF(0)", visible && tap),
-                            ("MO(0)", visible && !tap),
-                        ] {
-                            assert_eq!(macro_picker_text_position(&output, label).is_some(), expected, "{label}, {view:?}, supported={supported}, pending_mod={pending_mod:?}, tap={tap}");
-                            if !expected {
-                                assert!(
-                                    output.shapes.iter().all(|shape| {
-                                        macro_picker_shape_text_position(&shape.shape, label)
-                                            .is_none()
-                                    }),
-                                    "{label} must be absent, including outside the clip rectangle"
-                                );
-                            }
-                        }
-                        assert!(!picker.macros_dirty);
+    fn macro_shared_catalog_choices_follow_capabilities_and_action_kind() {
+        for supported in [true, false] {
+            for pending_mod in [None, Some(0x0F00)] {
+                for action in [MacroAction::Tap(4), MacroAction::Down(4), MacroAction::Up(4)] {
+                    let tap = matches!(action, MacroAction::Tap(_));
+                    let mut picker = shared_macro_picker(action, supported);
+                    picker.custom_keycodes = vec![
+                        ("BT1".into(), "BT1".into(), "Bluetooth Profile 1".into(), 0x7E01),
+                        ("Layout EN".into(), "Layout EN".into(), "Layout EN".into(), 0x7E02),
+                    ];
+                    if let Some(base) = pending_mod {
+                        assert!(picker.begin_picker_phase(PickerPhase::ModifierKey { base }));
                     }
+                    let before = picker.macro_snapshot(0);
+                    let visible = supported && pending_mod.is_none();
+                    let rows = picker.search_rows();
+                    for (candidate, expected) in [
+                        (PickerAction::PickLayer(0x5240), visible && tap),
+                        (PickerAction::PickLayer(0x5220), visible && !tap),
+                        (PickerAction::Assign(0x7E01u16.into()), false),
+                        (PickerAction::Assign(0x7E02u16.into()), false),
+                    ] {
+                        assert_eq!(rows.iter().any(|row| row.action == candidate), expected,
+                            "{candidate:?}, extended={supported}, pending={pending_mod:?}, tap={tap}");
+                        assert_eq!(picker.picker_action_in_context(candidate).is_some(), expected);
+                    }
+                    for value in [0x7E01u16, 0x7E02] {
+                        assert!(!picker.assign_picker_binding(value.into()));
+                    }
+                    assert_eq!(picker.macro_snapshot(0), before);
+                    assert!(!picker.macros_dirty);
+                    assert!(picker.macro_undo_stack.is_empty());
+                    assert!(picker.result.is_none());
                 }
             }
         }
     }
 
     #[test]
-    fn firmware_macro_keys_are_visible_and_encode_in_both_views() {
-        for view in [PickerViewMode::Layout, PickerViewMode::List] {
-            for (action, opcode) in [
-                (MacroAction::Tap(0x04), 5),
-                (MacroAction::Down(0x04), 6),
-                (MacroAction::Up(0x04), 7),
-            ] {
-                for (label, value) in [("Layout EN", 0x7E00), ("Universal !", 0x7E02)] {
-                    let ctx = egui::Context::default();
-                    let mut picker = KeycodePicker {
-                        language: crate::i18n::Language::English,
-                        popup_view_mode: view,
-                        macro_key_pick: Some((0, 0)),
-                        macro_actions: vec![vec![action.clone()]],
-                        custom_keycodes: vec![(label.into(), label.into(), label.into(), value)],
-                        ..Default::default()
-                    };
-                    let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-                    let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-                    let pos = macro_picker_text_position(&output, label)
-                        .expect("firmware keys should be visible without scrolling");
-                    macro_picker_click(&mut picker, &ctx, pos);
-                    assert_eq!(
-                        picker.macro_texts[0],
-                        if value & 0xFF == 0 {
-                            vec![1, opcode, (value >> 8) as u8, 0xFF]
-                        } else {
-                            vec![1, opcode, value as u8, (value >> 8) as u8]
-                        }
-                    );
-                    assert_eq!(
-                        decode_macro_actions(&picker.macro_texts[0]),
-                        picker.macro_actions[0]
-                    );
-                    assert!(picker.macros_dirty);
-                    assert!(picker.macro_key_pick.is_none());
-                }
+    fn firmware_custom_macro_keys_are_denied_but_existing_bytes_round_trip() {
+        for (action, opcode) in [
+            (MacroAction::Tap(4), 5), (MacroAction::Down(4), 6), (MacroAction::Up(4), 7),
+        ] {
+            for (label, value) in [("Layout EN", 0x7E00u16), ("Universal !", 0x7E02)] {
+                let mut picker = shared_macro_picker(action.clone(), true);
+                picker.custom_keycodes = vec![(label.into(), label.into(), label.into(), value)];
+                let before = picker.macro_snapshot(0);
+                assert!(picker.binding_support(value.into(), BindingTarget::Key).is_supported());
+                assert!(!picker.binding_support(value.into(), picker.picker_assignment_target()).is_supported());
+                assert!(!picker.search_rows().iter().any(|row| row.action == PickerAction::Assign(value.into())));
+                assert!(shared_picker_search(&mut picker, label).is_empty());
+                assert!(!picker.assign_picker_binding(value.into()));
+                assert_eq!(picker.macro_snapshot(0), before);
+                assert_eq!(picker.macro_step_destination(), Some((0, 0)));
+                assert!(!picker.macros_dirty);
+                assert!(picker.macro_undo_stack.is_empty());
+                assert!(picker.result.is_none());
+                // Recognition/backup of historical bytes is not new-assignment permission.
+                let historical = match action {
+                    MacroAction::Tap(_) => MacroAction::Tap(value),
+                    MacroAction::Down(_) => MacroAction::Down(value),
+                    MacroAction::Up(_) => MacroAction::Up(value),
+                    _ => unreachable!(),
+                };
+                let bytes = encode_macro_actions(&[historical.clone()]);
+                assert_eq!(bytes, if value & 0xFF == 0 {
+                    vec![1, opcode, (value >> 8) as u8, 0xFF]
+                } else {
+                    vec![1, opcode, value as u8, (value >> 8) as u8]
+                });
+                assert_eq!(decode_macro_actions(&bytes), [historical]);
             }
         }
     }
 
     #[test]
     fn firmware_macro_keys_remain_hidden_without_extended_macro_support() {
-        for view in [PickerViewMode::Layout, PickerViewMode::List] {
+        let ctx = egui::Context::default();
+        let mut picker = shared_macro_picker(MacroAction::Tap(4), false);
+        picker.custom_keycodes = vec![("Layout EN".into(), "Layout EN".into(), "Layout EN".into(), 0x7E00)];
+        let before = picker.macro_snapshot(0);
+        assert!(shared_picker_search(&mut picker, "Layout EN").is_empty());
+        assert!(!picker.picker_value_supported(0x7E00));
+        assert!(!picker.assign_picker_binding(0x7E00u16.into()));
+        let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
+        let output = macro_picker_frame(&mut picker, &ctx, vec![]);
+        assert!(macro_picker_button_position(&output, "Layout EN").is_none());
+        assert_eq!(picker.macro_snapshot(0), before);
+        assert!(!picker.macros_dirty);
+        assert!(picker.macro_undo_stack.is_empty());
+        assert!(picker.result.is_none());
+    }
+
+
+
+    #[test]
+    fn macro_shared_categories_and_search_are_read_only() {
+        for language in [crate::i18n::Language::English, crate::i18n::Language::Russian] {
             let ctx = egui::Context::default();
-            let mut picker = KeycodePicker {
-                popup_view_mode: view,
-                supports_macro_ext_keycodes: false,
-                macro_key_pick: Some((0, 0)),
-                macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-                custom_keycodes: vec![(
-                    "Layout EN".into(),
-                    "Layout EN".into(),
-                    "Layout EN".into(),
-                    0x7E00,
-                )],
-                ..Default::default()
-            };
+            let mut picker = shared_macro_picker(MacroAction::Tap(4), true);
+            picker.language = language;
+            let before = picker.macro_snapshot(0);
+            click_shared_picker_label(&mut picker, &ctx, picker_tab_label(language, KeycodeTab::Modifiers));
+            assert_eq!(picker.selected_tab, KeycodeTab::Modifiers);
+            assert_eq!(picker.picker_phase(), Some(PickerPhase::Action));
+            let chord = PickerAction::PickModKey(0x0F00);
+            assert!(picker.tab_rows(KeycodeTab::Modifiers).iter().any(|row| row.action == chord));
+            assert!(shared_picker_search(&mut picker, &picker_mod_key_label(0x0F00)).iter().any(|row| row.action == chord));
             let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-            let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-            assert!(macro_picker_text_position(&output, "Layout EN").is_none());
-            assert!(!picker.macros_dirty);
-        }
-    }
-
-
-
-    #[test]
-    fn macro_modifier_row_scrolls_with_keys_while_clear_stays_fixed() {
-        for language in [
-            crate::i18n::Language::English,
-            crate::i18n::Language::Russian,
-        ] {
-            let ctx = egui::Context::default();
-            let mut picker = KeycodePicker {
-                language,
-                popup_view_mode: PickerViewMode::List,
-                layer_count: 1,
-                macro_key_pick: Some((0, 0)),
-                macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-                ..Default::default()
-            };
-            for _ in 0..4 {
-                let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
+            let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
+            for value in [0u16, 1] {
+                assert!(!picker.search_rows().iter().any(|row| row.action == PickerAction::Assign(value.into())));
+                assert!(!picker.assign_picker_binding(value.into()));
             }
-            let before = macro_picker_frame(&mut picker, &ctx, vec![]);
-            let clear_label = tr_picker(language, "key_picker.none_clear");
-            let clear_before = macro_picker_text_position(&before, clear_label).unwrap();
-            let modifier_before = macro_picker_text_position(&before, "Hyper").unwrap();
-            let key_before = macro_picker_text_position(&before, "A").unwrap();
-            let mut after = macro_picker_frame(
-                &mut picker,
-                &ctx,
-                vec![
-                    egui::Event::PointerMoved(key_before),
-                    egui::Event::MouseWheel {
-                        source: egui::MouseWheelSource::Unknown,
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: egui::vec2(0.0, -12.0),
-                        modifiers: egui::Modifiers::NONE,
-                        phase: egui::TouchPhase::Move,
-                    },
-                ],
-            );
-            for _ in 0..5 {
-                after = macro_picker_frame(&mut picker, &ctx, vec![]);
-            }
-            let key_after = macro_picker_text_position(&after, "A").unwrap();
-            let clear_after = macro_picker_text_position(&after, clear_label).unwrap();
-            assert!(
-                key_after.y < key_before.y - 1.0,
-                "key list actually scrolled"
-            );
-            assert!(
-                (clear_after.y - clear_before.y).abs() < 1.0,
-                "clear stays fixed"
-            );
-            let modifier_after = macro_picker_text_position(&after, "Hyper").unwrap();
-            assert!(
-                modifier_after.y < modifier_before.y - 1.0,
-                "Mod+Key must scroll with the key list: {language:?}, before={modifier_before:?}, after={modifier_after:?}"
-            );
-            assert!(
-                (modifier_before.y - modifier_after.y - (key_before.y - key_after.y)).abs() < 1.0
-            );
-            assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x04)]);
+            assert_eq!(picker.macro_snapshot(0), before);
+            assert_eq!(picker.macro_step_destination(), Some((0, 0)));
+            assert!(picker.modifier_key_base().is_none());
             assert!(!picker.macros_dirty);
-            assert!(picker.macro_mod_key_pick.is_none());
+            assert!(picker.macro_undo_stack.is_empty());
+            assert!(picker.result.is_none());
         }
     }
 
     #[test]
-    fn macro_modifier_picker_mouse_selection_encodes_hyper_f16_for_each_action_kind() {
+    fn macro_shared_builder_click_and_physical_f16_encode_each_action_kind() {
         for (action, expected, opcode) in [
-            (MacroAction::Tap(0x04), MacroAction::Tap(0x0F6B), 5),
-            (MacroAction::Down(0x04), MacroAction::Down(0x0F6B), 6),
-            (MacroAction::Up(0x04), MacroAction::Up(0x0F6B), 7),
+            (MacroAction::Tap(4), MacroAction::Tap(0x0F6B), 5),
+            (MacroAction::Down(4), MacroAction::Down(0x0F6B), 6),
+            (MacroAction::Up(4), MacroAction::Up(0x0F6B), 7),
         ] {
             let ctx = egui::Context::default();
-            let mut picker = KeycodePicker {
-                language: crate::i18n::Language::English,
-                popup_view_mode: PickerViewMode::Layout,
-                macro_key_pick: Some((0, 0)),
-                macro_actions: vec![vec![action]],
-                ..Default::default()
-            };
-            let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-            let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-            assert!(macro_picker_text_position(&output, "Hyper").is_none());
-            let pos = macro_picker_text_position(&output, "List").expect("List view tab");
-            macro_picker_click(&mut picker, &ctx, pos);
-            assert_eq!(picker.popup_view_mode, PickerViewMode::List);
-            let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-            let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-            let pos = macro_picker_text_position(&output, "Hyper").expect("Hyper choice");
-            macro_picker_click(&mut picker, &ctx, pos);
-            assert_eq!(picker.macro_mod_key_pick, Some(0x0F00));
+            let mut picker = shared_macro_picker(action, true);
+            click_shared_picker_search_action(&mut picker, &ctx, &picker_mod_key_label(0x0F00), PickerAction::PickModKey(0x0F00));
+            assert_eq!(picker.modifier_key_base(), Some(0x0F00));
+            assert!(picker.search.query.is_empty());
             assert!(!picker.macros_dirty);
-
-            let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-            let mut output = macro_picker_frame(&mut picker, &ctx, vec![]);
-            let mut f16 = macro_picker_text_position(&output, "F16");
-            for _ in 0..12 {
-                if f16.is_some() {
-                    break;
-                }
-                output = macro_picker_frame(
-                    &mut picker,
-                    &ctx,
-                    vec![
-                        egui::Event::PointerMoved(egui::pos2(550.0, 550.0)),
-                        egui::Event::MouseWheel {
-                            unit: egui::MouseWheelUnit::Point,
-                            delta: egui::vec2(0.0, -180.0),
-                            modifiers: egui::Modifiers::NONE,
-                            phase: egui::TouchPhase::Move,
-                            source: egui::MouseWheelSource::Unknown,
-                        },
-                    ],
-                );
-                f16 = macro_picker_text_position(&output, "F16");
-            }
-            macro_picker_click(&mut picker, &ctx, f16.expect("visible F16 choice"));
+            // F13-F24 are intentionally absent from the shared visible catalog;
+            // physical input still exercises the supported extended-key codec.
+            assert!(picker.picker_value_supported(0x006B));
+            let _ = macro_picker_frame(&mut picker, &ctx, vec![egui::Event::Key {
+                key: Key::F16, physical_key: Some(Key::F16), pressed: true,
+                repeat: false, modifiers: egui::Modifiers::NONE,
+            }]);
             assert_eq!(picker.macro_actions[0], [expected.clone()]);
             assert_eq!(picker.macro_texts[0], [1, opcode, 0x6B, 0x0F]);
             assert_eq!(decode_macro_actions(&picker.macro_texts[0]), [expected]);
             assert!(picker.macros_dirty);
             assert!(picker.result.is_none());
-            assert!(picker.macro_key_pick.is_none());
-            assert!(picker.macro_mod_key_pick.is_none());
+            assert!(picker.macro_step_destination().is_none());
+            assert!(picker.modifier_key_base().is_none());
         }
     }
 
@@ -2022,8 +2395,7 @@ mod tests {
     fn macro_modifier_picker_escape_cancels_modifier_then_picker_without_changes() {
         let ctx = egui::Context::default();
         let mut picker = KeycodePicker {
-            macro_key_pick: Some((0, 0)),
-            macro_mod_key_pick: Some(0x0F00),
+            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::ModifierKey { base: 0x0F00 }, suspended: None }),
             macro_actions: vec![vec![MacroAction::Tap(0x04)]],
             ..Default::default()
         };
@@ -2035,11 +2407,11 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         let _ = macro_picker_frame(&mut picker, &ctx, vec![escape(true)]);
-        assert!(picker.macro_mod_key_pick.is_none());
-        assert_eq!(picker.macro_key_pick, Some((0, 0)));
+        assert!(picker.modifier_key_base().is_none());
+        assert_eq!(picker.macro_step_destination(), Some((0, 0)));
         let _ = macro_picker_frame(&mut picker, &ctx, vec![escape(false)]);
         let _ = macro_picker_frame(&mut picker, &ctx, vec![escape(true)]);
-        assert!(picker.macro_key_pick.is_none());
+        assert!(picker.macro_step_destination().is_none());
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x04)]);
         assert!(!picker.macros_dirty);
         assert!(picker.result.is_none());
@@ -2049,8 +2421,7 @@ mod tests {
     fn macro_modifier_picker_physical_key_rejects_nested_modifiers_and_accepts_first_base() {
         let ctx = egui::Context::default();
         let mut picker = KeycodePicker {
-            macro_key_pick: Some((0, 0)),
-            macro_mod_key_pick: Some(0x0F00),
+            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::ModifierKey { base: 0x0F00 }, suspended: None }),
             macro_actions: vec![vec![MacroAction::Tap(0x04)]],
             macro_texts: vec![vec![1, 1, 0x04]],
             ..Default::default()
@@ -2063,8 +2434,8 @@ mod tests {
             modifiers,
         };
         let _ = macro_picker_frame(&mut picker, &ctx, vec![key(Key::A, egui::Modifiers::CTRL)]);
-        assert_eq!(picker.macro_mod_key_pick, Some(0x0F00));
-        assert_eq!(picker.macro_key_pick, Some((0, 0)));
+        assert_eq!(picker.modifier_key_base(), Some(0x0F00));
+        assert_eq!(picker.macro_step_destination(), Some((0, 0)));
         assert_eq!(picker.macro_texts[0], [1, 1, 0x04]);
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x04)]);
         assert!(!picker.macros_dirty);
@@ -2079,8 +2450,8 @@ mod tests {
         );
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x0F6B)]);
         assert_eq!(picker.macro_texts[0], [1, 5, 0x6B, 0x0F]);
-        assert!(picker.macro_key_pick.is_none());
-        assert!(picker.macro_mod_key_pick.is_none());
+        assert!(picker.macro_step_destination().is_none());
+        assert!(picker.modifier_key_base().is_none());
         assert!(picker.macros_dirty);
         assert!(picker.result.is_none());
     }
@@ -2089,8 +2460,8 @@ mod tests {
     fn macro_modifier_picker_secondary_click_selects_right_modifier() {
         let ctx = egui::Context::default();
         let mut picker = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::Action, suspended: None }),
             language: crate::i18n::Language::English,
-            macro_key_pick: Some((0, 0)),
             macro_actions: vec![vec![MacroAction::Tap(0x04)]],
             ..Default::default()
         };
@@ -2098,7 +2469,7 @@ mod tests {
         let output = macro_picker_frame(&mut picker, &ctx, vec![]);
         let pos = macro_picker_text_position(&output, "Ctrl").expect("Ctrl modifier choice");
         macro_picker_click_button(&mut picker, &ctx, pos, egui::PointerButton::Secondary);
-        assert_eq!(picker.macro_mod_key_pick, Some(0x1100));
+        assert_eq!(picker.modifier_key_base(), Some(0x1100));
         let _ = macro_picker_frame(
             &mut picker,
             &ctx,
@@ -2113,8 +2484,8 @@ mod tests {
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x1104)]);
         assert_eq!(picker.macro_texts[0], [1, 5, 0x04, 0x11]);
         assert!(picker.macros_dirty);
-        assert!(picker.macro_key_pick.is_none());
-        assert!(picker.macro_mod_key_pick.is_none());
+        assert!(picker.macro_step_destination().is_none());
+        assert!(picker.modifier_key_base().is_none());
         assert!(picker.result.is_none());
     }
 
@@ -2122,9 +2493,8 @@ mod tests {
     fn macro_modifier_picker_cancel_button_preserves_action_and_keeps_picker_open() {
         let ctx = egui::Context::default();
         let mut picker = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::ModifierKey { base: 0x0F00 }, suspended: None }),
             language: crate::i18n::Language::English,
-            macro_key_pick: Some((0, 0)),
-            macro_mod_key_pick: Some(0x0F00),
             macro_actions: vec![vec![MacroAction::Tap(0x04)]],
             macro_texts: vec![vec![1, 1, 0x04]],
             ..Default::default()
@@ -2133,8 +2503,8 @@ mod tests {
         let output = macro_picker_frame(&mut picker, &ctx, vec![]);
         let pos = macro_picker_text_position(&output, "✕ Cancel").expect("Cancel button");
         macro_picker_click(&mut picker, &ctx, pos);
-        assert!(picker.macro_mod_key_pick.is_none());
-        assert_eq!(picker.macro_key_pick, Some((0, 0)));
+        assert!(picker.modifier_key_base().is_none());
+        assert_eq!(picker.macro_step_destination(), Some((0, 0)));
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x04)]);
         assert_eq!(picker.macro_texts[0], [1, 1, 0x04]);
         assert!(!picker.macros_dirty);
@@ -2144,50 +2514,57 @@ mod tests {
     #[test]
     fn macro_modifier_picker_rejects_extended_values_without_firmware_support() {
         let mut picker = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::Action, suspended: None }),
             supports_macro_ext_keycodes: false,
-            macro_key_pick: Some((0, 0)),
             macro_actions: vec![vec![MacroAction::Tap(0x04)]],
             ..Default::default()
         };
-        picker.set_macro_key_pick_value(0, 0, 0x0F6B);
+        picker.assign_picker_binding((0x0F6B).into());
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x04)]);
-        assert_eq!(picker.macro_key_pick, Some((0, 0)));
+        assert_eq!(picker.macro_step_destination(), Some((0, 0)));
         assert!(!picker.macros_dirty);
-        picker.set_macro_key_pick_value(0, 0, 0x006B);
+        picker.assign_picker_binding((0x006B).into());
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x006B)]);
         assert_eq!(picker.macro_texts[0], [1, 1, 0x6B]);
     }
 
     #[test]
-    fn macro_modifier_picker_offers_combos_in_supported_list_view() {
-        for view in PickerViewMode::ALL {
-            for supported in [true, false] {
-                let ctx = egui::Context::default();
-                let mut picker = KeycodePicker {
-                    language: crate::i18n::Language::English,
-                    popup_view_mode: view,
-                    supports_macro_ext_keycodes: supported,
-                    macro_key_pick: Some((0, 0)),
-                    macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-                    ..Default::default()
-                };
-                let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-                let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-                assert_eq!(
-                    macro_picker_text_position(&output, "Hyper").is_some(),
-                    supported && view == PickerViewMode::List,
-                    "{view:?}"
-                );
-                assert!(!picker.macros_dirty);
-                assert!(picker.result.is_none());
+    fn macro_shared_catalog_offers_chord_builders_only_with_extended_support() {
+        for supported in [true, false] {
+            let ctx = egui::Context::default();
+            let mut picker = shared_macro_picker(MacroAction::Tap(4), supported);
+            let before = picker.macro_snapshot(0);
+            let chord = PickerAction::PickModKey(0x0F00);
+            assert_eq!(picker.tab_rows(KeycodeTab::Modifiers).iter().any(|row| row.action == chord), supported);
+            assert_eq!(shared_picker_search(&mut picker, &picker_mod_key_label(0x0F00)).iter().any(|row| row.action == chord), supported);
+            assert_eq!(picker.picker_action_in_context(chord).is_some(), supported);
+            if supported {
+                click_shared_picker_search_action(&mut picker, &ctx, &picker_mod_key_label(0x0F00), chord);
+                assert_eq!(picker.modifier_key_base(), Some(0x0F00));
+            } else {
+                picker.perform_picker_action(chord);
+                assert_eq!(picker.picker_phase(), Some(PickerPhase::Action));
             }
+            assert_eq!(picker.macro_snapshot(0), before);
+            assert!(!picker.macros_dirty);
+            assert!(picker.macro_undo_stack.is_empty());
+            assert!(picker.result.is_none());
         }
     }
 
     #[test]
-    fn macro_editor_keeps_one_trailing_action_selector_row() {
-        assert_eq!(macro_settings_total_rows(0), 4);
-        assert_eq!(macro_settings_total_rows(3), 7);
+    fn macro_editor_inventory_separates_properties_status_and_numbered_steps() {
+        for has_memory in [false, true] {
+            let actions = [MacroAction::Text("hi".into()), MacroAction::Tap(4), MacroAction::Delay(100)];
+            let rows = macro_settings_rows(&actions, has_memory);
+            assert_eq!(rows.len(), 8 + usize::from(has_memory));
+            assert_eq!(rows.iter().filter(|row| matches!(row, MacroSettingsRow::Memory)).count(), usize::from(has_memory));
+            assert_eq!(rows.iter().filter_map(|row| match row {
+                MacroSettingsRow::Step(MacroActionRow::Action(idx)) => Some(*idx), _ => None,
+            }).collect::<Vec<_>>(), vec![0, 1, 2]);
+        }
+        // Adding a step is fixed outside the scrolling inventory.
+        assert_eq!(macro_settings_rows(&[], false).len(), 5);
     }
 
     fn macro_settings_frame(
@@ -2265,15 +2642,15 @@ mod tests {
             macro_descriptions: vec!["All steps".into(), "Original".into()],
             ..Default::default()
         };
-        macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy");
+        macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy macro");
         assert!(!picker.macros_dirty && !picker.macro_metadata_dirty);
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste macro");
         assert_eq!(picker.macro_texts, [source.clone(), source]);
         assert_eq!(picker.macro_actions[1], picker.macro_actions[0]);
         assert_eq!(picker.macro_names[1], "Source");
         assert_eq!(picker.macro_descriptions[1], "All steps");
         assert!(picker.macros_dirty && picker.macro_metadata_dirty);
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Undo");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Undo macro edit");
         assert_eq!(picker.macro_texts[1], b"old");
         assert_eq!(picker.macro_names[1], "Target");
         assert_eq!(picker.macro_descriptions[1], "Original");
@@ -2292,13 +2669,13 @@ mod tests {
             ],
             ..Default::default()
         };
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste macro");
         assert_eq!(picker.macro_texts[1], b"x");
-        macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy");
-        macro_clipboard_click(&mut picker, &ctx, 1, Some((7, 9)), "Paste");
+        macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy macro");
+        macro_clipboard_click(&mut picker, &ctx, 1, Some((7, 9)), "Paste macro");
         assert_eq!(picker.macro_texts[1], b"x");
         assert!(!picker.macros_dirty);
-        macro_clipboard_click(&mut picker, &ctx, 1, Some((7, 10)), "Paste");
+        macro_clipboard_click(&mut picker, &ctx, 1, Some((7, 10)), "Paste macro");
         assert_eq!(picker.macro_texts[1], b"abcd");
         assert!(picker.macros_dirty);
     }
@@ -2322,16 +2699,16 @@ mod tests {
                 crate::rynk::macros::vial_macros_space_used(&picker.macro_texts, 2),
                 initial
             );
-            macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy");
+            macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy macro");
             let target = picker.macro_snapshot(1);
             let revision = picker.macro_edit_revision;
             let capacity = if len == 4 { 10 } else { projected - 1 };
-            macro_clipboard_click(&mut picker, &ctx, 1, Some((initial, capacity)), "Paste");
+            macro_clipboard_click(&mut picker, &ctx, 1, Some((initial, capacity)), "Paste macro");
             assert_eq!(picker.macro_snapshot(1), target);
             assert!(!picker.macros_dirty && !picker.macro_metadata_dirty);
             assert_eq!(picker.macro_edit_revision, revision);
             assert!(picker.macro_undo_stack.is_empty());
-            macro_clipboard_click(&mut picker, &ctx, 1, Some((initial, projected)), "Paste");
+            macro_clipboard_click(&mut picker, &ctx, 1, Some((initial, projected)), "Paste macro");
             assert_eq!(picker.macro_texts[1], source);
             assert_eq!(picker.macro_names[1], "Source");
             assert_eq!(
@@ -2353,21 +2730,21 @@ mod tests {
             macro_names: vec!["Source".into(), "Target".into()],
             ..Default::default()
         };
-        macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy");
+        macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy macro");
         picker.macro_names[0] = "Changed".into();
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste macro");
         assert_eq!(picker.macro_names[1], "Source");
         assert!(picker.macro_metadata_dirty);
         assert!(!picker.macros_dirty);
         picker.macro_metadata_dirty = false;
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste macro");
         assert!(!picker.macro_metadata_dirty);
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Undo");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Undo macro edit");
         assert_eq!(picker.macro_names[1], "Target");
         assert!(!picker.macros_dirty);
         picker.reset_macro_editor();
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste");
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Undo");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste macro");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Undo macro edit");
         assert_eq!(picker.macro_names[1], "Target");
     }
 
@@ -2405,8 +2782,8 @@ mod tests {
             macro_descriptions: vec![String::new(), String::new(), "Edit".into()],
             ..Default::default()
         };
-        macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy");
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste");
+        macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy macro");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste macro");
         let _ = metadata_frame(&mut picker, &ctx, vec![]);
         let output = metadata_frame(&mut picker, &ctx, vec![]);
         let pos = macro_picker_text_position(&output, "Edit").expect("description field");
@@ -2429,7 +2806,7 @@ mod tests {
             let _ = metadata_frame(&mut picker, &ctx, vec![egui::Event::Text("x".into())]);
         }
         assert!(picker.macro_descriptions[2].len() >= 70);
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Undo");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Undo macro edit");
         assert_eq!(picker.macro_texts[1], b"b");
     }
 
@@ -2448,7 +2825,7 @@ mod tests {
         // Metadata edits do not enter the action undo history.
         picker.macro_names[0] = "B".into();
         picker.macro_descriptions[0] = "After".into();
-        macro_clipboard_click(&mut picker, &ctx, 0, None, "Undo");
+        macro_clipboard_click(&mut picker, &ctx, 0, None, "Undo macro edit");
         assert!(picker.macro_actions[0].is_empty());
         assert!(picker.macro_texts[0].is_empty());
         assert_eq!(picker.macro_names[0], "B");
@@ -2465,8 +2842,8 @@ mod tests {
             macro_actions: vec![vec![MacroAction::Text("old".into())], Vec::new()],
             ..Default::default()
         };
-        macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy");
-        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste");
+        macro_clipboard_click(&mut picker, &ctx, 0, None, "Copy macro");
+        macro_clipboard_click(&mut picker, &ctx, 1, None, "Paste macro");
         assert_eq!(picker.macro_texts[1], b"new");
         assert_eq!(picker.macro_actions[1], [MacroAction::Text("new".into())]);
     }
@@ -2484,11 +2861,11 @@ mod tests {
             macro_descriptions: vec!["Preserve".into()],
             ..Default::default()
         };
-        macro_clipboard_click(&mut picker, &ctx, 0, None, "Clear");
+        macro_clipboard_click(&mut picker, &ctx, 0, None, "Clear macro");
         assert!(picker.macro_texts[0].is_empty());
         assert!(picker.macro_names[0].is_empty());
         assert!(picker.macro_descriptions[0].is_empty());
-        macro_clipboard_click(&mut picker, &ctx, 0, None, "Undo");
+        macro_clipboard_click(&mut picker, &ctx, 0, None, "Undo macro edit");
         assert_eq!(picker.macro_texts[0], bytes);
         assert_eq!(picker.macro_names[0], "Raw");
         assert_eq!(picker.macro_descriptions[0], "Preserve");
@@ -2525,8 +2902,8 @@ mod tests {
                 for key in [
                     "macro_editor.copy",
                     "macro_editor.paste",
-                    "alt_repeat_editor.clear",
-                    "alt_repeat_editor.undo",
+                    "macro_editor.clear",
+                    "macro_editor.undo",
                 ] {
                     let label = crate::i18n::tr_catalog(language, key);
                     let shape = output
@@ -2553,7 +2930,7 @@ mod tests {
     #[test]
     fn explicit_slot_pick_assigns_macro_without_marking_contents_dirty() {
         let mut picker = KeycodePicker {
-            open: true,
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::Action, suspended: None }),
             macro_count: 8,
             ..Default::default()
         };
@@ -2565,7 +2942,7 @@ mod tests {
             Some(0x7704)
         );
         assert_eq!(picker.macro_inline_selected, Some(4));
-        assert!(!picker.open);
+        assert!(!picker.is_open());
         assert!(!picker.macros_dirty);
     }
 

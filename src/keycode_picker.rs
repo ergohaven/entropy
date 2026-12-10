@@ -13,13 +13,15 @@ mod keycode_picker_keyboard;
 pub use keycode_picker_keyboard::egui_key_to_qmk;
 #[path = "keycode_picker_model.rs"]
 mod keycode_picker_model;
-pub use keycode_picker_model::{BasicPickerLayout, KeycodeTab, PickerViewMode};
+pub use keycode_picker_model::{BasicPickerLayout, KeycodeTab};
 #[path = "keycode_picker_catalog.rs"]
 mod keycode_picker_catalog;
 use keycode_picker_catalog::*;
 #[path = "keycode_picker_support.rs"]
 mod keycode_picker_support;
 pub(crate) use keycode_picker_support::BindingTarget;
+#[path = "keycode_picker_context.rs"]
+mod keycode_picker_context;
 #[path = "keycode_picker_search.rs"]
 mod keycode_picker_search;
 use keycode_picker_search::*;
@@ -130,28 +132,32 @@ enum MacroKeyPickKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AdvancedSlotKind {
+pub(crate) enum AdvancedSlotKind {
     Macro,
     TapDance,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-enum PickerValuePolicy {
-    #[default]
-    Any,
-    KeyOverrideTrigger,
-    RmkKeyOverrideReplacement,
-}
+#[path = "keycode_picker_session.rs"]
+mod keycode_picker_session;
+pub(crate) use keycode_picker_session::{PickerDestination, PickerGrammar, PickerPhase, PickerSession, TapDanceField};
+#[cfg(test)]
+#[path = "keycode_picker_session_tests.rs"]
+mod keycode_picker_session_tests;
+#[cfg(test)]
+#[path = "keycode_picker_catalog_tests.rs"]
+mod keycode_picker_catalog_tests;
+#[path = "keycode_picker_constructors.rs"]
+mod keycode_picker_constructors;
 
 pub struct KeycodePicker {
-    pub open: bool,
+    pub(crate) session: Option<PickerSession>,
     /// Firmware identity established by the current connection's protocol reply,
     /// not by the Vial transport or the keyboard's display name.
     pub(crate) action_firmware: crate::action_support::FirmwareFamily,
+    pub(crate) action_evidence: crate::firmware_action_evidence::FirmwareActionEvidence,
     pub(crate) lighting_backend: crate::action_support::LightingBackend,
     pub selected_tab: KeycodeTab,
     pub basic_layout: BasicPickerLayout,
-    pub popup_view_mode: PickerViewMode,
     /// Search field state and cached results (keycode_picker_search.rs).
     search: PickerSearch,
     /// Rows of every tab, rebuilt when the picker state changes
@@ -185,21 +191,10 @@ pub struct KeycodePicker {
     /// The connected board speaks Rynk: tap dance fields take the native v1
     /// actions the picker builds as their Rynk upgrade.
     pub rynk_board: bool,
-    pub rmk_native_key_actions_allowed_for_target: bool,
-    value_policy: PickerValuePolicy,
     pub macro_ext_keycodes_disabled_reason: Option<MacroExtKeycodesDisabledReason>,
     pub layer_names: Vec<String>,
     pub layer_count: usize,
     pub layer_has_content: Vec<bool>,
-    // Pending key selection for Mod+Key and Mod-Tap actions
-    pub vial_quantum_pending_mod: Option<u16>,
-    pub vial_quantum_pending_mt: Option<u16>,
-    /// Original native hold and timing while retargeting only its tap action.
-    pub(crate) native_tap_hold_retarget: Option<crate::keyboard::KeyBinding>,
-    pub vial_layer_pending: Option<u16>,
-    pub regular_key_pick: bool,
-    pub regular_key_pick_allow_mod_key: bool,
-    pub regular_mod_key_pick: Option<u16>,
     /// Open macro editor for this macro number (0..15), None = closed
     pub macro_count: usize,
     pub tap_dance_entries: Vec<TapDanceEntry>,
@@ -208,10 +203,6 @@ pub struct KeycodePicker {
     pub tap_dance_editor_open: Option<u8>,
     pub tap_dance_dirty: bool,
     pub tap_dance_synced_entries: Vec<TapDanceEntry>,
-    /// Which field is being edited: (td_idx, field: 0=tap,1=hold,2=dtap,3=taphold)
-    pub td_key_pick: Option<(usize, u8)>,
-    /// Pending tap dance Mod+Key selection: (td_idx, field, modifier base)
-    pub td_mod_key_pick: Option<(usize, u8, u16)>,
     pub macro_inline_selected: Option<u8>,
     /// Macro editor bytecode buffers (one per macro)
     pub macro_texts: Vec<Vec<u8>>,
@@ -237,10 +228,8 @@ pub struct KeycodePicker {
     /// Typographic characters replaced with ASCII while editing Text steps of
     /// this macro: (macro_idx, count). Shown so the rewrite is never silent.
     macro_text_ascii_replaced: Option<(usize, usize)>,
-    /// Macro key picker: (macro_idx, action_idx) being edited
-    macro_key_pick: Option<(usize, usize)>,
-    macro_mod_key_pick: Option<u16>,
-    advanced_slot_picker: Option<AdvancedSlotKind>,
+    /// Transient Text-step editor; content remains in the normal macro snapshot.
+    macro_text_editor: Option<keycode_picker_macro::MacroTextEditor>,
     popup_state: PopupState,
     pub language: crate::i18n::Language,
     pub key_legend_layout: KeyLegendLayout,
@@ -283,9 +272,8 @@ mod tests {
         use egui_kittest::kittest::Queryable;
 
         let picker = KeycodePicker {
-            open: true,
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::TapKey { base: 0x4400, original: None }, suspended: None }),
             language: crate::i18n::Language::English,
-            vial_quantum_pending_mt: Some(0x4400),
             ..Default::default()
         };
         let mut harness = egui_kittest::Harness::builder()
@@ -310,7 +298,7 @@ mod tests {
     #[test]
     fn escape_mid_search_closes_the_picker_and_keeps_it_closed() {
         let mut picker = KeycodePicker {
-            open: true,
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::Action, suspended: None }),
             ..Default::default()
         };
         picker.search.query = "tap dan".into();
@@ -327,25 +315,24 @@ mod tests {
                 picker,
             );
         harness.run();
-        assert!(harness.state().open, "picker should be showing before Esc");
+        assert!(harness.state().is_open(), "picker should be showing before Esc");
 
         harness.key_press(egui::Key::Escape);
         harness.run();
         assert!(
-            !harness.state().open,
+            !harness.state().is_open(),
             "Esc during search must close the picker"
         );
 
         // A ghost reopen on the next frames is exactly the reported bug.
         harness.run_steps(3);
-        assert!(!harness.state().open, "picker must stay closed");
+        assert!(!harness.state().is_open(), "picker must stay closed");
     }
 
     #[test]
-    fn escape_in_pending_modifier_pick_closes_the_whole_picker() {
+    fn escape_in_pending_modifier_pick_backs_out_before_closing_the_picker() {
         let picker = KeycodePicker {
-            open: true,
-            vial_quantum_pending_mod: Some(0x0100),
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::ModifierKey { base: 0x0100 }, suspended: None }),
             ..Default::default()
         };
         let mut harness = egui_kittest::Harness::builder()
@@ -363,18 +350,21 @@ mod tests {
         harness.run();
         harness.key_press(egui::Key::Escape);
         harness.run();
-        assert!(harness.state().vial_quantum_pending_mod.is_none());
+        assert!(harness.state().modifier_key_base().is_none());
         assert!(
-            !harness.state().open,
-            "Esc in the pending pick closes the whole picker, same as the layer pick"
+            harness.state().is_open(),
+            "Esc first removes the composition without cancelling its destination"
         );
+        assert_eq!(harness.state().picker_phase(), Some(PickerPhase::Action));
+        harness.key_press(egui::Key::Escape);
+        harness.run();
         harness.run_steps(3);
-        assert!(!harness.state().open, "picker must stay closed");
+        assert!(!harness.state().is_open(), "the next Esc closes the request");
     }
 
     fn english_picker() -> KeycodePicker {
         KeycodePicker {
-            open: true,
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::Action, suspended: None }),
             language: crate::i18n::Language::English,
             ..Default::default()
         }
@@ -570,7 +560,7 @@ mod tests {
         harness.key_press(egui::Key::Enter);
         harness.run();
         assert_eq!(harness.state().selected_tab, KeycodeTab::Symbols);
-        assert!(harness.state().open);
+        assert!(harness.state().is_open());
     }
 
     #[test]
@@ -591,7 +581,7 @@ mod tests {
             harness.state().result,
             Some(crate::keyboard::KeyBinding::Vial(0x00A9))
         );
-        assert!(!harness.state().open);
+        assert!(!harness.state().is_open());
     }
 
     #[test]
@@ -673,42 +663,42 @@ mod tests {
         assert!(!picker.universal_symbols_available());
 
         let supported = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
             supports_universal_numero: false,
             supports_universal_symbols: true,
             supports_universal_russian_letters: true,
             supports_extended_russian_letters: false,
-            rmk_native_key_actions_allowed_for_target: true,
             ..Default::default()
         };
         assert!(supported.universal_symbols_available());
 
         for unsupported in [
             KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
                 supports_rmk_native_key_actions: false,
                 supports_universal_numero: false,
                 supports_universal_symbols: true,
                 supports_universal_russian_letters: true,
                 supports_extended_russian_letters: false,
-                rmk_native_key_actions_allowed_for_target: true,
                 ..Default::default()
             },
             KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
                 supports_rmk_native_key_actions: true,
                 supports_universal_numero: false,
                 supports_universal_symbols: false,
                 supports_universal_russian_letters: true,
                 supports_extended_russian_letters: false,
-                rmk_native_key_actions_allowed_for_target: true,
                 ..Default::default()
             },
             KeycodePicker {
+            session: None,
                 supports_rmk_native_key_actions: true,
                 supports_universal_numero: false,
                 supports_universal_symbols: true,
                 supports_universal_russian_letters: true,
                 supports_extended_russian_letters: false,
-                rmk_native_key_actions_allowed_for_target: false,
                 ..Default::default()
             },
         ] {
@@ -717,12 +707,12 @@ mod tests {
 
         assert!(supported.universal_russian_letters_available());
         assert!(!KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
             supports_universal_numero: false,
             supports_universal_symbols: true,
             supports_universal_russian_letters: false,
             supports_extended_russian_letters: false,
-            rmk_native_key_actions_allowed_for_target: true,
             ..Default::default()
         }
         .universal_russian_letters_available());
@@ -776,10 +766,10 @@ mod tests {
             .contains(&KeycodeTab::UniversalSymbols));
 
         let supported = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
             supports_universal_numero: false,
             supports_universal_symbols: true,
-            rmk_native_key_actions_allowed_for_target: true,
             ..Default::default()
         };
         let tabs = supported.visible_vial_tabs();
@@ -876,9 +866,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(picker
-            .macro_layer_key_choices(MacroKeyPickKind::Tap)
-            .is_empty());
+        assert!(!picker.binding_support(0x5240.into(), BindingTarget::Macro).is_supported());
         assert!(picker
             .macro_ext_keycodes_notice(crate::i18n::Language::English)
             .expect("RMK notice should be present")
@@ -889,8 +877,8 @@ mod tests {
     fn pending_modifier_picker_renders_layout_and_list_tabs() {
         let ctx = egui::Context::default();
         let mut picker = KeycodePicker::default();
-        picker.open = true;
-        picker.vial_quantum_pending_mod = Some(0x0100);
+        picker.open_full_key_picker(picker.selected_tab);
+        picker.begin_picker_phase(PickerPhase::ModifierKey { base: 0x0100 });
 
         let mut render = || {
             let mut input = egui::RawInput::default();
@@ -918,25 +906,20 @@ mod tests {
     }
 
     #[test]
-    fn mod_key_choices_include_ctrl_gui_for_full_and_compact_pickers() {
+    fn mod_key_choices_include_paired_ctrl_gui_from_shared_inventory() {
         let expected_label = format!("Ctrl+{}/key", crate::keycode::gui_sym());
-        for compact_only in [false, true] {
-            let choice = mod_key_choices(compact_only)
-                .into_iter()
-                .find(|choice| choice.left_value == 0x0900)
-                .expect("Ctrl+GUI Mod+Key choice should be available");
-
-            assert_eq!(choice.right_value, None);
-            assert_eq!(choice.label, expected_label);
-        }
+        let choice = mod_key_choices().into_iter()
+            .find(|choice| choice.left_value == 0x0900)
+            .expect("Ctrl+GUI Mod+Key choice should be available");
+        assert_eq!(choice.right_value, Some(0x1900));
+        assert_eq!(choice.label, expected_label);
     }
 
     #[test]
     fn shifted_symbols_are_available_to_mod_key_pickers() {
         let picker = KeycodePicker {
-            regular_key_pick_allow_mod_key: true,
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Regular { modifiers: true, momentary_layers: false }, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
-            rmk_native_key_actions_allowed_for_target: true,
             ..Default::default()
         };
 
@@ -948,10 +931,7 @@ mod tests {
             assert!(is_mod_key_tap_key_choice(keycode));
             assert!(picker.pending_quantum_key_supported(keycode, false));
             assert!(picker.pending_quantum_key_supported(keycode, true));
-            assert!(picker
-                .regular_key_pick_choices()
-                .iter()
-                .any(|choice| choice.value == value));
+            assert!(picker.regular_key_choice_allowed(keycode));
         }
     }
 
@@ -964,8 +944,8 @@ mod tests {
             (0x4300, Action::LayerOn(3)),
         ] {
             let mut picker = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
                 supports_rmk_native_key_actions: true,
-                rmk_native_key_actions_allowed_for_target: true,
                 ..Default::default()
             };
             picker.finish_quantum_pending_key(base, 0x7705, true);
@@ -984,16 +964,14 @@ mod tests {
     fn macro_tap_hold_requires_native_support_for_the_target() {
         for (supported, allowed) in [(false, false), (true, false), (false, true)] {
             let mut picker = KeycodePicker {
-                open: true,
-                vial_quantum_pending_mt: Some(0x2100),
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: allowed }, phase: PickerPhase::TapKey { base: 0x2100, original: None }, suspended: None }),
                 supports_rmk_native_key_actions: supported,
-                rmk_native_key_actions_allowed_for_target: allowed,
                 ..Default::default()
             };
             picker.finish_quantum_pending_key(0x2100, 0x7705, true);
             assert!(picker.result.is_none());
-            assert!(picker.open);
-            assert_eq!(picker.vial_quantum_pending_mt, Some(0x2100));
+            assert!(picker.is_open());
+            assert_eq!(picker.tap_key_base(), Some(0x2100));
         }
     }
 
@@ -1003,8 +981,8 @@ mod tests {
         use rmk_types::keycode::HidKeyCode;
         use rmk_types::modifier::ModifierCombination;
         let mut picker = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
-            rmk_native_key_actions_allowed_for_target: true,
             ..Default::default()
         };
         picker.finish_quantum_pending_key(0x4300, 0x0222, true);
@@ -1028,8 +1006,8 @@ mod tests {
         use rmk_types::modifier::ModifierCombination;
 
         let mut picker = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
-            rmk_native_key_actions_allowed_for_target: true,
             ..Default::default()
         };
         picker.finish_quantum_pending_key(0x2100, 0x0227, true);
@@ -1099,21 +1077,29 @@ mod tests {
         ] {
             let mut picker = KeycodePicker {
                 supports_rmk_native_key_actions: true,
-                rmk_native_key_actions_allowed_for_target: true,
-                vial_quantum_pending_mt: Some(0x4300),
-                native_tap_hold_retarget: Some(KeyBinding::VialTapHold {
-                    tap: Action::TriggerMacro(5),
-                    hold,
-                    profile,
-                }),
+                supports_macro: true,
+                macro_count: 7,
+                layer_count: 4,
                 ..Default::default()
             };
-            picker.finish_quantum_pending_key(0x4300, value, true);
+            picker.open_full_key_picker(KeycodeTab::Modifiers);
+            picker.set_native_endpoint_permission(true);
+            let original = KeyBinding::VialTapHold {
+                tap: Action::TriggerMacro(5), hold, profile,
+            };
+            assert!(picker.begin_picker_phase(PickerPhase::TapKey { base: 0x4300, original: Some(original) }));
+            assert!(picker.assign_picker_binding(KeyBinding::Vial(value)));
             assert_eq!(
                 picker.result,
                 Some(KeyBinding::VialTapHold { tap, hold, profile })
             );
-            assert!(picker.native_tap_hold_retarget.is_none());
+            let Some(KeyBinding::VialTapHold { hold: actual_hold, profile: actual_profile, .. }) = picker.result else {
+                panic!("retarget must retain the native wire payload");
+            };
+            assert_eq!(actual_hold, hold);
+            assert_eq!(actual_profile, profile);
+            assert!(picker.original_tap_hold().is_none());
+            assert!(!picker.is_open());
         }
     }
 
@@ -1123,16 +1109,14 @@ mod tests {
         use rmk_types::action::{Action, KeyAction};
         for escape in [false, true] {
             let mut picker = KeycodePicker {
-                open: true,
-                vial_quantum_pending_mt: Some(0x4300),
-                native_tap_hold_retarget: Some(KeyBinding::VialTapHold {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::TapKey { base: 0x4300, original: Some(KeyBinding::VialTapHold {
                     tap: Action::TriggerMacro(5),
                     hold: Action::LayerOn(3),
                     profile: VialMorseProfile {
                         raw: (1u64 << 45) | 180,
                         index: 7,
                     },
-                }),
+                }) }, suspended: None }),
                 ..Default::default()
             };
             if escape {
@@ -1148,17 +1132,23 @@ mod tests {
                         }],
                         ..Default::default()
                     },
-                    |_ui| picker.show_pending_picker(&ctx),
+                    |_ui| {
+                        picker.show(
+                            &ctx,
+                            DeferredPickerDataState::Ready,
+                            DeferredPickerDataState::Ready,
+                        )
+                    },
                 ));
             } else {
                 picker.close_from_backdrop();
             }
-            assert!(picker.native_tap_hold_retarget.is_none());
+            assert!(picker.original_tap_hold().is_none());
             assert!(picker.result.is_none());
             picker.open_full_key_picker(KeycodeTab::Modifiers);
             picker.supports_rmk_native_key_actions = true;
-            picker.rmk_native_key_actions_allowed_for_target = true;
-            picker.vial_quantum_pending_mt = Some(0x4200);
+            picker.set_native_endpoint_permission(true);
+            picker.begin_picker_phase(PickerPhase::TapKey { base: 0x4200, original: None });
             picker.finish_quantum_pending_key(0x4200, 0x7706, true);
             assert_eq!(
                 picker.result,
@@ -1193,10 +1183,10 @@ mod tests {
 
         picker.open_key_override_trigger_picker(0x4104);
 
-        assert!(picker.open);
-        assert!(!picker.regular_key_pick);
+        assert!(picker.is_open());
+        assert!(!picker.regular_grammar().is_some());
         assert_eq!(picker.selected_tab, KeycodeTab::Modifiers);
-        assert!(!picker.rmk_native_key_actions_allowed_for_target);
+        assert!(!picker.native_endpoint_permission());
         for value in [0x2204, 0x4104] {
             assert!(picker.picker_value_supported(value));
         }
@@ -1206,7 +1196,7 @@ mod tests {
 
         picker.assign_keycode_value(0x00E1);
         assert!(picker.result.is_none());
-        assert!(picker.open);
+        assert!(picker.is_open());
 
         // RMK Fork's Vial adapter converts this shared wire value to
         // KeyAction::TapHold on-device; Entropy must not collapse it to zero.
@@ -1251,10 +1241,10 @@ mod version_compat_numero_tests {
     #[test]
     fn extended_russian_letter_authoring_and_cache_follow_device_capability() {
         let mut picker = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
             supports_universal_symbols: true,
             supports_universal_russian_letters: true,
-            rmk_native_key_actions_allowed_for_target: true,
             ..Default::default()
         };
         let old = picker.row_fingerprint();
@@ -1279,9 +1269,9 @@ mod version_compat_numero_tests {
     #[test]
     fn version_compat_numero_authoring_and_cache_follow_device_changes() {
         let mut picker = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
             supports_universal_symbols: true,
-            rmk_native_key_actions_allowed_for_target: true,
             ..Default::default()
         };
         let numero = crate::universal_symbols::binding(180);
@@ -1305,10 +1295,10 @@ mod version_compat_numero_tests {
     #[test]
     fn version_compat_old_broad_bit_does_not_offer_numero() {
         let picker = KeycodePicker {
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
             supports_universal_numero: false,
             supports_universal_symbols: true,
-            rmk_native_key_actions_allowed_for_target: true,
             ..Default::default()
         };
         assert!(!picker
@@ -1322,39 +1312,6 @@ mod version_compat_numero_tests {
     }
 }
 
-/// Universal Symbols as a section inside another chooser (e.g. the Tap Dance
-/// key picker). Returns the picked binding.
-fn show_universal_symbol_section(
-    ui: &mut egui::Ui,
-    language: crate::i18n::Language,
-    supports_numero: bool,
-) -> Option<crate::keyboard::KeyBinding> {
-    show_section_heading(
-        ui,
-        tr_picker(language, "key_picker.section_universal_symbols"),
-    );
-    match show_row_grid(ui, &universal_symbol_rows(language, supports_numero)) {
-        Some(PickerAction::Assign(binding)) => Some(binding),
-        _ => None,
-    }
-}
-
-/// Universal Russian letters as a section inside another chooser. Returns
-/// the picked binding.
-fn show_universal_russian_letter_section(
-    ui: &mut egui::Ui,
-    language: crate::i18n::Language,
-    extended: bool,
-) -> Option<crate::keyboard::KeyBinding> {
-    ui.add_space(crate::ui_style::modal_space_sm());
-    let section = crate::i18n::tr_catalog(language, "key_picker_text.international");
-    show_section_heading(ui, section);
-    let rows = universal_russian_letter_rows(language, KeycodeTab::Special, section, extended);
-    match show_row_grid(ui, &rows) {
-        Some(PickerAction::Assign(binding)) => Some(binding),
-        _ => None,
-    }
-}
 
 fn picker_tab_label(language: crate::i18n::Language, tab: KeycodeTab) -> &'static str {
     tr_picker(language, tab.i18n_key())
@@ -1370,94 +1327,17 @@ struct ModKeyChoice {
     left_value: u16,
     right_value: Option<u16>,
     mod_name: String,
-    compact: bool,
 }
 
-fn mod_key_choices(compact_only: bool) -> Vec<ModKeyChoice> {
-    let gui = gui_label(false);
-    let choices = vec![
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0100),
-            left_value: 0x0100,
-            right_value: Some(0x1100),
-            mod_name: "Ctrl".into(),
-            compact: true,
-        },
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0200),
-            left_value: 0x0200,
-            right_value: Some(0x1200),
-            mod_name: "Shift".into(),
-            compact: true,
-        },
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0400),
-            left_value: 0x0400,
-            right_value: Some(0x1400),
-            mod_name: "Alt".into(),
-            compact: true,
-        },
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0800),
-            left_value: 0x0800,
-            right_value: Some(0x1800),
-            mod_name: gui.to_string(),
-            compact: true,
-        },
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0300),
-            left_value: 0x0300,
-            right_value: None,
-            mod_name: "Ctrl+Shift".into(),
-            compact: false,
-        },
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0500),
-            left_value: 0x0500,
-            right_value: None,
-            mod_name: "Ctrl+Alt".into(),
-            compact: false,
-        },
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0900),
-            left_value: 0x0900,
-            right_value: None,
-            mod_name: format!("Ctrl+{gui}"),
-            compact: true,
-        },
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0600),
-            left_value: 0x0600,
-            right_value: None,
-            mod_name: "Shift+Alt (LSA)".into(),
-            compact: false,
-        },
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0700),
-            left_value: 0x0700,
-            right_value: None,
-            mod_name: "Ctrl+Shift+Alt".into(),
-            compact: false,
-        },
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0A00),
-            left_value: 0x0A00,
-            right_value: None,
-            mod_name: format!("{gui}+Shift"),
-            compact: false,
-        },
-        ModKeyChoice {
-            label: picker_mod_key_label(0x0F00),
-            left_value: 0x0F00,
-            right_value: None,
-            mod_name: format!("Ctrl+Shift+Alt+{}", gui_mod_name()),
-            compact: false,
-        },
-    ];
-
-    choices
-        .into_iter()
-        .filter(|choice| !compact_only || choice.compact)
+// All picker surfaces share the same protocol-derived modifier inventory.
+fn mod_key_choices() -> Vec<ModKeyChoice> {
+    keycode_picker_constructors::modifier_mask_pairs()
+        .map(|(left, right)| ModKeyChoice {
+            label: picker_mod_key_label(left << 8),
+            left_value: left << 8,
+            right_value: Some(right << 8),
+            mod_name: keycode_picker_constructors::modifier_name(left, gui_label(false)),
+        })
         .collect()
 }
 
@@ -1469,9 +1349,14 @@ fn picker_mod_tap_label(base: u16) -> String {
 }
 
 fn picker_modifier_label_from_bits(mods: u16) -> String {
-    modifier_label_from_bits(mods)
+    let label = modifier_label_from_bits(mods)
         .replace("Ctl", "Ctrl")
-        .replace("Sft", "Shift")
+        .replace("Sft", "Shift");
+    if label == "Mod" && mods & 0x0F != 0 {
+        keycode_picker_constructors::modifier_short_names(mods, crate::keycode::gui_sym())
+    } else {
+        label
+    }
 }
 
 fn is_bluetooth_custom_keycode(name: &str, label: &str, title: &str) -> bool {
@@ -1511,12 +1396,12 @@ fn picker_action_label(label: &str) -> String {
 impl Default for KeycodePicker {
     fn default() -> Self {
         Self {
-            open: false,
+            session: None,
             action_firmware: crate::action_support::FirmwareFamily::Unknown,
+            action_evidence: Default::default(),
             lighting_backend: crate::action_support::LightingBackend::Unknown,
             selected_tab: KeycodeTab::Basic,
             basic_layout: BasicPickerLayout::Qwerty,
-            popup_view_mode: PickerViewMode::default(),
             search: PickerSearch::default(),
             row_cache: RowCache::default(),
             result: None,
@@ -1543,19 +1428,10 @@ impl Default for KeycodePicker {
             supports_rmk_native_tap_dance_actions: false,
             magic_keycodes: 0,
             rynk_board: false,
-            rmk_native_key_actions_allowed_for_target: false,
-            value_policy: PickerValuePolicy::default(),
             macro_ext_keycodes_disabled_reason: None,
             layer_names: (0..16).map(|i| i.to_string()).collect(),
             layer_count: 0,
             layer_has_content: vec![true; 16],
-            vial_quantum_pending_mod: None,
-            vial_quantum_pending_mt: None,
-            native_tap_hold_retarget: None,
-            vial_layer_pending: None,
-            regular_key_pick: false,
-            regular_key_pick_allow_mod_key: false,
-            regular_mod_key_pick: None,
             macro_inline_selected: None,
             macro_count: 0,
             tap_dance_entries: vec![],
@@ -1564,8 +1440,6 @@ impl Default for KeycodePicker {
             tap_dance_editor_open: None,
             tap_dance_dirty: false,
             tap_dance_synced_entries: vec![],
-            td_key_pick: None,
-            td_mod_key_pick: None,
             macro_texts: vec![Vec::new(); 16],
             macro_names: vec![String::new(); 16],
             macro_descriptions: vec![String::new(); 16],
@@ -1574,9 +1448,7 @@ impl Default for KeycodePicker {
             macro_undo_stack: Vec::new(),
             macro_clipboard: None,
             macro_text_ascii_replaced: None,
-            macro_key_pick: None,
-            macro_mod_key_pick: None,
-            advanced_slot_picker: None,
+            macro_text_editor: None,
             macros_dirty: false,
             macro_edit_revision: 0,
             macro_attempted_revision: None,
@@ -1591,11 +1463,7 @@ impl Default for KeycodePicker {
 
 impl KeycodePicker {
     pub(crate) fn has_open_modal(&self) -> bool {
-        self.open
-            || self.macro_key_pick.is_some()
-            || self.td_key_pick.is_some()
-            || self.td_mod_key_pick.is_some()
-            || self.advanced_slot_picker.is_some()
+        self.is_open() || self.macro_text_editor.is_some()
     }
 
     pub(crate) fn mark_macros_dirty(&mut self) {
@@ -1618,15 +1486,11 @@ impl KeycodePicker {
     }
 
     fn native_universal_symbols_available(&self) -> bool {
-        self.supports_universal_symbols
-            && self.supports_rmk_native_key_actions
-            && self.rmk_native_key_actions_allowed_for_target
+        self.context_universal_symbols_available()
     }
 
     fn universal_russian_letters_available(&self) -> bool {
-        self.supports_universal_russian_letters
-            && self.supports_rmk_native_key_actions
-            && self.rmk_native_key_actions_allowed_for_target
+        self.context_universal_letters_available()
     }
 
     fn picker_keycode_tooltip(
@@ -1638,21 +1502,51 @@ impl KeycodePicker {
     }
 
     pub(crate) fn picker_value_supported(&self, value: u16) -> bool {
-        self.action_keycode_support(value).is_supported()
-            && match self.value_policy {
-                PickerValuePolicy::Any | PickerValuePolicy::RmkKeyOverrideReplacement => true,
-                PickerValuePolicy::KeyOverrideTrigger => {
-                    !matches!(value, 0x0000 | 0x0001 | 0x00E0..=0x00E7)
-                }
-            }
+        self.picker_binding_in_context(crate::keyboard::KeyBinding::Vial(value))
+            .is_some()
     }
 
     fn assign_keycode_value(&mut self, value: u16) {
-        if !self.picker_value_supported(value) {
-            return;
+        self.assign_picker_binding(crate::keyboard::KeyBinding::Vial(value));
+    }
+
+    /// One commit route for rows, search, physical keys, and composed actions.
+    pub(crate) fn assign_picker_binding(&mut self, binding: crate::keyboard::KeyBinding) -> bool {
+        use crate::keyboard::KeyBinding;
+        let Some(destination) = self.picker_destination() else { return false; };
+        let Some(candidate) = self.picker_binding_in_context(binding) else { return false; };
+        let final_binding = match self.picker_phase() {
+            Some(PickerPhase::ModifierKey { base }) => {
+                let KeyBinding::Vial(value) = candidate else { return false; };
+                let Some(binding) = self.quantum_pending_binding(base, value, false) else { return false; };
+                binding
+            }
+            Some(PickerPhase::TapKey { base, .. }) => {
+                let KeyBinding::Vial(value) = candidate else { return false; };
+                let Some(binding) = self.quantum_pending_binding(base, value, true) else { return false; };
+                binding
+            }
+            Some(PickerPhase::Action | PickerPhase::Layer { .. } | PickerPhase::ResourceSlots(_)) => candidate,
+            None => return false,
+        };
+        if !self.binding_support(final_binding, self.picker_assignment_target()).is_supported() { return false; }
+        match destination {
+            PickerDestination::MacroStep { slot, action } => {
+                let KeyBinding::Vial(value) = final_binding else { return false; };
+                if self.macro_key_pick_kind(slot, action).is_none() { return false; }
+                self.set_macro_key_pick_value(slot, action, value);
+            }
+            PickerDestination::TapDanceField { slot, field } => {
+                if slot >= self.tap_dance_entries.len() { return false; }
+                match final_binding {
+                    KeyBinding::Vial(value) => self.set_tap_dance_field(slot, field.wire(), value),
+                    binding => self.set_tap_dance_binding(slot, field.wire(), binding),
+                }
+            }
+            PickerDestination::External { .. } => self.result = Some(final_binding),
         }
-        self.result = Some(crate::keyboard::KeyBinding::Vial(value));
-        self.open = false;
+        self.finish_picker_session();
+        true
     }
 
     fn macro_key_pick_kind(&self, macro_idx: usize, action_idx: usize) -> Option<MacroKeyPickKind> {
@@ -1668,17 +1562,6 @@ impl KeycodePicker {
     }
 
     fn set_macro_key_pick_value(&mut self, macro_idx: usize, action_idx: usize, value: u16) {
-        let value = if let Some(base) = self.macro_mod_key_pick {
-            if !KEYCODES
-                .iter()
-                .any(|kc| kc.value == value && is_mod_key_tap_key_choice(kc))
-            {
-                return;
-            }
-            base | value
-        } else {
-            value
-        };
         let target = match self.macro_key_pick_kind(macro_idx, action_idx) {
             Some(MacroKeyPickKind::Tap) => BindingTarget::Macro,
             Some(MacroKeyPickKind::Down | MacroKeyPickKind::Up) => BindingTarget::MacroHold,
@@ -1698,61 +1581,8 @@ impl KeycodePicker {
             self.encode_macro(macro_idx);
             self.mark_macros_dirty();
         }
-        self.macro_key_pick = None;
-        self.macro_mod_key_pick = None;
-        self.advanced_slot_picker = None;
     }
 
-    fn macro_universal_key_choices(&self, kind: MacroKeyPickKind) -> Vec<(u16, String, String)> {
-        if kind != MacroKeyPickKind::Tap
-            || !self.supports_universal_macros
-            || !self.supports_universal_symbols
-            || !self.supports_macro_ext_keycodes
-        {
-            return Vec::new();
-        }
-        crate::universal_symbols::CONTROLS
-            .iter()
-            .map(|item| item.user_id)
-            .chain(
-                crate::universal_symbols::SYMBOLS
-                    .iter()
-                    .map(|item| item.user_id),
-            )
-            .chain(
-                crate::universal_symbols::RUSSIAN_LETTERS
-                    .iter()
-                    .filter(|_| self.supports_universal_russian_letters)
-                    .map(|item| item.user_id),
-            )
-            // Match the firmware macro aliases, independently of keymap support.
-            .filter(|id| matches!(id, 0x80..=0x84 | 0x90..=0xB3))
-            .filter(|id| self.binding_support((0x7E00 | u16::from(*id)).into(), BindingTarget::Macro).is_supported())
-            .map(|id| {
-                let label = crate::universal_symbols::label_for_user_id(id).unwrap();
-                let tooltip = crate::universal_symbols::tooltip(
-                    crate::universal_symbols::binding(id).rmk_action().unwrap(),
-                )
-                .unwrap();
-                (
-                    0x7E00 | u16::from(id),
-                    label,
-                    crate::i18n::tr_text(self.language, &tooltip),
-                )
-            })
-            .collect()
-    }
-
-    fn macro_layer_key_choices(&self, kind: MacroKeyPickKind) -> Vec<(u16, String, String)> {
-        if !self.supports_macro_ext_keycodes {
-            return Vec::new();
-        }
-
-        let target = if kind == MacroKeyPickKind::Tap { BindingTarget::Macro } else { BindingTarget::MacroHold };
-        self.layer_action_key_choices(kind).into_iter()
-            .filter(|(value, _, _)| self.binding_support((*value).into(), target).is_supported())
-            .collect()
-    }
 
     fn macro_ext_keycodes_notice(&self, language: crate::i18n::Language) -> Option<&'static str> {
         match self.macro_ext_keycodes_disabled_reason? {
@@ -1767,55 +1597,41 @@ impl KeycodePicker {
         }
     }
 
-    fn layer_action_key_choices(&self, kind: MacroKeyPickKind) -> Vec<(u16, String, String)> {
-        let ops: Vec<(u16, &str)> = match kind {
-            MacroKeyPickKind::Tap => {
-                let mut ops = vec![
-                    (0x5260, "TG"),
-                    (0x5200, "TO"),
-                    (0x5240, "DF"),
-                    (0x5280, "OSL"),
-                ];
-                if self.supports_persistent_default_layer {
-                    ops.push((0x52E0, "PDF"));
-                }
-                ops
-            }
-            MacroKeyPickKind::Down | MacroKeyPickKind::Up => vec![(0x5220, "MO")],
-        };
-
-        let count = self.layer_count.max(1);
-        ops.into_iter()
-            .flat_map(|(base, op)| {
-                (0..count).map(move |layer| {
-                    let value = base | layer as u16;
-                    let label = self.layer_action_key_label(op, layer);
-                    let tooltip = keycode_tooltip(value, &[], &self.layer_names);
-                    (value, label, tooltip)
-                })
+    fn layer_action_operations(&self, kind: MacroKeyPickKind) -> Vec<(u16, &'static str)> {
+        crate::action_support::LAYER_OPERATIONS.iter()
+            .filter(|op| match kind {
+                MacroKeyPickKind::Tap => op.tap_macro,
+                MacroKeyPickKind::Down | MacroKeyPickKind::Up => op.held_macro,
             })
+            .filter(|op| op.base != 0x52E0 || self.supports_persistent_default_layer)
+            .map(|op| (op.base, op.name))
             .collect()
     }
 
-    fn layer_action_key_label(&self, op: &str, layer: usize) -> String {
-        match self.layer_names.get(layer) {
-            Some(name) if !name.is_empty() && name != &layer.to_string() => {
-                format!("{op}({layer})\n{name}")
-            }
-            _ => format!("{op}({layer})"),
-        }
+    fn layer_action_value_allowed(&self, value: u16, kind: MacroKeyPickKind) -> bool {
+        self.layer_action_operations(kind).into_iter().any(|(base, _)| {
+            (0..self.layer_count.min(32)).any(|layer| {
+                crate::action_support::layer_builder_value(base, layer) == Some(value)
+            })
+        })
     }
 
-    fn finish_quantum_pending_key(&mut self, base: u16, key_value: u16, is_mt: bool) {
+
+    fn quantum_pending_binding(
+        &self,
+        base: u16,
+        key_value: u16,
+        is_mt: bool,
+    ) -> Option<crate::keyboard::KeyBinding> {
         let is_macro = (0x7700..=0x77FF).contains(&key_value);
         let native_tap_hold = is_mt
             && self.supports_rmk_native_key_actions
-            && self.rmk_native_key_actions_allowed_for_target;
-        if is_mt && (is_macro || self.native_tap_hold_retarget.is_some()) && !native_tap_hold {
-            return;
+            && self.native_context_actions_available();
+        if is_mt && (is_macro || self.original_tap_hold().is_some()) && !native_tap_hold {
+            return None;
         }
         let binding = if native_tap_hold
-            && (self.native_tap_hold_retarget.is_some()
+            && (self.original_tap_hold().is_some()
                 || is_macro
                 || (0x0100..0x2000).contains(&key_value))
         {
@@ -1831,12 +1647,18 @@ impl KeycodePicker {
                     ModifierCombination::from_packed_bits((key_value >> 8) as u8),
                 )
             };
-            match self.native_tap_hold_retarget {
+            match self.original_tap_hold() {
                 Some(KeyBinding::VialTapHold { hold, profile, .. }) => {
                     KeyBinding::VialTapHold { tap, hold, profile }
                 }
                 Some(KeyBinding::Rmk(KeyAction::TapHold(_, hold, profile))) => {
                     KeyAction::TapHold(tap, hold, profile).into()
+                }
+                Some(KeyBinding::Rynk(rmk_types_rynk::action::KeyAction::TapHold(_, hold, profile))) => {
+                    let rmk_types_rynk::action::KeyAction::Single(tap) =
+                        crate::rynk::keycode::binding_action(KeyBinding::Vial(key_value)).ok()?
+                    else { return None; };
+                    KeyBinding::Rynk(rmk_types_rynk::action::KeyAction::TapHold(tap, hold, profile))
                 }
                 _ => {
                     let hold = if base & 0xF000 == 0x4000 {
@@ -1852,19 +1674,21 @@ impl KeycodePicker {
         } else {
             crate::keyboard::KeyBinding::Vial(base | key_value)
         };
-        let target = if self.rmk_native_key_actions_allowed_for_target {
-            BindingTarget::Key
-        } else {
-            BindingTarget::OverrideReplacement
-        };
-        if !self.binding_support(binding, target).is_supported() {
-            return;
+        if !self
+            .binding_support(binding, self.picker_assignment_target())
+            .is_supported()
+        {
+            return None;
         }
-        self.result = Some(binding);
-        self.vial_quantum_pending_mod = None;
-        self.vial_quantum_pending_mt = None;
-        self.native_tap_hold_retarget = None;
-        self.open = false;
+        Some(binding)
+    }
+
+    #[cfg(test)]
+    fn finish_quantum_pending_key(&mut self, base: u16, key_value: u16, is_mt: bool) {
+        let phase = if is_mt {
+            PickerPhase::TapKey { base, original: self.original_tap_hold() }
+        } else { PickerPhase::ModifierKey { base } };
+        if self.begin_picker_phase(phase) { self.assign_keycode_value(key_value); }
     }
 
     fn pending_quantum_key_supported(
@@ -1876,81 +1700,7 @@ impl KeycodePicker {
             || (is_shifted_hid_key_choice(keycode)
                 && (!is_mt
                     || (self.supports_rmk_native_key_actions
-                        && self.rmk_native_key_actions_allowed_for_target)))
-    }
-
-    pub(crate) fn close_from_backdrop(&mut self) {
-        self.open = false;
-        self.regular_key_pick = false;
-        self.regular_key_pick_allow_mod_key = false;
-        self.regular_mod_key_pick = None;
-        self.vial_quantum_pending_mod = None;
-        self.vial_quantum_pending_mt = None;
-        self.native_tap_hold_retarget = None;
-        self.vial_layer_pending = None;
-        self.advanced_slot_picker = None;
-        self.macro_key_pick = None;
-        self.macro_mod_key_pick = None;
-        self.td_key_pick = None;
-        self.td_mod_key_pick = None;
-        self.rmk_native_key_actions_allowed_for_target = false;
-        self.value_policy = PickerValuePolicy::Any;
-    }
-
-    pub(crate) fn open_regular_key_picker_with_mod_key(&mut self, allow_mod_key: bool) {
-        self.result = None;
-        self.open = true;
-        self.regular_key_pick = true;
-        self.regular_key_pick_allow_mod_key = allow_mod_key;
-        self.regular_mod_key_pick = None;
-        self.search.reset();
-        self.vial_quantum_pending_mod = None;
-        self.vial_quantum_pending_mt = None;
-        self.native_tap_hold_retarget = None;
-        self.vial_layer_pending = None;
-        self.advanced_slot_picker = None;
-        self.rmk_native_key_actions_allowed_for_target = false;
-        self.value_policy = PickerValuePolicy::Any;
-    }
-
-    pub(crate) fn open_key_override_replacement_picker(&mut self, allow_momentary_layers: bool) {
-        self.open_regular_key_picker_with_mod_key(true);
-        if allow_momentary_layers {
-            self.value_policy = PickerValuePolicy::RmkKeyOverrideReplacement;
-        }
-    }
-
-    pub(crate) fn open_full_key_picker(&mut self, selected_tab: KeycodeTab) {
-        self.result = None;
-        self.open = true;
-        self.regular_key_pick = false;
-        self.regular_key_pick_allow_mod_key = false;
-        self.regular_mod_key_pick = None;
-        self.search.reset();
-        self.vial_quantum_pending_mod = None;
-        self.vial_quantum_pending_mt = None;
-        self.native_tap_hold_retarget = None;
-        self.vial_layer_pending = None;
-        self.rmk_native_key_actions_allowed_for_target = false;
-        self.value_policy = PickerValuePolicy::Any;
-        self.macro_inline_selected = None;
-        self.tap_dance_editor_open = None;
-        self.td_key_pick = None;
-        self.td_mod_key_pick = None;
-        self.selected_tab = selected_tab;
-    }
-
-    pub(crate) fn open_key_override_trigger_picker(&mut self, current_value: u16) {
-        self.open_full_key_picker(KeycodeTab::Basic);
-        self.value_policy = PickerValuePolicy::KeyOverrideTrigger;
-
-        // QMK Key Overrides and RMK Fork share Vial's u16 entry here. RMK's
-        // firmware adapter converts representable LT/MT values to TapHold;
-        // native RMK actions require a separate lossless Fork endpoint.
-        self.rmk_native_key_actions_allowed_for_target = false;
-        if self.picker_value_supported(current_value) {
-            self.select_tab_for_keycode(current_value);
-        }
+                        && self.native_endpoint_permission())))
     }
 
     pub(crate) fn select_tab_for_keycode(&mut self, value: u16) {
@@ -2004,258 +1754,22 @@ impl KeycodePicker {
         macro_data_state: DeferredPickerDataState,
         tap_dance_data_state: DeferredPickerDataState,
     ) {
-        if self.macro_key_pick.is_none() {
-            self.macro_mod_key_pick = None;
-        }
-        let macro_key_pick_open = self.macro_key_pick.is_some();
-        let regular_key_pick_open = self.regular_key_pick || self.regular_mod_key_pick.is_some();
-        let layer_pick_open = self.vial_layer_pending.is_some();
-        let pending_key_pick_open =
-            self.vial_quantum_pending_mod.is_some() || self.vial_quantum_pending_mt.is_some();
-        let td_key_pick_open = self.td_key_pick.is_some() || self.td_mod_key_pick.is_some();
-        let advanced_slot_open = self.advanced_slot_picker.is_some();
-
-        self.popup_state
-            .begin_frame(PopupKey::PickerWindow, self.open);
-        self.popup_state
-            .begin_frame(PopupKey::MacroKeyPickWindow, macro_key_pick_open);
-        self.popup_state
-            .begin_frame(PopupKey::RegularKeyPickWindow, regular_key_pick_open);
-        self.popup_state
-            .begin_frame(PopupKey::PickLayerWindow, layer_pick_open);
-        self.popup_state
-            .begin_frame(PopupKey::PendingKeyPickWindow, pending_key_pick_open);
-        self.popup_state
-            .begin_frame(PopupKey::TdKeyPickWindow, td_key_pick_open);
-        self.popup_state
-            .begin_frame(PopupKey::AdvancedSlotWindow, advanced_slot_open);
-
-        if !self.open && !macro_key_pick_open && !td_key_pick_open && !advanced_slot_open {
-            return;
-        }
-
-        // If pending mod/MT — show only the minimal second picker, not the full picker
-        let has_pending = self.vial_quantum_pending_mod.is_some()
-            || self.vial_quantum_pending_mt.is_some()
-            || self.vial_layer_pending.is_some();
-        if has_pending {
-            self.show_pending_picker(ctx);
-            return;
-        }
-
-        if self.regular_key_pick {
-            self.show_regular_key_picker(ctx);
-            return;
-        }
-
-        // Macro key picker (sub-window of macro editor)
-        if let Some((macro_idx, action_idx)) = self.macro_key_pick {
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                if self.macro_mod_key_pick.take().is_none() {
-                    self.macro_key_pick = None;
-                }
-                return;
-            }
-            let pending_mod_key = self.macro_mod_key_pick;
-            let mut pick_open = true;
-            let popup_size = key_picker_popup_size(ctx);
-            let title = pending_mod_key.map_or_else(
-                || tr_picker(self.language, "key_picker.pick_key_title").to_owned(),
-                |base| {
-                    format!(
-                        "{}: {}",
-                        tr_picker(self.language, "key_picker.pick_modifier_combo_title"),
-                        picker_mod_key_label(base)
-                    )
-                },
-            );
-            crate::ui_style::centered_modal_window(
-                ctx,
-                &title,
-                self.popup_state.id(PopupKey::MacroKeyPickWindow),
-                &mut pick_open,
-                popup_size,
-            )
-            .show(ctx, |ui| {
-                apply_picker_button_visuals(ui);
-                self.show_popup_view_mode_header(ui);
-                crate::ui_style::modal_intro(
-                    ui,
-                    tr_picker(self.language, "key_picker.press_key_or_click"),
-                );
-                crate::ui_style::modal_hint(
-                    ui,
-                    tr_picker(
-                        self.language,
-                        if pending_mod_key.is_some() {
-                            "key_picker.pending_mod_hint"
-                        } else {
-                            "key_picker.best_for_normal"
-                        },
-                    ),
-                );
-                ui.add_space(crate::ui_style::modal_space_xs());
-                // Physical key capture
-                ctx.input(|i| {
-                    for event in &i.events {
-                        if let egui::Event::Key {
-                            key,
-                            pressed: true,
-                            modifiers,
-                            ..
-                        } = event
-                        {
-                            if let Some(qmk) = egui_key_to_qmk(*key, *modifiers) {
-                                if qmk > 0 && (qmk < 0x0100 || self.supports_macro_ext_keycodes) {
-                                    self.set_macro_key_pick_value(macro_idx, action_idx, qmk);
-                                    if self.macro_key_pick.is_none() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                });
-                if picker_button(
-                    ui,
-                    tr_picker(
-                        self.language,
-                        if pending_mod_key.is_some() {
-                            "key_picker.cancel"
-                        } else {
-                            "key_picker.none_clear"
-                        },
-                    ),
-                    crate::ui_style::modal_action_button_size(),
-                    true,
-                    false,
-                )
-                .clicked()
-                {
-                    if pending_mod_key.is_some() {
-                        self.macro_mod_key_pick = None;
-                    } else {
-                        self.set_macro_key_pick_value(macro_idx, action_idx, 0);
-                    }
-                }
-                ui.add_space(4.0);
-                let layer_choices = self
-                    .macro_key_pick_kind(macro_idx, action_idx)
-                    .map(|kind| self.macro_layer_key_choices(kind))
-                    .unwrap_or_default();
-                let universal_choices = self
-                    .macro_key_pick_kind(macro_idx, action_idx)
-                    .map(|kind| self.macro_universal_key_choices(kind))
-                    .unwrap_or_default();
-                let supports_macro_ext_keycodes = self.supports_macro_ext_keycodes;
-                let key_choices: Vec<&'static crate::keycode::Keycode> = KEYCODES
-                    .iter()
-                    .filter(|kc| {
-                        (if pending_mod_key.is_some() {
-                            is_mod_key_tap_key_choice(kc)
-                        } else {
-                            supports_macro_ext_keycodes || is_8bit_tap_key_choice(kc)
-                        }) && !kc.name.starts_with("RGB_")
-                    })
-                    .collect();
-                egui::ScrollArea::vertical()
-                    .max_height(key_picker_popup_scroll_height(popup_size))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if self.macro_key_pick.is_some()
-                            && pending_mod_key.is_none()
-                            && self.supports_macro_ext_keycodes
-                            && self.popup_view_mode == PickerViewMode::List
-                        {
-                            if let Some(base) = self.show_mod_key_section(ui, false) {
-                                self.macro_mod_key_pick = Some(base);
-                            }
-                        }
-                        if self.macro_key_pick.is_some()
-                            && pending_mod_key.is_none()
-                            && !universal_choices.is_empty()
-                        {
-                            if let Some(value) = show_grouped_popup_choice_buttons(
-                                ui,
-                                vec![(
-                                    tr_picker(
-                                        self.language,
-                                        "key_picker.section_universal_symbols",
-                                    ),
-                                    universal_choices,
-                                )],
-                                self.language,
-                            ) {
-                                self.set_macro_key_pick_value(macro_idx, action_idx, value);
-                            }
-                        }
-                        if self.macro_key_pick.is_some()
-                            && pending_mod_key.is_none()
-                            && supports_macro_ext_keycodes
-                        {
-                            if let Some(value) = self.show_device_keycode_choice_section(ui, true) {
-                                self.set_macro_key_pick_value(macro_idx, action_idx, value);
-                            }
-                            if self.macro_key_pick.is_some() {
-                                if let Some(value) = show_grouped_popup_choice_buttons(
-                                    ui,
-                                    vec![("Layers", layer_choices)],
-                                    self.language,
-                                ) {
-                                    self.set_macro_key_pick_value(macro_idx, action_idx, value);
-                                }
-                            }
-                            if self.macro_key_pick.is_some() {
-                                if let Some(value) = self.show_custom_keycode_choice_section(ui) {
-                                    self.set_macro_key_pick_value(macro_idx, action_idx, value);
-                                }
-                            }
-                        }
-                        if self.macro_key_pick.is_some() {
-                            match self.popup_view_mode {
-                                PickerViewMode::Layout => {
-                                    if let Some(value) =
-                                        self.show_popup_key_choice_view(ui, key_choices, true)
-                                    {
-                                        self.set_macro_key_pick_value(macro_idx, action_idx, value);
-                                    }
-                                }
-                                PickerViewMode::List => {
-                                    if let Some(value) = show_grouped_popup_key_buttons(
-                                        ui,
-                                        key_choices,
-                                        &self.layer_names,
-                                        true,
-                                        self.language,
-                                        self.key_legend_layout,
-                                    ) {
-                                        self.set_macro_key_pick_value(macro_idx, action_idx, value);
-                                    }
-                                }
-                            }
-                        }
-                    });
-            });
-            if !pick_open {
-                self.macro_key_pick = None;
-                self.macro_mod_key_pick = None;
-            }
-            // Don't show macro editor while key picker is open
-            return;
-        }
-
-        // Tap dance key picker
-        if let Some((td_idx, field)) = self.td_key_pick {
-            self.show_td_key_picker(ctx, td_idx, field);
-            return;
-        }
-        if let Some((td_idx, field, _base)) = self.td_mod_key_pick {
-            self.show_td_key_picker(ctx, td_idx, field);
-            return;
-        }
-
+        let active = self.is_open();
+        let key_selection = matches!(self.picker_destination(), Some(PickerDestination::MacroStep { .. } | PickerDestination::TapDanceField { .. }));
+        self.popup_state.begin_frame(PopupKey::PickerWindow, active);
+        self.popup_state.begin_frame(PopupKey::PickLayerWindow, self.layer_picker_base().is_some());
+        self.popup_state.begin_frame(PopupKey::AdvancedSlotWindow, self.advanced_slot_kind().is_some());
+        if !active { return; }
+        let invalid = match self.picker_destination() {
+            Some(PickerDestination::MacroStep { slot, action }) => self.macro_key_pick_kind(slot, action).is_none(),
+            Some(PickerDestination::TapDanceField { slot, .. }) => slot >= self.tap_dance_entries.len(),
+            _ => false,
+        };
+        if invalid { self.cancel_picker_selection(false); return; }
+        // Numeric layer choice is a builder phase, not another key picker.
+        if self.layer_picker_base().is_some() { self.show_pending_picker(ctx); return; }
         let advanced_escape_consumed = self.close_advanced_slot_picker_on_escape(
-            advanced_slot_open && ctx.input(|input| input.key_pressed(Key::Escape)),
+            self.advanced_slot_kind().is_some() && ctx.input(|input| input.key_pressed(Key::Escape)),
         );
         self.show_vial(
             ctx,
@@ -2263,7 +1777,9 @@ impl KeycodePicker {
             tap_dance_data_state,
             !advanced_escape_consumed,
         );
-        self.show_advanced_slot_picker(ctx);
+        if !key_selection {
+            self.show_advanced_slot_picker(ctx);
+        }
     }
 
     // ─────────────────────────── VIAL PICKER ────────────────────────────────
@@ -2282,54 +1798,47 @@ impl KeycodePicker {
             self.selected_tab = KeycodeTab::Special;
         }
 
+        if !self.vial_tab_supported(self.selected_tab) {
+            self.selected_tab = self
+                .visible_vial_tabs()
+                .first()
+                .copied()
+                .unwrap_or(KeycodeTab::Basic);
+        }
+
         if allow_escape_close && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            // Esc always closes the picker, even mid-search; a reopened
-            // picker starts with a cleared query anyway. Pending Mod+Key
-            // picks never reach here: show() routes them to the dedicated
-            // pending picker, which owns its own Esc handling.
-            self.open = false;
+            // Escape backs out of one composition phase; otherwise it closes
+            // the active selection without closing its parent feature editor.
+            self.cancel_picker_selection(true);
             return;
         }
 
-        // Physical key capture is disabled on inline macro editing tab and while text inputs are focused
-        if !matches!(self.selected_tab, KeycodeTab::Macro) && !ctx.egui_wants_keyboard_input() {
-            ctx.input(|i| {
-                for event in &i.events {
-                    if let egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } = event
-                    {
-                        // Physical key capture only when no pending mod (avoid accidental assignment)
-                        if self.vial_quantum_pending_mod.is_none()
-                            && self.vial_quantum_pending_mt.is_none()
-                        {
-                            if self.search.query.is_empty() || modifiers.any() {
-                                if let Some(qmk) = egui_key_to_qmk(*key, *modifiers) {
-                                    self.assign_keycode_value(qmk);
-                                }
-                            }
-                        } else {
-                            // Pending mod: only accept basic keys (no mods pressed)
-                            if !modifiers.any() {
-                                if let Some(qmk) = egui_key_to_qmk(*key, *modifiers) {
-                                    if qmk > 0 && qmk < 0x0100 {
-                                        let base = self
-                                            .vial_quantum_pending_mod
-                                            .or(self.vial_quantum_pending_mt)
-                                            .unwrap_or(0);
-                                        let is_mt = self.vial_quantum_pending_mod.is_none()
-                                            && self.vial_quantum_pending_mt.is_some();
-                                        self.finish_quantum_pending_key(base, qmk, is_mt);
-                                    }
-                                }
+        // The same admission/commit path serves physical keys and clicked rows.
+        // Never capture typing in the shared search field or behind a slot modal.
+        let nested = matches!(self.picker_destination(), Some(PickerDestination::MacroStep { .. } | PickerDestination::TapDanceField { .. }));
+        if (!matches!(self.selected_tab, KeycodeTab::Macro | KeycodeTab::TapDance) || nested)
+            && self.advanced_slot_kind().is_none()
+            && !ctx.egui_wants_keyboard_input()
+        {
+            let events = ctx.input(|input| input.events.clone());
+            for event in events {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                {
+                    if key != Key::Escape && (self.search.query.is_empty() || modifiers.any()) {
+                        if let Some(value) = egui_key_to_qmk(key, modifiers) {
+                            if self.assign_picker_binding(crate::keyboard::KeyBinding::Vial(value))
+                            {
+                                return;
                             }
                         }
                     }
                 }
-            });
+            }
         }
 
         let mut still_open = true;
@@ -2396,10 +1905,6 @@ impl KeycodePicker {
             });
             ui.add_space(12.0);
 
-            if !self.vial_tab_supported(self.selected_tab) {
-                self.selected_tab = KeycodeTab::Basic;
-            }
-
             // Tab bar
             let visible_tabs = self.visible_vial_tabs();
             let panel_id = ui.scope_id().with("picker_tab_panel");
@@ -2438,10 +1943,6 @@ impl KeycodePicker {
                         }
                         self.selected_tab = *tab;
                         self.search.reset();
-                        self.vial_quantum_pending_mod = None;
-                        self.vial_quantum_pending_mt = None;
-                        self.native_tap_hold_retarget = None;
-                        self.vial_layer_pending = None;
                     }
                 }
             });
@@ -2524,249 +2025,30 @@ impl KeycodePicker {
         });
 
         if !still_open {
-            self.open = false;
+            self.cancel_picker_selection(false);
         }
     }
 
-    fn show_regular_key_picker(&mut self, ctx: &egui::Context) {
-        let pending_mod_key = self.regular_mod_key_pick;
-        ctx.input(|i| {
-            for event in &i.events {
-                if let egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } = event
-                {
-                    if *key == egui::Key::Escape {
-                        if self.regular_mod_key_pick.is_some() {
-                            self.regular_mod_key_pick = None;
-                        } else {
-                            self.regular_key_pick = false;
-                            self.regular_key_pick_allow_mod_key = false;
-                            self.open = false;
-                        }
-                        return;
-                    }
-                    if let Some(qmk) = egui_key_to_qmk(*key, *modifiers) {
-                        if let Some(base) = self.regular_mod_key_pick {
-                            if self.is_regular_key_pick_value(qmk) {
-                                self.finish_regular_key_pick(base | qmk);
-                            }
-                        } else if qmk > 0 && qmk < 0x0100 {
-                            if (self.regular_key_pick_allow_mod_key || !modifiers.any())
-                                && self.is_regular_key_pick_value(qmk)
-                            {
-                                self.finish_regular_key_pick(qmk);
-                            }
-                        } else if self.regular_key_pick_allow_mod_key
-                            && (0x0100..0x2000).contains(&qmk)
-                            && self.is_regular_key_pick_value(qmk & 0x00FF)
-                        {
-                            self.finish_regular_key_pick(qmk);
-                        }
-                    }
-                }
-            }
-        });
 
-        let mut still_open = true;
-        let popup_size = key_picker_popup_size(ctx);
-        let window_title = if let Some(base) = pending_mod_key {
-            format!(
-                "{}: {}",
-                tr_picker(self.language, "key_picker.pick_modifier_combo_title"),
-                picker_mod_key_label(base)
-            )
-        } else {
-            tr_picker(self.language, "key_picker.pick_key_title").to_string()
-        };
-        crate::ui_style::centered_modal_window(
-            ctx,
-            window_title.as_str(),
-            self.popup_state.id(PopupKey::RegularKeyPickWindow),
-            &mut still_open,
-            popup_size,
-        )
-        .show(ctx, |ui| {
-            apply_picker_button_visuals(ui);
-            self.show_popup_view_mode_header(ui);
-            crate::ui_style::modal_intro(
-                ui,
-                tr_picker(self.language, "key_picker.press_key_or_click_cancel"),
-            );
-            if pending_mod_key.is_some() {
-                crate::ui_style::modal_hint(
-                    ui,
-                    tr_picker(self.language, "key_picker.pending_mod_hint"),
-                );
-            }
-            ui.add_space(crate::ui_style::modal_space_sm());
 
-            let key_choices = self.regular_key_pick_choices();
-            egui::ScrollArea::vertical()
-                .max_height(key_picker_popup_scroll_height(popup_size))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if let Some(base) = pending_mod_key {
-                        if let Some(value) = self.show_popup_key_choice_view(ui, key_choices, false)
-                        {
-                            self.finish_regular_key_pick(base | value);
-                        }
-                    } else {
-                        if self.value_policy == PickerValuePolicy::RmkKeyOverrideReplacement {
-                            let layers = self.layer_action_key_choices(MacroKeyPickKind::Down);
-                            if let Some(value) = show_grouped_popup_choice_buttons(
-                                ui,
-                                vec![("Layers", layers)],
-                                self.language,
-                            ) {
-                                self.finish_regular_key_pick(value);
-                                return;
-                            }
-                        }
-                        match self.popup_view_mode {
-                            PickerViewMode::Layout => {
-                                if let Some(value) =
-                                    self.show_popup_key_choice_view(ui, key_choices, false)
-                                {
-                                    self.finish_regular_key_pick(value);
-                                }
-                            }
-                            PickerViewMode::List => {
-                                if self.regular_key_pick_allow_mod_key {
-                                    self.show_regular_plain_modifier_section(ui);
-                                    if let Some(base) = self.show_mod_key_section(ui, true) {
-                                        self.regular_mod_key_pick = Some(base);
-                                    }
-                                }
-
-                                if let Some(value) = show_grouped_popup_key_buttons(
-                                    ui,
-                                    key_choices,
-                                    &self.layer_names,
-                                    false,
-                                    self.language,
-                                    self.key_legend_layout,
-                                ) {
-                                    self.finish_regular_key_pick(value);
-                                }
-                            }
-                        }
-                    }
-                });
-        });
-        if !still_open {
-            self.regular_mod_key_pick = None;
-            self.regular_key_pick = false;
-            self.regular_key_pick_allow_mod_key = false;
-            self.open = false;
-        }
+    fn regular_key_choice_allowed(&self, kc: &crate::keycode::Keycode) -> bool {
+        (is_8bit_tap_key_choice(kc)
+            && !matches!(kc.category, KeycodeCategory::Modifier)
+            && !kc.name.starts_with("RGB_"))
+            || (self.regular_grammar().is_some_and(|(modifiers, _)| modifiers) && is_shifted_hid_key_choice(kc))
     }
 
-    fn finish_regular_key_pick(&mut self, value: u16) {
-        self.result = Some(value.into());
-        self.regular_mod_key_pick = None;
-        self.regular_key_pick = false;
-        self.regular_key_pick_allow_mod_key = false;
-        self.open = false;
-    }
-
-    fn regular_key_pick_choices(&self) -> Vec<&'static crate::keycode::Keycode> {
-        KEYCODES
-            .iter()
-            .filter(|kc| {
-                (is_8bit_tap_key_choice(kc)
-                    && !matches!(kc.category, KeycodeCategory::Modifier)
-                    && !kc.name.starts_with("RGB_"))
-                    || (self.regular_key_pick_allow_mod_key && is_shifted_hid_key_choice(kc))
-            })
-            .collect()
-    }
 
     fn is_regular_key_pick_value(&self, value: u16) -> bool {
-        self.regular_key_pick_choices()
+        KEYCODES
             .iter()
-            .any(|kc| kc.value == value)
+            .any(|kc| kc.value == value && self.regular_key_choice_allowed(kc))
     }
 
-    fn show_regular_plain_modifier_section(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            RichText::new(tr_picker(
-                self.language,
-                "key_picker.section_plain_modifiers",
-            ))
-            .size(11.0)
-            .color(Color32::from_gray(150)),
-        );
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            let plain_modifiers = [
-                ("Ctrl".to_owned(), 0x00E0u16, 0x00E4u16, "Ctrl".to_owned()),
-                ("Shift".to_owned(), 0x00E1u16, 0x00E5u16, "Shift".to_owned()),
-                ("Alt".to_owned(), 0x00E2u16, 0x00E6u16, "Alt".to_owned()),
-                (
-                    gui_label(false).to_string(),
-                    0x00E3u16,
-                    0x00E7u16,
-                    gui_mod_name().to_string(),
-                ),
-            ];
-            for (label, left_value, right_value, mod_name) in plain_modifiers {
-                let resp =
-                    picker_keycap_button(ui, &label, Self::picker_key_size(ui.ctx()), true, false)
-                        .on_hover_text(crate::i18n::tr_text(
-                            self.language,
-                            &plain_modifier_tooltip(&mod_name),
-                        ));
-                if resp.clicked_by(egui::PointerButton::Primary) {
-                    self.finish_regular_key_pick(left_value);
-                }
-                if resp.clicked_by(egui::PointerButton::Secondary) {
-                    self.finish_regular_key_pick(right_value);
-                }
-            }
-        });
-        ui.add_space(crate::ui_style::modal_space_sm());
-    }
-
-    fn show_mod_key_section(&self, ui: &mut egui::Ui, compact_only: bool) -> Option<u16> {
-        ui.label(
-            RichText::new(tr_picker(self.language, "key_picker.section_mod_key"))
-                .size(11.0)
-                .color(Color32::from_gray(150)),
-        );
-        ui.add_space(4.0);
-        let shortcuts = mod_key_choices(compact_only);
-        let mut picked = None;
-        ui.horizontal_wrapped(|ui| {
-            for choice in &shortcuts {
-                let resp = ui
-                    .add_sized(Self::picker_key_size(ui.ctx()), egui::Button::new(""))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                Self::paint_compact_picker_label(ui, &resp, &choice.label);
-                if resp.clicked_by(egui::PointerButton::Primary) {
-                    picked = Some(choice.left_value);
-                }
-                if let Some(right_value) = choice.right_value {
-                    if resp.clicked_by(egui::PointerButton::Secondary) {
-                        picked = Some(right_value);
-                    }
-                }
-                resp.on_hover_text(crate::i18n::tr_text(
-                    self.language,
-                    &mod_combo_tooltip(&choice.mod_name, choice.right_value.is_some()),
-                ));
-            }
-        });
-        ui.add_space(crate::ui_style::modal_space_sm());
-        picked
-    }
 
     fn show_pending_picker(&mut self, ctx: &egui::Context) {
         // Layer picker
-        if let Some(base) = self.vial_layer_pending {
+        if let Some(base) = self.layer_picker_base() {
             ctx.input(|i| {
                 for event in &i.events {
                     if let egui::Event::Key {
@@ -2774,13 +2056,15 @@ impl KeycodePicker {
                     } = event
                     {
                         if *key == egui::Key::Escape {
-                            self.vial_layer_pending = None;
-                            self.open = false;
+                            self.cancel_picker_selection(true);
                             return;
                         }
                     }
                 }
             });
+            if self.layer_picker_base().is_none() {
+                return;
+            }
             let mut still_open = true;
             let _resp_win = crate::ui_style::centered_modal_window(
                 ctx,
@@ -2797,7 +2081,24 @@ impl KeycodePicker {
                 );
                 ui.add_space(crate::ui_style::modal_space_sm());
                 ui.horizontal_wrapped(|ui| {
-                    for n in 0u16..self.layer_count.max(1) as u16 {
+                    for n in 0u16..self.layer_count.min(32) as u16 {
+                        let Some(value) = crate::action_support::layer_builder_value(base, n as usize) else {
+                            continue;
+                        };
+                        let needs_tap = base & 0xF000 == 0x4000 && value & 0xFF == 0;
+                        let allowed = if needs_tap {
+                            KEYCODES.iter().any(|key| {
+                                self.pending_quantum_key_supported(key, true)
+                                    && self
+                                        .quantum_pending_binding(value, key.value, true)
+                                        .is_some()
+                            })
+                        } else {
+                            self.picker_value_supported(value)
+                        };
+                        if !allowed {
+                            continue;
+                        }
                         let raw = self
                             .layer_names
                             .get(n as usize)
@@ -2814,194 +2115,42 @@ impl KeycodePicker {
                             if base & 0xF000 == 0x4000 {
                                 // LT: layer in bits 8..11, tap kc in bits 0..7.
                                 let value = (base & 0xF0FF) | ((n & 0xF) << 8);
-                                self.vial_layer_pending = None;
+                                self.begin_picker_phase(PickerPhase::Action);
                                 if value & 0xFF == 0 {
-                                    self.vial_quantum_pending_mt = Some(value);
+                                    self.begin_picker_phase(PickerPhase::TapKey { base: value, original: None });
                                 } else {
-                                    self.result = Some(value.into());
-                                    self.open = false;
+                                    self.assign_keycode_value(value);
                                 }
                             } else {
-                                self.result = Some((base + n).into());
-                                self.vial_layer_pending = None;
-                                self.open = false;
+                                self.begin_picker_phase(PickerPhase::Action);
+                                self.assign_keycode_value(value);
                             }
                         }
                     }
                 });
             });
             if !still_open {
-                self.vial_layer_pending = None;
-                self.open = false;
+                self.cancel_picker_selection(false);
             }
             return;
-        }
-
-        let pending = self
-            .vial_quantum_pending_mod
-            .or(self.vial_quantum_pending_mt);
-        let is_mt =
-            self.vial_quantum_pending_mod.is_none() && self.vial_quantum_pending_mt.is_some();
-        // Physical key capture for pending
-        ctx.input(|i| {
-            for event in &i.events {
-                if let egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } = event
-                {
-                    if *key == egui::Key::Escape {
-                        self.vial_quantum_pending_mod = None;
-                        self.vial_quantum_pending_mt = None;
-                        self.native_tap_hold_retarget = None;
-                        self.open = false;
-                        return;
-                    }
-                    if let Some(qmk) = egui_key_to_qmk(*key, *modifiers) {
-                        if let Some(keycode) = KEYCODES.iter().find(|keycode| keycode.value == qmk)
-                        {
-                            if self.pending_quantum_key_supported(keycode, is_mt) {
-                                if let Some(base) = pending {
-                                    self.finish_quantum_pending_key(base, qmk, is_mt);
-                                    if self.vial_quantum_pending_mod.is_none()
-                                        && self.vial_quantum_pending_mt.is_none()
-                                    {
-                                        return;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        if self.vial_quantum_pending_mod.is_none() && self.vial_quantum_pending_mt.is_none() {
-            return;
-        }
-
-        if let Some(base) = pending {
-            let title = if is_mt {
-                tr_picker(self.language, "key_picker.pick_tap_key_title")
-            } else {
-                tr_picker(self.language, "key_picker.pick_modifier_combo_title")
-            };
-            let mut still_open = true;
-            let popup_size = key_picker_popup_size(ctx);
-            let _resp_win = crate::ui_style::centered_modal_window(
-                ctx,
-                title,
-                self.popup_state.id(PopupKey::PendingKeyPickWindow),
-                &mut still_open,
-                popup_size,
-            )
-            .show(ctx, |ui| {
-                apply_picker_button_visuals(ui);
-                self.show_popup_view_mode_header(ui);
-                crate::ui_style::modal_intro(
-                    ui,
-                    tr_picker(self.language, "key_picker.press_key_or_click_cancel"),
-                );
-                ui.add_space(crate::ui_style::modal_space_sm());
-
-                let key_choices: Vec<&'static crate::keycode::Keycode> = KEYCODES
-                    .iter()
-                    .filter(|kc| self.pending_quantum_key_supported(kc, is_mt))
-                    .collect();
-                egui::ScrollArea::vertical()
-                    .max_height(key_picker_popup_scroll_height(popup_size))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if self.popup_view_mode == PickerViewMode::List {
-                            ui.label(
-                                RichText::new(tr_picker(
-                                    self.language,
-                                    "key_picker.section_plain_modifiers",
-                                ))
-                                .size(11.0)
-                                .color(Color32::from_gray(150)),
-                            );
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                let plain_modifiers = [
-                                    ("Ctrl".to_owned(), 0x00E0u16, 0x00E4u16, "Ctrl".to_owned()),
-                                    ("Shift".to_owned(), 0x00E1u16, 0x00E5u16, "Shift".to_owned()),
-                                    ("Alt".to_owned(), 0x00E2u16, 0x00E6u16, "Alt".to_owned()),
-                                    (
-                                        gui_label(false).to_string(),
-                                        0x00E3u16,
-                                        0x00E7u16,
-                                        gui_mod_name().to_string(),
-                                    ),
-                                ];
-                                for (label, left_value, right_value, mod_name) in plain_modifiers {
-                                    let resp = picker_keycap_button(
-                                        ui,
-                                        &label,
-                                        Self::picker_key_size(ui.ctx()),
-                                        true,
-                                        false,
-                                    )
-                                    .on_hover_text(
-                                        crate::i18n::tr_text(
-                                            self.language,
-                                            &plain_modifier_tooltip(&mod_name),
-                                        ),
-                                    );
-                                    if resp.clicked_by(egui::PointerButton::Primary) {
-                                        self.finish_quantum_pending_key(base, left_value, is_mt);
-                                    }
-                                    if resp.clicked_by(egui::PointerButton::Secondary) {
-                                        self.finish_quantum_pending_key(base, right_value, is_mt);
-                                    }
-                                }
-                            });
-                            ui.add_space(crate::ui_style::modal_space_sm());
-                        }
-
-                        if let Some(value) = self.show_popup_key_choice_view(ui, key_choices, false)
-                        {
-                            self.finish_quantum_pending_key(base, value, is_mt);
-                        }
-                        if is_mt
-                            && self.supports_macro
-                            && self.supports_rmk_native_key_actions
-                            && self.rmk_native_key_actions_allowed_for_target
-                        {
-                            ui.label(tr_picker(self.language, "macro_editor.title"));
-                            if let Some(slot) =
-                                self.show_macro_slot_grid(ui, None, "tap_hold_macros")
-                            {
-                                self.finish_quantum_pending_key(
-                                    base,
-                                    0x7700 + u16::from(slot),
-                                    true,
-                                );
-                            }
-                        }
-                    });
-            });
-            if !still_open {
-                self.vial_quantum_pending_mod = None;
-                self.vial_quantum_pending_mt = None;
-                self.native_tap_hold_retarget = None;
-                self.open = false;
-            }
         }
     }
 
     fn vial_tab_supported(&self, tab: KeycodeTab) -> bool {
         match tab {
-            KeycodeTab::UniversalSymbols => self.universal_symbols_available(),
-            KeycodeTab::Rgb => self.action_feature_support(crate::action_support::Requirement::Rgb).is_supported()
-                && self.rgb_rows().iter().any(|row| self.picker_action_supported(row.action)),
-            KeycodeTab::Macro => self.action_feature_support(crate::action_support::Requirement::Macro).is_supported(),
-            KeycodeTab::TapDance => self.action_feature_support(crate::action_support::Requirement::TapDance).is_supported(),
-            KeycodeTab::Bluetooth => self.has_visible_bluetooth_keycodes(),
-            KeycodeTab::Custom => self.has_visible_custom_keycodes(),
-            _ => true,
+            KeycodeTab::Macro => {
+                !self.contextual_key_pick()
+                    && self
+                        .action_feature_support(crate::action_support::Requirement::Macro)
+                        .is_supported()
+            }
+            KeycodeTab::TapDance => {
+                !self.contextual_key_pick()
+                    && self
+                        .action_feature_support(crate::action_support::Requirement::TapDance)
+                        .is_supported()
+            }
+            _ => !self.tab_rows(tab).is_empty(),
         }
     }
 

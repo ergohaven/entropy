@@ -143,7 +143,7 @@ impl EntropyApp {
     pub(super) fn handle_typing_trainer_input(&mut self, ctx: &egui::Context) {
         if self.main_menu_tab != MainMenuTab::Advanced
             || self.settings_tab != SettingsTab::TypingTrainer
-            || self.keycode_picker.open
+            || self.keycode_picker.is_open()
             || self.unlock_open
             || self.typing_trainer_history_open
             || egui::Popup::is_any_open(ctx)

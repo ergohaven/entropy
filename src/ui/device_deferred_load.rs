@@ -349,8 +349,9 @@ fn run_deferred_load_checked(hid: &crate::hid::HidDevice, request: &DeferredLoad
                                 suppressed_mods,
                                 options,
                             )) => Ok(KeyOverrideEntry {
-                                trigger,
-                                replacement,
+                                trigger: trigger.into(),
+                                replacement: replacement.into(),
+                                native: None,
                                 layers,
                                 trigger_mods,
                                 negative_mod_mask,
@@ -646,7 +647,7 @@ impl EntropyApp {
             }
         }
 
-        if self.keycode_picker.open {
+        if self.keycode_picker.is_open() {
             let picker_sections: &[DeferredLoadSection] = match self.keycode_picker.selected_tab {
                 KeycodeTab::Macro => &[DeferredLoadSection::Macros],
                 KeycodeTab::TapDance => &[DeferredLoadSection::TapDance],
@@ -723,7 +724,7 @@ impl EntropyApp {
         }
         !(self.main_menu_tab == MainMenuTab::Settings
             && self.settings_tab == SettingsTab::MatrixTester)
-            && !self.keycode_picker.open
+            && !self.keycode_picker.is_open()
             && self.keycode_picker.result.is_none()
             && self.editing_layer.is_none()
             && self.pending_handed_swap.is_none()
@@ -1092,7 +1093,7 @@ impl EntropyApp {
                 self.key_override_entries = entries;
                 let mut invalid_modifier_triggers = 0;
                 for entry in &mut self.key_override_entries {
-                    if matches!(entry.trigger, 0x00E0..=0x00E7) && entry.options.enabled {
+                    if entry.native.is_none() && matches!(entry.trigger, crate::keyboard::KeyBinding::Vial(0x00E0..=0x00E7)) && entry.options.enabled {
                         Self::normalize_key_override_entry(entry);
                         invalid_modifier_triggers += 1;
                     }
@@ -1108,6 +1109,7 @@ impl EntropyApp {
                     );
                 }
                 self.key_override_undo_stack.clear();
+                self.key_override_recovery_pending = false;
                 self.deferred_device_load.set_section_status(
                     DeferredLoadSection::KeyOverrides,
                     DeferredLoadStatus::Loaded,
@@ -2346,7 +2348,7 @@ mod tests {
         app.deferred_device_load = DeferredDeviceLoadState::staged(context());
         app.main_menu_tab = MainMenuTab::Keyboard;
         app.selected_layer = 0;
-        app.keycode_picker.open = false;
+        app.keycode_picker.reset_picker_session();
         app.keycode_picker.result = None;
         app.app_settings.sticky_layout_window = false;
         app

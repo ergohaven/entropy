@@ -369,7 +369,7 @@ impl EntropyApp {
         &mut self,
         ui: &mut egui::Ui,
         content_rect: egui::Rect,
-        dark: bool,
+        _dark: bool,
     ) {
         let lang = self.app_settings.language;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
@@ -386,36 +386,24 @@ impl EntropyApp {
             .map_or(0, KeyboardLayout::encoder_count);
         self.ensure_encoder_visibility_len(visibility_len);
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::EncodersTitle))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        if self.global_encoder_settings_group().is_some_and(|index|
-                            self.module_settings.groups[index].is_k03_global_encoder_step())
-                        {
-                            crate::i18n::tr_catalog(lang, "encoder_settings.global_step_description")
-                        } else if self
-                            .layout
-                            .as_ref()
-                            .is_some_and(|layout| self.encoder_visibility_in_layout(layout))
-                        {
-                            crate::i18n::tr_catalog(lang, "encoder_settings.controls_description")
-                        } else {
-                            crate::i18n::tr(lang, crate::i18n::Key::EncodersDescription)
-                        },
-                    )
-                    .size(13.0)
-                    .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::EncodersTitle),
+            if self.global_encoder_settings_group().is_some_and(|index| {
+                self.module_settings.groups[index].is_k03_global_encoder_step()
+            }) {
+                crate::i18n::tr_catalog(lang, "encoder_settings.global_step_description")
+            } else if self
+                .layout
+                .as_ref()
+                .is_some_and(|layout| self.encoder_visibility_in_layout(layout))
+            {
+                crate::i18n::tr_catalog(lang, "encoder_settings.controls_description")
+            } else {
+                crate::i18n::tr(lang, crate::i18n::Key::EncodersDescription)
+            },
+            |ui| {
                 if rows.is_empty() {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -471,8 +459,8 @@ impl EntropyApp {
                         list.track_hovered,
                     );
                 }
-            });
-        });
+            },
+        );
     }
 }
 

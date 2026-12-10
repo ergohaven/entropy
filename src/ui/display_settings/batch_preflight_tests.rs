@@ -171,7 +171,7 @@ fn batch_preflight_tap_dance_legacy_broad_both_orders() {
         }
         let pending = app.keycode_picker.tap_dance_entries.clone();
         app.keycode_picker.tap_dance_dirty = true;
-        app.keycode_picker.open = false;
+        app.keycode_picker.reset_picker_session();
         let before = recorder.requests().len();
         ui(&mut app, &ctx);
         assert!(
@@ -212,7 +212,7 @@ fn batch_preflight_combo_legacy_broad_both_orders() {
             entry.keys[1] = 7;
         }
         let pending = app.combo_entries.clone();
-        app.keycode_picker.open = false;
+        app.keycode_picker.reset_picker_session();
         app.mark_combo_dirty();
         let before = recorder.requests().len();
         ui(&mut app, &ctx);

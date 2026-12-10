@@ -242,33 +242,26 @@ impl EntropyApp {
             .take(self.key_override_entries.len())
         {
             let old = &self.key_override_entries[index];
-            for (code, previous, context) in [
-                (
-                    entry.trigger,
-                    old.trigger,
-                    if entry.trigger == 0 {
-                        BindingTarget::Key
-                    } else {
-                        BindingTarget::OverrideTrigger
-                    },
-                ),
-                (
-                    entry.replacement,
-                    old.replacement,
-                    BindingTarget::OverrideReplacement,
-                ),
+            let mapped = remap_entkey_override_entry(entry, bundle, layout, limits)
+                .context("Key Override dependency mapping failed")?;
+            let model = entkey_override_model(bundle.version, &mapped, target)?;
+            if let Some(device) = self.hid_device.as_ref() {
+                device.preflight_key_override(index as u8, &model)?;
+            }
+            for (binding, previous, context) in [
+                (model.trigger, old.trigger, if model.trigger.is_no() { BindingTarget::Key } else { BindingTarget::OverrideTrigger }),
+                (model.replacement, old.replacement, BindingTarget::OverrideReplacement),
             ] {
-                let code = if code == previous {
-                    code
-                } else {
-                    mapped_code(code)?
-                };
-                check(
-                    code.into(),
-                    Some(previous.into()),
-                    context,
-                    format!("Key Override {index}"),
-                )?;
+                check(binding, Some(previous), context, format!("Key Override {index}"))?;
+            }
+            // Check the effective negative branch, including pass-through
+            // retargeting when the trigger changed, at this same destination.
+            if model.native.is_some() && self.entlayout_target_is_rynk() {
+                let config = crate::rynk::dynamic::fork(&model)?;
+                let previous = crate::rynk::dynamic::fork(old).ok()
+                    .map(|config| crate::rynk::keycode::key_binding(config.negative_output));
+                check(crate::rynk::keycode::key_binding(config.negative_output), previous, BindingTarget::OverrideReplacement,
+                    format!("Key Override {index}, negative output"))?;
             }
         }
         for (index, entry) in bundle

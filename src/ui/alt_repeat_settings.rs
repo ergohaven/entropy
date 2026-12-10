@@ -6,46 +6,14 @@ impl EntropyApp {
         ui: &mut egui::Ui,
         content_rect: egui::Rect,
     ) {
-        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-        let alt_repeat_page_width = metrics.settings_content_width();
-        let alt_repeat_title_y_offset = metrics.value(30.0);
-        let alt_repeat_desc_gap = metrics.value(28.0);
-        let alt_repeat_block_top_gap = metrics.value(22.0);
-
-        let dark = ui.visuals().dark_mode;
-        let center_x = content_rect.center().x;
-        let title_y = content_rect.top() + alt_repeat_title_y_offset;
-        let desc_y = title_y + alt_repeat_desc_gap;
-        let block_top = desc_y + alt_repeat_block_top_gap;
-        let block_rect = egui::Rect::from_min_max(
-            egui::pos2(center_x - alt_repeat_page_width / 2.0, block_top),
-            egui::pos2(
-                center_x + alt_repeat_page_width / 2.0,
-                content_rect.bottom(),
-            ),
+        let language = self.app_settings.language;
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(language, crate::i18n::Key::AltRepeatTitle),
+            crate::i18n::tr(language, crate::i18n::Key::AltRepeatDescription),
+            |ui| self.draw_alt_repeat_editor_content(ui),
         );
-
-        ui.painter().text(
-            egui::pos2(center_x, title_y),
-            egui::Align2::CENTER_CENTER,
-            crate::i18n::tr(self.app_settings.language, crate::i18n::Key::AltRepeatTitle),
-            FontId::proportional(metrics.value(18.0)),
-            ui.visuals().text_color(),
-        );
-        ui.painter().text(
-            egui::pos2(center_x, desc_y),
-            egui::Align2::CENTER_CENTER,
-            crate::i18n::tr(
-                self.app_settings.language,
-                crate::i18n::Key::AltRepeatDescription,
-            ),
-            FontId::proportional(metrics.value(13.0)),
-            app_muted_text(dark),
-        );
-
-        crate::ui_style::allocate_ui_at_rect(ui, block_rect, |ui| {
-            self.draw_alt_repeat_editor_content(ui);
-        });
     }
 
     fn push_alt_repeat_undo(&mut self) {
@@ -128,10 +96,10 @@ impl EntropyApp {
         let current = self.alt_repeat_entries[idx].clone();
         let mut edited = current.clone();
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-        let content_width = metrics.settings_content_width();
+        let content_width = crate::ui_style::settings_page_list_width(ui);
         let row_height = metrics.settings_row_height();
         const TOTAL_ROWS: usize = 11;
-        let row_content_width = metrics.settings_row_content_width();
+        let row_content_width = metrics.settings_row_content_width_for(content_width);
         let control_width = metrics.settings_control_width();
         let mod_control_width = metrics.value(210.0);
         let switch_size = metrics.size(46.0, 24.0);
@@ -210,7 +178,7 @@ impl EntropyApp {
                     "alt_repeat_settings",
                     metrics,
                     TOTAL_ROWS,
-                    metrics.value(86.0),
+                    settings_action_bar_reserve(metrics, metrics.size(104.0, 32.0)),
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
                     ui.set_clip_rect(list.viewport);
@@ -704,14 +672,13 @@ impl EntropyApp {
                 }
 
                 let action_size = metrics.size(104.0, 32.0);
-                let action_width = action_size.x * 2.0 + ui.spacing().item_spacing.x;
-                let actions_rect = egui::Rect::from_min_size(
-                    egui::pos2(list.viewport.left(), list.viewport.bottom() + 24.0),
-                    egui::vec2(content_width, action_size.y),
+                let action_gap = metrics.value(8.0);
+                let actions_rect = fixed_settings_action_bar_rect(
+                    list.viewport, metrics, action_size, 2, action_gap,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, actions_rect, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add_space(((content_width - action_width) / 2.0).max(0.0));
+                        ui.spacing_mut().item_spacing.x = action_gap;
                         let clear_enabled =
                             Self::alt_repeat_entry_exists(&self.alt_repeat_entries[idx])
                                 || self

@@ -203,39 +203,18 @@ impl EntropyApp {
 
         let language = self.app_settings.language;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-        let content_width = metrics.settings_content_width();
-        let title_y = content_rect.top() + metrics.value(30.0);
-        let description_y = title_y + metrics.value(28.0);
-        let body_top = description_y + metrics.value(26.0);
-        let center_x = content_rect.center().x;
-        let body_rect = egui::Rect::from_min_max(
-            egui::pos2(center_x - content_width / 2.0, body_top),
-            egui::pos2(center_x + content_width / 2.0, content_rect.bottom()),
-        );
-        let dark = ui.visuals().dark_mode;
-
-        ui.painter().text(
-            egui::pos2(center_x, title_y),
-            egui::Align2::CENTER_CENTER,
+        settings_page(
+            ui,
+            content_rect,
             app_layout_text(language, "Автослой", "Autolayer"),
-            egui::FontId::proportional(metrics.value(18.0)),
-            ui.visuals().text_color(),
-        );
-        ui.painter().text(
-            egui::pos2(center_x, description_y),
-            egui::Align2::CENTER_CENTER,
             app_layout_text(
                 language,
                 "Настройте автоматическое переключение раскладок для приложений",
                 "Configure automatic layout switching for applications",
             ),
-            egui::FontId::proportional(metrics.value(13.0)),
-            app_muted_text(dark),
-        );
-
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            if !self.application_layouts_supported() {
-                ui.vertical_centered(|ui| {
+            |ui| {
+                if !self.application_layouts_supported() {
+                    ui.vertical_centered(|ui| {
                     ui.add_space(metrics.value(150.0));
                     let macropad_connected = self
                         .selected_device
@@ -255,52 +234,50 @@ impl EntropyApp {
                         )
                     });
                 });
-                return;
-            }
-
-            self.ensure_application_layout_settings();
-            let action_size = metrics.size(126.0, 34.0);
-            let action_gap = metrics.value(10.0);
-            let row_count = self.application_layouts_editor_row_count();
-            let list_rect = body_rect.translate(egui::vec2(0.0, metrics.value(4.0)));
-            crate::ui_style::allocate_ui_at_rect(ui, list_rect, |ui| {
-                let list = allocate_adaptive_settings_list_viewport_capped(
-                    ui,
-                    "application_layouts_settings",
-                    metrics,
-                    row_count,
-                    metrics.value(26.0) + action_size.y,
-                    metrics.settings_row_height(),
-                    6,
-                );
-                crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
-                    ui.set_clip_rect(list.viewport);
-                    ui.set_min_size(list.content_rect.size());
-                    self.draw_application_layouts_editor(
-                        ui,
-                        metrics,
-                        list.first_visible_row..list.last_visible_row,
-                    );
-                });
-                if list.has_scrollbar {
-                    crate::ui_style::paint_floating_scrollbar_handle(
-                        ui,
-                        list.track_rect,
-                        list.handle_height,
-                        list.scroll_ratio,
-                        list.track_hovered,
-                    );
+                    return;
                 }
-                let action_rect = fixed_settings_action_bar_rect(
-                    list.viewport,
-                    metrics,
-                    action_size,
-                    2,
-                    action_gap,
-                );
-                self.draw_application_layouts_actions(ui, action_rect, metrics);
-            });
-        });
+
+                self.ensure_application_layout_settings();
+                let action_size = metrics.size(160.0, 34.0);
+                let action_gap = metrics.value(10.0);
+                let row_count = self.application_layouts_editor_row_count();
+                {
+                    let list = allocate_adaptive_settings_list_viewport(
+                        ui,
+                        "application_layouts_settings",
+                        metrics,
+                        row_count,
+                        settings_action_bar_reserve(metrics, action_size),
+                    );
+                    crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
+                        ui.set_clip_rect(list.viewport);
+                        ui.set_min_size(list.content_rect.size());
+                        self.draw_application_layouts_editor(
+                            ui,
+                            metrics,
+                            list.first_visible_row..list.last_visible_row,
+                        );
+                    });
+                    if list.has_scrollbar {
+                        crate::ui_style::paint_floating_scrollbar_handle(
+                            ui,
+                            list.track_rect,
+                            list.handle_height,
+                            list.scroll_ratio,
+                            list.track_hovered,
+                        );
+                    }
+                    let action_rect = fixed_settings_action_bar_rect(
+                        list.viewport,
+                        metrics,
+                        action_size,
+                        2,
+                        action_gap,
+                    );
+                    self.draw_application_layouts_actions(ui, action_rect, metrics);
+                }
+            },
+        );
         self.draw_application_picker_v2(ui.ctx());
         self.draw_application_categories_modal(ui.ctx());
     }
@@ -517,7 +494,7 @@ impl EntropyApp {
 
     fn application_layouts_editor_row_count(&self) -> usize {
         let show_gnome = self.application_layouts_show_gnome_integration();
-        8 + usize::from(show_gnome)
+        11 + usize::from(show_gnome)
             + usize::from(show_gnome && self.application_layouts_install_feedback_visible())
     }
 
@@ -548,19 +525,26 @@ impl EntropyApp {
         let mut automatically_return_to_default = snapshot.automatically_return_to_default;
         let mut automatic_switching_enabled = snapshot.automatic_switching_enabled;
 
-        let row_width = metrics.settings_row_content_width();
+        let row_width = ui.available_width();
         let row_height = metrics.settings_row_height();
-        let control_width = metrics.value(260.0);
+        let control_width = metrics.settings_control_width();
+        let status_width = metrics.value(260.0);
         let control_height = metrics.settings_control_height();
         let control_font = metrics.settings_control_font_size();
         ui.spacing_mut().item_spacing.y = 0.0;
 
         if visible_rows.contains(&0) {
+            crate::ui_style::settings_list_group_heading(
+                ui, row_width, row_height,
+                app_layout_text(language, "Автопереключение", "Switching"),
+            );
+        }
+        if visible_rows.contains(&1) {
             crate::ui_style::settings_list_row_with_tooltip(
                 ui,
                 row_width,
                 row_height,
-                app_layout_text(language, "Включить", "Enable"),
+                app_layout_text(language, "Автоматическое переключение", "Automatic switching"),
                 true,
                 Some(app_layout_text(
                     language,
@@ -578,7 +562,7 @@ impl EntropyApp {
                 },
             );
         }
-        if visible_rows.contains(&1) {
+        if visible_rows.contains(&2) {
             crate::ui_style::settings_list_row_with_tooltip(
                 ui,
                 row_width,
@@ -622,16 +606,13 @@ impl EntropyApp {
             }
         }
 
-        let next_row = self.draw_application_layouts_detector_status(
-            ui,
-            language,
-            row_width,
-            row_height,
-            control_width,
-            control_height,
-            control_font,
-            &visible_rows,
-        );
+        if visible_rows.contains(&3) {
+            crate::ui_style::settings_list_group_heading(
+                ui, row_width, row_height,
+                app_layout_text(language, "Раскладки", "Layouts"),
+            );
+        }
+        let next_row = 4;
 
         let layout_selector_tooltip = app_layout_text(
             language,
@@ -643,7 +624,7 @@ impl EntropyApp {
                 ui,
                 row_width,
                 row_height,
-                app_layout_text(language, "Раскладка", "Layout"),
+                app_layout_text(language, "Раскладка для редактирования", "Layout to edit"),
                 true,
                 Some(layout_selector_tooltip),
                 control_width,
@@ -696,7 +677,7 @@ impl EntropyApp {
                 selected.id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID;
             let executable = selected.executable.clone();
 
-            let mut application_display = if is_default {
+            let application_display = if is_default {
                 app_layout_text(
                     language,
                     "Для остальных приложений",
@@ -725,24 +706,23 @@ impl EntropyApp {
                     row_width,
                     row_height,
                     app_layout_text(language, "Приложение", "Application"),
-                    !is_default,
+                    true,
                     Some(application_tooltip),
                     metrics.value(APPLICATION_LAYOUT_APPLICATION_CONTROL_WIDTH),
                     |ui| {
+                        if is_default {
+                            crate::ui_style::settings_value_label(
+                                ui, RichText::new(&application_display).size(control_font),
+                            ).on_hover_text(application_tooltip);
+                            return;
+                        }
                         let gap = metrics.value(APPLICATION_LAYOUT_CONTROL_GAP);
                         let choose_width = metrics.value(82.0);
                         let pair =
                             control_pair_geometry(ui.max_rect(), choose_width, gap, control_height);
                         crate::ui_style::allocate_ui_at_rect(ui, pair.leading, |ui| {
-                            crate::ui_style::modern_text_field_interactive(
-                                ui,
-                                ui.make_persistent_id("application_layout_executable"),
-                                &mut application_display,
-                                pair.leading.width(),
-                                app_layout_text(language, "Исполняемый файл", "Executable"),
-                                120,
-                                egui::Align::Min,
-                                false,
+                            crate::ui_style::settings_value_label(
+                                ui, RichText::new(&application_display).size(control_font),
                             )
                             .on_hover_text(application_tooltip)
                         });
@@ -801,15 +781,31 @@ impl EntropyApp {
             );
         }
 
+        if visible_rows.contains(&7) {
+            crate::ui_style::settings_list_group_heading(
+                ui, row_width, row_height,
+                app_layout_text(language, "Состояние", "Status"),
+            );
+        }
+        let runtime_row = self.draw_application_layouts_detector_status(
+            ui,
+            language,
+            row_width,
+            row_height,
+            status_width,
+            control_height,
+            control_font,
+            &visible_rows,
+        );
         self.draw_application_layouts_runtime_status(
             ui,
             &device_key,
             language,
             row_width,
             row_height,
-            control_width,
+            status_width,
             control_font,
-            next_row + 3,
+            runtime_row,
             &visible_rows,
         );
 
@@ -838,13 +834,13 @@ impl EntropyApp {
         let selected_id = selected.id.clone();
         let is_default = selected_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID;
         let language = self.app_settings.language;
-        let action_size = metrics.size(126.0, 34.0);
+        let action_size = metrics.size(160.0, 34.0);
         let action_gap = metrics.value(10.0);
         let actions = centered_button_pair_geometry(action_rect, action_size, action_gap);
         let add_response = crate::ui_style::allocate_ui_at_rect(ui, actions.leading, |ui| {
             crate::ui_style::modern_button(
                 ui,
-                app_layout_text(language, "Добавить", "Add"),
+                app_layout_text(language, "Добавить раскладку", "Add layout"),
                 actions.leading.size(),
                 true,
             )
@@ -861,7 +857,7 @@ impl EntropyApp {
         let delete_response = crate::ui_style::allocate_ui_at_rect(ui, actions.trailing, |ui| {
             crate::ui_style::modern_button(
                 ui,
-                app_layout_text(language, "Удалить", "Delete"),
+                app_layout_text(language, "Удалить раскладку", "Delete layout"),
                 actions.trailing.size(),
                 !is_default,
             )
@@ -914,7 +910,7 @@ impl EntropyApp {
         control_font: f32,
         visible_rows: &std::ops::Range<usize>,
     ) -> usize {
-        let mut row = 2;
+        let mut row = 8;
         let detector = self.application_discovery.foreground_status.clone();
         let (detector_text, detector_details, detector_ok) =
             window_detector_status(&detector, language);
@@ -2259,7 +2255,7 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(900.0, 650.0),
+                        egui::vec2(900.0, 500.0),
                     )),
                     events,
                     ..Default::default()
@@ -2288,7 +2284,7 @@ mod tests {
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Rect(shape)
-                    if (shape.rect.right() - 685.0).abs() < 2.0
+                    if (shape.rect.right() - (900.0 + crate::ui_style::ResponsiveMetrics::from_ctx(&ctx).settings_page_content_width(900.0)) / 2.0).abs() < 2.0
                         && (shape.rect.width() - 6.0).abs() < 1.0 =>
                 {
                     Some(shape.rect)
@@ -2305,9 +2301,9 @@ mod tests {
             scrollbar_shapes[0].height() < 324.0,
             "a full-height track must not be painted"
         );
-        let add = position(&before, "Add");
-        let delete = position(&before, "Delete");
-        let row = position(&before, "Window detector");
+        let add = position(&before, "Add layout");
+        let delete = position(&before, "Delete layout");
+        let row = position(&before, "Layout to edit");
         let mut after = frame(
             &mut app,
             vec![
@@ -2324,11 +2320,24 @@ mod tests {
         for _ in 0..6 {
             after = frame(&mut app, vec![]);
         }
-        assert!(position(&after, "Window detector").y < row.y - 10.0);
-        assert!(position(&after, "Application").y < position(&after, "Focused application").y);
+        assert!(position(&after, "Layout to edit").y < row.y - 10.0);
+        after = frame(&mut app, vec![
+            egui::Event::PointerMoved(egui::pos2(450.0, 280.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -1000.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ]);
+        for _ in 0..24 {
+            after = frame(&mut app, vec![]);
+        }
+        assert!(position(&after, "Window detector").y < position(&after, "Focused application").y);
         assert!(position(&after, "Focused application").y < position(&after, "Active layout").y);
-        assert!((position(&after, "Add").y - add.y).abs() < 1.0);
-        assert!((position(&after, "Delete").y - delete.y).abs() < 1.0);
+        assert!((position(&after, "Add layout").y - add.y).abs() < 1.0);
+        assert!((position(&after, "Delete layout").y - delete.y).abs() < 1.0);
     }
 
     #[test]

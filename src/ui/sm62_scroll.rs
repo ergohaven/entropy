@@ -10,7 +10,7 @@ fn sm62_display_scroll<R>(
     let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
     let gutter = metrics.settings_content_width() - metrics.settings_row_content_width();
     let width = body.width().min(
-        SM62_DISPLAY_PREVIEW_WIDTH + SM62_DISPLAY_PANEL_GAP + metrics.settings_content_width(),
+        SM62_DISPLAY_PREVIEW_WIDTH + SM62_DISPLAY_PANEL_GAP + crate::ui_style::settings_page_list_width(ui),
     );
     let column =
         egui::Rect::from_center_size(body.center(), egui::vec2(width, body.height().max(1.0)));

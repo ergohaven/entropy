@@ -711,7 +711,7 @@ impl EntropyApp {
             self.shared_hid_output = None;
             self.selected_key = None;
             self.selected_encoder = None;
-            self.keycode_picker.open = false;
+            self.keycode_picker.reset_picker_session();
             self.keycode_picker.supports_universal_numero = false;
             self.keycode_picker.supports_extended_russian_letters = false;
             self.reset_matrix_tester_state();
@@ -775,6 +775,7 @@ impl EntropyApp {
             self.keycode_picker.macro_actions.clear();
             self.keycode_picker.mark_macros_clean();
             self.key_override_entries.clear();
+            self.key_override_recovery_pending = false;
             self.key_override_names.clear();
             self.key_override_visible_count = 1;
             self.key_override_undo_stack.clear();
@@ -1317,30 +1318,33 @@ impl EntropyApp {
                     }
                 };
 
-                let (
+                let ((
                     tap_dance_count,
                     combo_count,
                     key_override_count,
                     reported_alt_repeat_count,
                     dynamic_feature_bits,
-                ) = if vial_protocol >= 4 {
+                ), action_evidence) = if vial_protocol >= 4 {
                     progress("Reading dynamic feature counts…")?;
-                    match dev_conn.get_dynamic_entry_counts() {
-                        Ok(counts) => counts,
+                    match dev_conn.get_dynamic_entry_report() {
+                        Ok(report) => report,
                         Err(e) => {
                             log::warn!("get_dynamic_entry_counts: {e}");
-                            (0, 0, 0, 0, 0)
+                            ((0, 0, 0, 0, 0), Default::default())
                         }
                     }
                 } else {
-                    (0, 0, 0, 0, 0)
+                    ((0, 0, 0, 0, 0), Default::default())
                 };
                 let vial_features = VialFeatureSupport {
                     action_firmware: if rmk_native_capabilities.version != 0 {
                         crate::action_support::FirmwareFamily::Rmk
+                    } else if action_evidence.reports_qmk() {
+                        crate::action_support::FirmwareFamily::Qmk
                     } else {
                         crate::action_support::FirmwareFamily::Unknown
                     },
+                    action_evidence,
                     universal_macros: rmk_native_capabilities.universal_macros,
                     caps_word: dynamic_feature_bits & (1 << 0) != 0,
                     layer_lock: dynamic_feature_bits & (1 << 1) != 0,
@@ -1514,8 +1518,9 @@ impl EntropyApp {
                                 options,
                             )) => {
                                 entries.push(KeyOverrideEntry {
-                                    trigger,
-                                    replacement,
+                                    trigger: trigger.into(),
+                                    replacement: replacement.into(),
+                                    native: None,
                                     layers,
                                     trigger_mods,
                                     negative_mod_mask,

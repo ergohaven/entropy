@@ -5,7 +5,7 @@ use super::*;
 use crate::action_support::{Capabilities, FirmwareFamily, Requirement, Support};
 use crate::keyboard::KeyBinding;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BindingTarget {
     Key,
     Encoder,
@@ -28,6 +28,7 @@ impl KeycodePicker {
             } else {
                 self.action_firmware
             },
+            action_evidence: self.action_evidence,
             rgb: self.supports_rgb,
             lighting: self.lighting_backend,
             mouse_keys: self.supports_mouse_keys,
@@ -54,6 +55,8 @@ impl KeycodePicker {
             universal: self.supports_universal_macros,
             symbols: self.supports_universal_symbols,
             russian_letters: self.supports_universal_russian_letters,
+            numero: self.supports_universal_numero,
+            extended_russian_letters: self.supports_extended_russian_letters,
         }
     }
 
@@ -101,7 +104,7 @@ impl KeycodePicker {
         codec: crate::action_support::MacroCapabilities,
     ) -> Support {
         let support = crate::action_support::macro_keycode_support(value, held, caps, codec);
-        if !support.is_supported() || matches!(value, 0x7E80..=0x7E84 | 0x7E90..=0x7EB3) {
+        if !support.is_supported() || crate::action_support::universal_macro_alias_id(value, caps.firmware).is_some() {
             return support;
         }
         Self::firmware_keycode_support(value, caps.firmware)
@@ -112,7 +115,10 @@ impl KeycodePicker {
     /// restores separately, but must not use a previous value to authorize edits.
     pub(crate) fn binding_support(&self, binding: KeyBinding, target: BindingTarget) -> Support {
         if matches!(target, BindingTarget::OverrideTrigger)
-            && matches!(binding, KeyBinding::Vial(0 | 1 | 0x00E0..=0x00E7))
+            && (matches!(binding, KeyBinding::Vial(0 | 1 | 0x00E0..=0x00E7))
+                || matches!(binding,
+                    KeyBinding::Rynk(rmk_types_rynk::action::KeyAction::No | rmk_types_rynk::action::KeyAction::Transparent)
+                    | KeyBinding::Rmk(rmk_types::action::KeyAction::No | rmk_types::action::KeyAction::Transparent)))
         {
             return Support::Unsupported("This action cannot be a Key Override trigger");
         }
@@ -133,11 +139,22 @@ impl KeycodePicker {
                 FirmwareFamily::Rmk | FirmwareFamily::Rynk
             )
         {
-            if !matches!(
-                crate::rynk::keycode::binding_action(binding),
-                Ok(rmk_types_rynk::action::KeyAction::No
-                    | rmk_types_rynk::action::KeyAction::Single(_))
-            ) {
+            // Inspect the native representation that is actually carried. The
+            // Rynk display bridge intentionally refuses native-v1 bindings; that
+            // refusal is not evidence that a native-v1 Single cannot execute.
+            let single_or_no = match binding {
+                KeyBinding::Rmk(action) => matches!(
+                    action,
+                    rmk_types::action::KeyAction::No | rmk_types::action::KeyAction::Single(_)
+                ),
+                KeyBinding::VialTapHold { .. } => false,
+                binding => matches!(
+                    crate::rynk::keycode::binding_action(binding),
+                    Ok(rmk_types_rynk::action::KeyAction::No
+                        | rmk_types_rynk::action::KeyAction::Single(_))
+                ),
+            };
+            if !single_or_no {
                 return Support::Unsupported(
                     "A Tap Dance field accepts only No or a single action",
                 );
@@ -146,18 +163,7 @@ impl KeycodePicker {
         if let KeyBinding::Vial(value) = binding {
             return self.action_keycode_support(value);
         }
-        let native_allowed = match target {
-            BindingTarget::Key => self.supports_rmk_native_key_actions,
-            BindingTarget::Encoder => self.rynk_board && self.supports_rmk_native_key_actions,
-            BindingTarget::ComboOutput => self.supports_rmk_native_combo_output,
-            BindingTarget::TapDance => self.supports_rmk_native_tap_dance_actions,
-            BindingTarget::ComboTrigger
-            | BindingTarget::OverrideTrigger
-            | BindingTarget::OverrideReplacement
-            | BindingTarget::Macro
-            | BindingTarget::MacroHold => false,
-        };
-        if !native_allowed {
+        if !self.binding_target_native_actions_available(target) {
             return Support::Unsupported("The target does not support native actions");
         }
         let action = match binding {
@@ -192,6 +198,23 @@ impl KeycodePicker {
             KeyBinding::Vial(_) => unreachable!(),
         };
         self.native_binding_support(action)
+    }
+
+    /// Native firmware target capability, independent of any UI request or
+    /// host-mode endpoint qualification. Backend admission and picker context
+    /// use this same inventory; inactive pickers do not disable backend writes.
+    pub(super) fn binding_target_native_actions_available(&self, target: BindingTarget) -> bool {
+        match target {
+            BindingTarget::Key => self.supports_rmk_native_key_actions,
+            BindingTarget::Encoder => self.rynk_board && self.supports_rmk_native_key_actions,
+            BindingTarget::ComboOutput => self.supports_rmk_native_combo_output,
+            BindingTarget::TapDance => self.supports_rmk_native_tap_dance_actions,
+            BindingTarget::OverrideTrigger | BindingTarget::OverrideReplacement =>
+                self.rynk_board && self.supports_rmk_native_key_actions,
+            BindingTarget::ComboTrigger
+            | BindingTarget::Macro
+            | BindingTarget::MacroHold => false,
+        }
     }
 
     fn native_binding_support(&self, action: rmk_types_rynk::action::KeyAction) -> Support {
@@ -283,15 +306,15 @@ impl KeycodePicker {
     }
 
     pub(super) fn picker_action_supported(&self, action: PickerAction) -> bool {
+        self.picker_action_in_context(action).is_some()
+    }
+
+    // Constructor requirements remain with the live firmware adapter. Context
+    // admission intersects these with the destination grammar; neither rows nor
+    // direct dispatch may use a constructor to bypass that intersection.
+    pub(super) fn picker_action_firmware_supported(&self, action: PickerAction) -> bool {
         match action {
-            PickerAction::Assign(binding) => {
-                let target = if self.rmk_native_key_actions_allowed_for_target {
-                    BindingTarget::Key
-                } else {
-                    BindingTarget::OverrideReplacement
-                };
-                self.binding_support(binding, target).is_supported()
-            }
+            PickerAction::Assign(_) => true,
             PickerAction::PickLayer(base) => {
                 crate::action_support::builder_support(
                     crate::action_support::ActionBuilder::Layer(base),
@@ -323,6 +346,7 @@ impl KeycodePicker {
     /// editor contents, backups and the session's last selected tab.
     pub(crate) fn reset_action_support(&mut self) {
         self.action_firmware = FirmwareFamily::Unknown;
+        self.action_evidence = Default::default();
         self.rynk_board = false;
         self.lighting_backend = crate::action_support::LightingBackend::Unknown;
         self.custom_keycodes.clear();
@@ -349,6 +373,8 @@ impl KeycodePicker {
         self.supports_macro_ext_keycodes = false;
         self.supports_universal_macros = false;
         self.magic_keycodes = 0;
-        self.rmk_native_key_actions_allowed_for_target = false;
+        // Disconnect revokes the complete request stack, including a suspended
+        // parent. Closing only the child would revive stale picker authorship.
+        self.reset_picker_session();
     }
 }
