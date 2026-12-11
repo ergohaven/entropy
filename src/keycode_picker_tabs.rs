@@ -519,6 +519,22 @@ mod tests {
     }
 
     #[test]
+    fn phenom_universal_picker_keeps_appended_qmk_bindings() {
+        let definition: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/phenom-universal-symbols-test1.json")).unwrap();
+        let layout = crate::keyboard::KeyboardLayout::from_vial_json(&definition).unwrap();
+        let mut picker = KeycodePicker::default();
+        // Current upstream admits rows through the active picker destination.
+        picker.open_full_key_picker(KeycodeTab::UniversalSymbols);
+        picker.action_firmware = crate::action_support::FirmwareFamily::Qmk;
+        picker.custom_keycodes = layout.custom_keycodes.into_iter().enumerate().map(|(i,k)| (k.name,k.label,k.title,0x7e00+i as u16)).collect();
+        let rows = picker.device_keycode_rows(KeycodeTab::UniversalSymbols, "");
+        for code in 0x7e4c..0x7e55 {
+            assert!(rows.iter().any(|r| r.action == PickerAction::Assign(crate::keyboard::KeyBinding::Vial(code))), "missing {code:#x}");
+        }
+        assert_eq!(picker.custom_keycodes[75].0, "EH_R_NORMAL");
+    }
+
+    #[test]
     fn rmk_ruen_retirement_preserves_advertised_qmk_helpers() {
         use crate::action_support::FirmwareFamily;
         use crate::keyboard::KeyBinding;

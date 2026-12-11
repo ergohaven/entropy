@@ -2615,6 +2615,50 @@ mod tests {
         }
     }
     #[test]
+    fn phenom_universal_native_to_qmk_transfer_uses_appended_slots() {
+        use rmk_types::action::{Action, KeyAction};
+        let definition: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/phenom-universal-symbols-test1.json")).unwrap();
+        let mut target = fixture();
+        // Match the inert fixture's actual loaded snapshot, including empty
+        // macro slots; zero capacity with nonempty macro_texts is inconsistent.
+        target.keycode_picker.macro_count = target.keycode_picker.macro_texts.len();
+        let custom = KeyboardLayout::from_vial_json(&definition).unwrap().custom_keycodes;
+        target.keycode_picker.action_firmware = crate::action_support::FirmwareFamily::Qmk;
+        target.keycode_picker.custom_keycodes = custom.iter().enumerate()
+            .map(|(i,k)| (k.name.clone(),k.label.clone(),k.title.clone(),0x7e00+i as u16)).collect();
+        target.layout.as_mut().unwrap().custom_keycodes = custom;
+        let mut source_app = fixture();
+        source_app.keycode_picker.supports_rmk_native_key_actions = true;
+        source_app.keycode_picker.supports_universal_symbols = true;
+        let ids = [0x94, 0x9b, 0x9c, 0xa3, 0xa4, 0xa5, 0xa6, 0xae, 0xaf];
+        for (i,id) in ids.into_iter().enumerate() {
+            source_app.layout.as_mut().unwrap().layers[0][i] = KeyBinding::Rmk(KeyAction::Single(Action::User(id)));
+        }
+        let source = subset(source_app.entlayout_snapshot().unwrap(), 9);
+        let prepared = target.prepare_cross_keyboard_import(&source, &mapping(&source,(0..9).map(Some).collect()), false).unwrap();
+        assert_eq!(&prepared.bundle.data.keymap[0][..9], &(0x7e4c..0x7e55).collect::<Vec<_>>());
+        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        let stored = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+        let peer = stored.clone();
+        recorder.respond_by(move |r| {
+            if r[0] != 4 && r[0] != 5 { return None; }
+            let mut keys = peer.lock().unwrap();
+            let address = (r[1], r[2], r[3]);
+            let mut reply = *r;
+            if r[0] == 5 { keys.insert(address, [r[4], r[5]]); }
+            reply[4..6].copy_from_slice(keys.get(&address).unwrap_or(&[0,0]));
+            Some(Ok(reply))
+        });
+        target.hid_device = Some(hid.into());
+        let applied = target.apply_entlayout(&prepared.bundle).unwrap();
+        assert!(applied.0.lines.is_empty(), "{:?}", applied.0);
+        for (i, code) in (0x7e4c..0x7e55).enumerate() {
+            assert_eq!(target.layout.as_ref().unwrap().layers[0][i], KeyBinding::Vial(code));
+            assert!(recorder.requests().iter().any(|r| r[0] == 0x05 && r[4..6] == code.to_be_bytes()));
+        }
+    }
+
+    #[test]
     fn planner_clears_unmatched_target_keys_without_hid_reads_or_mutation() {
         let mut target = fixture();
         target.layout.as_mut().unwrap().layers[0].fill(KeyBinding::Vial(9));

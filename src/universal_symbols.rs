@@ -231,6 +231,15 @@ pub(crate) fn qmk_user_id(name: &str) -> Option<u8> {
         "LG_COMMA" => ',',
         "LG_SCLN" => ';',
         "LG_COLON" => ':',
+        "LG_EXLM" => '!',
+        "LG_LPRN" => '(',
+        "LG_RPRN" => ')',
+        "LG_MINUS" => '-',
+        "LG_PLUS" => '+',
+        "LG_ASTR" => '*',
+        "LG_EQUAL" => '=',
+        "LG_BSLS" => '\\',
+        "LG_UNDS" => '_',
         "LG_DQUO" => '"',
         "LG_QUES" => '?',
         "LG_SLASH" => '/',
@@ -387,6 +396,15 @@ pub(crate) fn tooltip(action: KeyAction) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phenom_universal_appended_semantic_ids() {
+        for (name, id) in [
+            ("LG_EXLM", 0x94), ("LG_LPRN", 0x9b), ("LG_RPRN", 0x9c),
+            ("LG_MINUS", 0xa3), ("LG_PLUS", 0xa4), ("LG_ASTR", 0xa5),
+            ("LG_EQUAL", 0xa6), ("LG_BSLS", 0xae), ("LG_UNDS", 0xaf),
+        ] { assert_eq!(qmk_user_id(name), Some(id)); }
+    }
 
     #[test]
     fn qmk_semantic_identity_is_not_a_slot_or_display_label() {

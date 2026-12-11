@@ -1596,6 +1596,9 @@ impl EntropyApp {
             || title.eq_ignore_ascii_case("Encoders")
             || title.eq_ignore_ascii_case("Touchpad settings")
             || title.eq_ignore_ascii_case("Trackpad settings")
+            // Advertised Phenom Universal settings use their own QSIDs, never
+            // the packed module/layout-options word. Reuse typed GET/SET UI.
+            || title.eq_ignore_ascii_case("Universal Symbols")
         {
             return true;
         }
@@ -3348,6 +3351,20 @@ mod tests {
             crate::qmk_hid_host::HostProtocol::Selected(true)
         );
         app.qmk_hid_hosts.clear();
+    }
+
+    #[test]
+    fn phenom_universal_qsid_geometry_preserves_module_layout_bits() {
+        let definition: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/phenom-universal-symbols-test1.json")).unwrap();
+        let state = EntropyApp::module_settings_from_definition(&definition, &[100, 101, 102, 103]);
+        let group = state.groups.iter().find(|g| g.title == "Universal Symbols").unwrap();
+        assert_eq!(group.fields.len(), 4);
+        let geometry = group.fields.iter().find(|f| f.qsid == 103).unwrap();
+        assert_eq!(geometry.width, 1);
+        assert_eq!(geometry.variants.len(), 2);
+        assert!(group.fields.iter().all(|f| f.layout_option.is_none()));
+        let old = EntropyApp::module_settings_from_definition(&definition, &[100, 101, 102]);
+        assert!(!old.fields.iter().any(|f| f.qsid == 103));
     }
 
     #[test]
