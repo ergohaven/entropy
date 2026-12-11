@@ -1307,7 +1307,6 @@ impl EntropyApp {
             }
         };
 
-        crate::connect_timing::event(&format!("ui.received_done ok={} obsolete={obsolete}",result.is_ok()));
         self.connect_state = ConnectState::Idle;
         ctx.request_repaint();
         if obsolete {
@@ -1629,7 +1628,6 @@ impl EntropyApp {
                     }
                 }
 
-                crate::connect_timing::event("ui.connected_ready");
                 log::info!(
                     "Connected: {} ({} layers, {:?})",
                     connected_display_name,

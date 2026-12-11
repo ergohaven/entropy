@@ -1175,7 +1175,6 @@ struct ApplicationLayoutOwnerState {
     verified_key: Option<String>,
     snapshot_generation: u64,
     snapshot: crate::application_layouts::ApplicationLayoutSnapshot,
-    published_at: Instant,
     library: Arc<Vec<crate::application_layouts::ApplicationLayoutSnapshot>>,
     library_generation: u64,
     resident_status: std::collections::BTreeMap<String, resident100::SyncStatus>,
@@ -1189,7 +1188,7 @@ impl Default for ApplicationLayoutOwnerState {
     fn default() -> Self {
         Self { geometry: None, output_order: Arc::new(Mutex::new(())), generation: 0, selected: false, discovered_key: None, verified_key: None,
             snapshot_generation: 0,
-            snapshot: crate::application_layouts::ApplicationLayoutSnapshot::inactive(), published_at: Instant::now(),
+            snapshot: crate::application_layouts::ApplicationLayoutSnapshot::inactive(),
             library:Arc::new(Vec::new()),library_generation:0,resident_status:Default::default(),resident_recoveries:Default::default(),resident_inventory_complete:false,resident_export_capability:None }
     }
 }
@@ -1203,7 +1202,6 @@ impl ApplicationLayoutOwnerState {
         self.verified_key = None;
         self.snapshot_generation = self.generation;
         self.snapshot = crate::application_layouts::ApplicationLayoutSnapshot::inactive();
-        self.published_at = Instant::now();
         self.library=Arc::new(Vec::new());self.library_generation=self.library_generation.wrapping_add(1);self.resident_status.clear();self.resident_recoveries.clear();self.resident_inventory_complete=false;self.resident_export_capability=None;
     }
 }
@@ -1643,7 +1641,6 @@ impl QmkHidHostBridge {
         let changed = state.snapshot_generation != generation || state.snapshot != snapshot;
         state.snapshot_generation = generation;
         state.snapshot = snapshot;
-        if changed { state.published_at = Instant::now(); }
         // Publish first, then wake the existing owner. A focus change must not
         // wait for the idle tick, and identical UI repaints must remain quiet.
         drop(state);
@@ -2228,9 +2225,9 @@ fn run_bridge(
                 last_application_layout = None;
                 last_application_layout_resend_generation = resend_generation;
             }
-            let (application_layout, generation, published_at) = {
+            let (application_layout, generation) = {
                 let state = application_layout_snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                (state.snapshot.clone(), state.snapshot_generation, state.published_at)
+                (state.snapshot.clone(), state.snapshot_generation)
             };
             if capability_owner_generation != Some(generation) {
                 compact_capability = None;
@@ -2264,8 +2261,6 @@ fn run_bridge(
                 // COMMIT then succeeds at I/O but cannot apply expired staging.
                 let transfer_started = Instant::now();
                 let mut sent = true;
-                let mut sent_reports = 0usize;
-                let mut first_write_us = None;
                 let legacy = application_layout_transmission.packets(&wire_layout);
                 if compact_usb && compact_capability.is_none() && capability_probe.admit(library_generation) {
                     let mut probe_paused = false;
@@ -2317,8 +2312,6 @@ fn run_bridge(
                         &application_layout, generation, packet, |p| write_payload_with_retry(dev, p, sm62)) {
                         Ok(true) => {
                             write_attempted = true;
-                            sent_reports += 1;
-                            first_write_us.get_or_insert_with(|| transfer_started.elapsed().as_micros());
                         },
                         Ok(false) => { sent = false; break; },
                         Err(_) => { sent = false; write_failed = true; break; },
@@ -2334,12 +2327,6 @@ fn run_bridge(
                     };
                     last_application_layout_send = Instant::now();
                 }
-                crate::connect_timing::event(&format!(
-                    "autolayer.transfer generation={generation} revision={} reports={sent_reports} queued_us={} first_write_us={} transfer_us={} io_complete={sent}",
-                    application_layout.revision,
-                    transfer_started.saturating_duration_since(published_at).as_micros(),
-                    first_write_us.unwrap_or(0), transfer_started.elapsed().as_micros()
-                ));
             } else if last_application_layout.as_ref()==Some(&application_layout) && last_application_layout_send.elapsed() >= Duration::from_secs(1) {
                 match write_application_layout_payload(&application_layout_snapshot,
                     &application_layout, generation, &wire_layout.keepalive_packet(),
@@ -2369,15 +2356,8 @@ fn run_bridge(
                 if let Some(version) = target.application_layout_protocol_version() {
                     // An optional poll failure cannot revoke an otherwise live
                     // display session. Transport retirement is owned by HID.
-                    let poll_started = Instant::now();
                     let result = application_events.poll(dev, &application_layout_snapshot,
                         &application_layout, generation, version);
-                    if result.is_err() || poll_started.elapsed() >= Duration::from_millis(50) {
-                        crate::connect_timing::event(&format!(
-                            "autolayer.event_poll generation={generation} elapsed_us={} ok={}",
-                            poll_started.elapsed().as_micros(), result.is_ok()
-                        ));
-                    }
                     if let Err(error) = result {
                         log::debug!("application event poll failed: {error:#}");
                     }

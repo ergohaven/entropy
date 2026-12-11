@@ -12,9 +12,6 @@ mod qube_profile;
 #[cfg(not(target_arch = "wasm32"))]
 mod device_session;
 mod diagnostics;
-#[cfg(target_os = "windows")]
-mod windows_memory_diagnostics;
-mod connect_timing;
 mod firmware;
 mod firmware_action_evidence;
 mod firmware_builtin_icons;
@@ -329,12 +326,6 @@ fn main() -> eframe::Result<()> {
     let launch_device: Option<String> = None;
 
     diagnostics::init(diagnostics::settings_file_enabled());
-    #[cfg(target_os = "windows")]
-    if eframe::memory_diagnostics::enabled() {
-        log::info!(target: "entropy::memory",
-            "memory_session schema=1 pid={} build={} sample_interval_s=10 max_duration_s=1200 max_samples=256",
-            std::process::id(), option_env!("ENTROPY_BUILD_COMMIT").unwrap_or("unknown"));
-    }
     let launch_minimized = launch_minimized_from_args(std::env::args_os());
 
     // A headless export shares the single-instance lock with the GUI: two

@@ -163,10 +163,6 @@ pub use {egui_wgpu, egui_wgpu::SurfaceConfig, egui_wgpu::WgpuConfiguration, egui
 
 mod epi;
 
-/// Opt-in, metadata-only native retention diagnostics.
-#[cfg(not(target_arch = "wasm32"))]
-pub mod memory_diagnostics;
-
 // Re-export everything in `epi` so `eframe` users don't have to care about what `epi` is:
 pub use epi::*;
 

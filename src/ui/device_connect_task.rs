@@ -607,7 +607,6 @@ impl EntropyApp {
         device_idx: usize,
         reconnect: Option<BluetoothReconnectState>,
     ) {
-        crate::connect_timing::event("selection.start");
         let previous_selected_device = self
             .selected_device
             .and_then(|index| self.device_manager.devices().get(index))
@@ -813,10 +812,7 @@ impl EntropyApp {
         let supplied_hid = self.connect_hid.take();
 
         std::thread::spawn(move || {
-            crate::connect_timing::event("worker.begin");
-            let timing_started = std::time::Instant::now();
             let progress = |message: &str| -> Result<(), String> {
-                crate::connect_timing::event(&format!("worker.stage elapsed_us={} stage={message}",timing_started.elapsed().as_micros()));
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err("Connect cancelled".to_owned());
                 }
@@ -1712,7 +1708,6 @@ impl EntropyApp {
             })();
 
             let result = result.and_then(ConnectResult::require_live_transport);
-            crate::connect_timing::event(&format!("worker.done elapsed_us={} ok={}",timing_started.elapsed().as_micros(),result.is_ok()));
             let _ = tx.send(ConnectTaskMessage::Done(Box::new(result)));
         });
     }

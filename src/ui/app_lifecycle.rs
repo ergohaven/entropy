@@ -118,17 +118,6 @@ impl EntropyApp {
     /// Services shared by the renderer and the Windows windowless tray loop.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn tick_background(&mut self, ctx: &egui::Context) {
-        #[cfg(target_os = "windows")]
-        if eframe::memory_diagnostics::enabled() {
-            crate::windows_memory_diagnostics::sample(
-                ctx,
-                self.windows_hwnd.is_none(),
-                self.windows_window_hidden_to_tray,
-                self.application_layout_settings()
-                    .is_some_and(|settings| settings.automatic_switching_enabled),
-                self.app_settings.sticky_layout_window,
-            );
-        }
         #[cfg(target_os = "linux")]
         self.handle_linux_start_hidden_to_tray(ctx);
         #[cfg(target_os = "linux")]

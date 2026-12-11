@@ -188,8 +188,6 @@ pub struct EpiIntegration {
     pending_raw_input: egui::RawInput,
 
     pending_full_output: egui::FullOutput,
-    #[cfg(target_os = "windows")]
-    memory_diagnostic_sampler: crate::memory_diagnostics::Sampler,
 
     /// When set, it is time to close the native window.
     close: bool,
@@ -282,8 +280,6 @@ impl EpiIntegration {
             last_auto_save: Instant::now(),
             pending_raw_input: Default::default(),
             pending_full_output: Default::default(),
-            #[cfg(target_os = "windows")]
-            memory_diagnostic_sampler: Default::default(),
             close: false,
             can_drag_window: false,
             #[cfg(feature = "persistence")]
@@ -344,8 +340,6 @@ impl EpiIntegration {
         viewport_ui_cb: Option<&DeferredViewportUiCallback>,
         raw_input: egui::RawInput,
     ) -> egui::FullOutput {
-        #[cfg(target_os = "windows")]
-        self.observe_memory_diagnostic(&raw_input, false);
         let raw_input = self.prepare_raw_input(app, raw_input);
 
         let close_requested = raw_input.viewport().close_requested();
@@ -392,8 +386,6 @@ impl EpiIntegration {
         app: &mut dyn epi::App,
         raw_input: egui::RawInput,
     ) -> egui::LogicOutput {
-        #[cfg(target_os = "windows")]
-        self.observe_memory_diagnostic(&raw_input, true);
         let raw_input = self.prepare_raw_input(app, raw_input);
 
         let close_requested = raw_input.viewport().close_requested();
@@ -431,19 +423,6 @@ impl EpiIntegration {
         app.raw_input_hook(&self.egui_ctx, &mut raw_input);
 
         raw_input
-    }
-
-    #[cfg(target_os = "windows")]
-    fn observe_memory_diagnostic(&mut self, incoming: &egui::RawInput, logic_only: bool) {
-        if crate::memory_diagnostics::enabled()
-            && self.memory_diagnostic_sampler.due(std::time::Instant::now(), logic_only)
-        {
-            let snapshot = crate::memory_diagnostics::PendingSnapshot::capture(
-                &self.pending_raw_input, incoming, &self.pending_full_output,
-            );
-            log::info!(target: "eframe::memory_diagnostics",
-                "memory_queues pid={} logic_only={logic_only} {snapshot:?}", std::process::id());
-        }
     }
 
     fn handle_close_request(&mut self, canceled: bool) {
