@@ -83,7 +83,7 @@ class LinuxVerifierVersions(unittest.TestCase):
 
     No packages are built or installed; the arm64 fixture's AppImage is a
     stand-in that only unpacks its expected entries and prints the startup
-    line, and the clean-install run skips the x86_64-only Arch image. Paths,
+    line, and the clean-install run is a logged docker stand-in. Paths,
     modes and metadata still pass through the real verifier assertions.
     """
 
@@ -178,10 +178,13 @@ with open(os.environ['FIXTURE_DOCKER_LOG'], 'a') as stream:
                                      env=env, text=True, capture_output=True)
             self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
             calls = [json.loads(line) for line in (root / 'docker.jsonl').read_text().splitlines()]
-            # The aarch64 host skips Arch: its official image is x86_64-only.
-            self.assertEqual(len(calls), 2)
-            self.assertIn('skip: archlinux install test', install.stdout)
-            for fmt, args in zip(('deb', 'rpm'), calls):
+            # The aarch64 host installs Arch in the pinned Arch Linux ARM image:
+            # the official archlinux image is x86_64-only.
+            self.assertEqual(len(calls), 3)
+            self.assertNotIn('skip:', install.stdout)
+            self.assertTrue(any(arg.startswith('menci/archlinuxarm@sha256:') for arg in calls[2]), calls[2])
+            self.assertFalse(any(arg.startswith('archlinux@') for arg in calls[2]), calls[2])
+            for fmt, args in zip(('deb', 'rpm', 'archlinux'), calls):
                 for key, version in (('EXPECTED', expected), ('RC', expected.split('-')[0] + '-rc.1'),
                                      ('RC2', expected.split('-')[0] + '-rc.2'), ('STABLE', expected.split('-')[0])):
                     mapped = subprocess.check_output(

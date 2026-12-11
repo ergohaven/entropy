@@ -323,8 +323,8 @@ jobs:
   container-aarch64:
     # Linux aarch64: the same pinned container and checks on a native arm64
     # runner. Separate jobs keep the x86_64 workers above byte-for-byte
-    # unchanged. No Arch package ships for aarch64: the official archlinux
-    # image is x86_64-only, so it could never be clean-install tested.
+    # unchanged. The aarch64 Arch package is clean-install tested in a pinned
+    # Arch Linux ARM image, since the official archlinux image is x86_64-only.
     name: Build (toolchain container, aarch64)
     needs: plan
     if: needs.plan.outputs.run == 'true'
@@ -370,6 +370,7 @@ jobs:
           cp "dist/linux/$prefix-aarch64.AppImage" dist/release/
           cp dist/linux/*.deb "dist/release/$prefix-arm64.deb"
           cp dist/linux/*.rpm "dist/release/$prefix-aarch64.rpm"
+          cp dist/linux/*.pkg.tar.zst "dist/release/$prefix-aarch64.pkg.tar.zst"
       - name: Upload qualified Linux aarch64 release artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -406,8 +407,8 @@ jobs:
           name: entropy-linux-packages-aarch64
           path: dist/linux
 
-      # The archlinux image has no arm64 variant; the script skips it aloud.
-      - name: Clean-install on Debian and Fedora
+      # Arch runs in Arch Linux ARM: the official archlinux image is x86_64-only.
+      - name: Clean-install on Debian, Fedora and Arch Linux ARM
         run: scripts/test_linux_install.sh
 
   complete:

@@ -148,7 +148,7 @@ class LinuxReleaseContainer(unittest.TestCase):
 
 
 class AArch64LinuxReleaseContainer(unittest.TestCase):
-    """The aarch64 owner stages AppImage/deb/rpm and never the untestable Arch package."""
+    """The aarch64 owner stages AppImage, deb, rpm and the Arch Linux ARM package."""
 
     def setUp(self):
         owner = block((ROOT / '.github/workflows/release-validation.yml').read_text().split('\njobs:\n', 1)[1],
@@ -184,17 +184,18 @@ class AArch64LinuxReleaseContainer(unittest.TestCase):
                      if (root / 'dist/release').exists() else {})
             return result, files
 
-    def test_collection_uses_public_aarch64_names_and_skips_arch(self):
+    def test_collection_uses_public_aarch64_names(self):
         result, files = self.collect('v0.6')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(files, {
             'entropy-v0.6-aarch64.AppImage': b'collection fixture only: appimage',
             'entropy-v0.6-arm64.deb': b'collection fixture only: deb',
             'entropy-v0.6-aarch64.rpm': b'collection fixture only: rpm',
+            'entropy-v0.6-aarch64.pkg.tar.zst': b'collection fixture only: archlinux',
         })
 
     def test_collection_rejects_a_missing_artifact(self):
-        for missing in ('deb', 'rpm', 'appimage'):
+        for missing in ('deb', 'rpm', 'archlinux', 'appimage'):
             with self.subTest(missing=missing):
                 result, _ = self.collect('v0.6', missing=missing)
                 self.assertNotEqual(result.returncode, 0)

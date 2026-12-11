@@ -51,7 +51,7 @@ and firmware settings from one coherent interface.
 | Platform | Status | Package |
 | --- | --- | --- |
 | Linux x86_64 | Primary target | AppImage, deb, rpm, Arch package |
-| Linux aarch64 (arm64) | Release target | AppImage, deb, rpm |
+| Linux aarch64 (arm64) | Release target | AppImage, deb, rpm, Arch Linux ARM package |
 | Windows x86_64 | Release target | Portable EXE |
 | macOS arm64 (Apple Silicon) | Release target | DMG |
 | macOS x86_64 (Intel) | Release target | DMG |
@@ -76,15 +76,14 @@ Tagged releases prepared with the current workflow provide these files
 - `entropy-vVERSION-aarch64.AppImage` — portable Linux app for 64-bit ARM
 - `entropy-vVERSION-arm64.deb` — Debian/Ubuntu package for 64-bit ARM
 - `entropy-vVERSION-aarch64.rpm` — Fedora/openSUSE package for 64-bit ARM
+- `entropy-vVERSION-aarch64.pkg.tar.zst` — Arch Linux ARM package
 - `entropy-vVERSION-windows-x86_64.exe`
 - `entropy-vVERSION-macos-arm64.dmg`
 - `entropy-vVERSION-macos-x86_64.dmg`
 
 Older releases may not include the Linux packages or the 64-bit ARM builds.
 Install packages with your system package manager; the in-app updater continues
-to select the AppImage for your architecture. There is no Arch package for
-64-bit ARM: the official Arch Linux container image is x86_64-only, so that
-package could not be install-tested.
+to select the AppImage for your architecture.
 
 Stable tags such as `v0.6` prepare a regular GitHub release as a draft for
 maintainer verification before publication. Tags with a suffix, such as

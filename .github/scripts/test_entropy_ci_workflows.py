@@ -220,12 +220,14 @@ class EntropyCIContract(unittest.TestCase):
         self.assertIn('scripts/verify_linux_appimage.py --arch aarch64 --artifact "dist/linux/entropy-v$(sh scripts/public_version.sh)-aarch64.AppImage"', owner)
         self.assertIn('name: linux-release-startup-aarch64', owner)
         # Same pinned packager as x86_64, never a host toolchain or credentials.
-        for forbidden in ('cargo build', 'rust-toolchain', 'Install Linux dependencies', 'secrets.MACOS', 'ERGOHAVEN_RELEASE_TOKEN', 'pkg.tar.zst'):
+        for forbidden in ('cargo build', 'rust-toolchain', 'Install Linux dependencies', 'secrets.MACOS', 'ERGOHAVEN_RELEASE_TOKEN'):
             self.assertNotIn(forbidden, owner)
+        self.assertIn('cp dist/linux/*.pkg.tar.zst "dist/release/$prefix-aarch64.pkg.tar.zst"', owner)
         self.assertLess(owner.index('task docker:repro'), owner.index('Stage qualified Linux aarch64 release artifacts'))
         installer = job(text, 'packages-aarch64')
         self.assertIn('runs-on: ubuntu-24.04-arm', installer)
         self.assertIn('name: entropy-linux-packages-aarch64', installer)
+        self.assertIn('name: Clean-install on Debian, Fedora and Arch Linux ARM', installer)
         self.assertIn('run: scripts/test_linux_install.sh', installer)
 
     def test_build_retains_platform_and_packaging_coverage(self):

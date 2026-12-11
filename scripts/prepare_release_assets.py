@@ -7,11 +7,9 @@ import re
 import shutil
 
 
-# Linux aarch64 ships without an Arch package: the official archlinux image
-# is x86_64-only, so that package could never be clean-install tested.
 SUFFIXES = (
     "x86_64.AppImage", "amd64.deb", "x86_64.rpm", "x86_64.pkg.tar.zst",
-    "aarch64.AppImage", "arm64.deb", "aarch64.rpm",
+    "aarch64.AppImage", "arm64.deb", "aarch64.rpm", "aarch64.pkg.tar.zst",
     "windows-x86_64.exe", "macos-arm64.dmg", "macos-x86_64.dmg",
 )
 

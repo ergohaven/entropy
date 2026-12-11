@@ -1299,6 +1299,7 @@ mod tests {
             "entropy-v0.8-aarch64.AppImage",
             "entropy-v0.8-arm64.deb",
             "entropy-v0.8-aarch64.rpm",
+            "entropy-v0.8-aarch64.pkg.tar.zst",
             "entropy-v0.8-windows-x86_64.exe",
             "entropy-v0.8-macos-arm64.dmg",
             "entropy-v0.8-macos-x86_64.dmg",

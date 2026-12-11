@@ -28,24 +28,31 @@ if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce)" != Disabled ]]; t
 	SELINUX=(--security-opt label=disable)
 fi
 
+# Официальный образ archlinux существует только для x86_64. На aarch64 Arch-пакет
+# ставится в Arch Linux ARM — у проекта нет своего образа в Docker Hub, поэтому
+# берётся общественный menci/archlinuxarm (github.com/Menci/docker-archlinuxarm),
+# запиненный дайджестом манифеста именно arm64, а не мультиарочного индекса:
+# в релиз из него ничего не попадает, это только среда для теста.
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+x86_64) ARCH_IMAGE="archlinux@sha256:82b1b08faae9d61e3e7e13d562f4d09114d939105b0d59ff34140f3bd418593a" ;;
+aarch64 | arm64) ARCH_IMAGE="menci/archlinuxarm@sha256:eebdb7091f3cf2ed050591d320d9da28a179306075682b4321239ad7750c01c2" ;;
+*) ARCH_IMAGE="" ;;
+esac
+
 IMAGES=(
 	"deb|debian@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171"
 	"rpm|fedora@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80"
-	"archlinux|archlinux@sha256:82b1b08faae9d61e3e7e13d562f4d09114d939105b0d59ff34140f3bd418593a"
+	"archlinux|$ARCH_IMAGE"
 )
-
-# Официальный образ archlinux существует только для x86_64 (Arch Linux ARM —
-# отдельный проект без образа в Docker Hub), поэтому на arm64 Arch-пакет не
-# ставится и в релиз не идёт: проверены только Debian и Fedora.
-HOST_ARCH="$(uname -m)"
 
 failures=0
 verified=()
 for spec in "${IMAGES[@]}"; do
 	format="${spec%%|*}"
 	image="${spec#*|}"
-	if [[ $format == archlinux && $HOST_ARCH != x86_64 ]]; then
-		echo "skip: $format install test, the archlinux image is x86_64-only and this host is $HOST_ARCH"
+	if [[ -z $image ]]; then
+		echo "skip: $format install test, no pinned image for this host ($HOST_ARCH)"
 		continue
 	fi
 	echo "--- $format in $image"
