@@ -214,34 +214,17 @@ tasks:
       ARCH: '{{.APPIMAGE_ARCH}}'
     cmds:
       - task: linux:validate
+      # appimagetool и его пин выбираются под эту же арку в
+      # build_linux_appimage.sh (x86_64 или aarch64).
       - task: linux:check-arch
-      # Пин в appimagetool_pin.sh — x86_64-сборка самого инструмента, на другой
-      # арке он просто не запустится. Пакеты nfpm при этом собираются нормально,
-      # поэтому падаем только здесь и с объяснением.
-      - |
-        set -eu
-        if [ "$APPIMAGE_ARCH" != x86_64 ]; then
-          echo "AppImage packaging is pinned to the x86_64 appimagetool; $APPIMAGE_ARCH is not supported yet" >&2
-          echo "deb/rpm/arch packages for this host: task linux:pkg" >&2
-          exit 1
-        fi
       - mkdir -p "$DIST/linux"
       - scripts/build_linux_appimage.sh "v$VERSION" "$DIST/linux/{{.APP}}-v$VERSION-$APPIMAGE_ARCH.AppImage"
 
-  linux:appimage-skipped:
-    internal: true
-    cmds:
-      - |
-        echo "AppImage skipped: appimagetool is pinned to x86_64 and this host is $APPIMAGE_ARCH" >&2
-        echo "deb/rpm/arch packages were built as usual" >&2
-
   linux:all:
-    desc: All Linux artifacts (deb/rpm/arch + AppImage on x86_64)
+    desc: All Linux artifacts (deb/rpm/arch + AppImage)
     cmds:
       - task: linux:pkg
-      # На arm64 нет пиннутого appimagetool, и «собери всё» не должно означать
-      # «упади в конце»: пакеты там полноценны, а AppImage пропускается вслух.
-      - task: '{{if eq .APPIMAGE_ARCH "x86_64"}}linux:appimage{{else}}linux:appimage-skipped{{end}}'
+      - task: linux:appimage
 
   linux:test:
     desc: Verify the built artifacts in dist/linux

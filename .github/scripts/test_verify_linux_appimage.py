@@ -40,6 +40,27 @@ header=bytearray(64);header[:6]=b'\\x7fELF\\x02\\x01';struct.pack_into('<H',head
                 module.verify(self.extractor(root, machine=183), '0.7', root / 'output')
             self.assertFalse((root / 'output/launch.log').exists())
 
+    def test_aarch64_image_requires_an_aarch64_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(ValueError, 'expected ELF64 aarch64'):
+                module.verify(self.extractor(root, machine=62), '0.7', root / 'output', arch='aarch64')
+            self.assertFalse((root / 'output/launch.log').exists())
+
+    def test_aarch64_executable_passes_the_architecture_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # The right machine moves on to the next check instead of failing here.
+            with self.assertRaisesRegex(ValueError, 'AppImage version mismatch'):
+                module.verify(self.extractor(root, machine=183), '0.8', root / 'output', arch='aarch64')
+
+    def test_unknown_architecture_is_rejected_before_extraction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(ValueError, 'unsupported AppImage architecture'):
+                module.verify(self.extractor(root), '0.7', root / 'output', arch='riscv64')
+            self.assertFalse((root / 'output').exists())
+
     def test_existing_evidence_directory_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

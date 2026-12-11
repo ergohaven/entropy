@@ -11,6 +11,7 @@ on:
         options:
           - all
           - linux
+          - linux-aarch64
           - windows
           - macos-arm64
           - macos-x86_64
@@ -87,7 +88,7 @@ jobs:
 
       - name: Build Linux AppImage
         if: matrix.kind == 'linux'
-        run: scripts/build_linux_appimage.sh "test-${GITHUB_SHA:0:8}" "dist/test/entropy-test-${GITHUB_SHA:0:8}-x86_64.AppImage"
+        run: scripts/build_linux_appimage.sh "test-${GITHUB_SHA:0:8}" "dist/test/entropy-test-${GITHUB_SHA:0:8}-${{ matrix.arch }}.AppImage"
 
       - name: Build Windows executable
         if: matrix.kind == 'windows'

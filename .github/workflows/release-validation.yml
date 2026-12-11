@@ -320,9 +320,99 @@ jobs:
       - name: Clean-install on Debian, Fedora and Arch
         run: scripts/test_linux_install.sh
 
+  container-aarch64:
+    # Linux aarch64: the same pinned container and checks on a native arm64
+    # runner. Separate jobs keep the x86_64 workers above byte-for-byte
+    # unchanged. No Arch package ships for aarch64: the official archlinux
+    # image is x86_64-only, so it could never be clean-install tested.
+    name: Build (toolchain container, aarch64)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # SOURCE_DATE_EPOCH comes from the commit time, which needs history.
+          fetch-depth: 0
+
+      - name: Install go-task
+        uses: arduino/setup-task@v2
+        with:
+          version: 3.44.0
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Linux artifacts twice in the container
+        run: task docker:repro
+
+      - name: Take the verified build as the canonical artifacts
+        run: |
+          mkdir -p dist/linux
+          cp target/repro/a/linux/* dist/linux/
+
+      - name: Verify package contents
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools
+          scripts/test_linux_packages.sh
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: entropy-linux-packages-aarch64
+          path: dist/linux/*
+          if-no-files-found: error
+
+      - name: Stage qualified Linux aarch64 release artifacts
+        run: |
+          prefix="entropy-v$(sh scripts/public_version.sh)"
+          scripts/glibc_baseline.sh target/release/entropy
+          mkdir -p dist/release
+          cp "dist/linux/$prefix-aarch64.AppImage" dist/release/
+          cp dist/linux/*.deb "dist/release/$prefix-arm64.deb"
+          cp dist/linux/*.rpm "dist/release/$prefix-aarch64.rpm"
+      - name: Upload qualified Linux aarch64 release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-ubuntu-24.04-arm
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install isolated AppImage startup check dependencies
+        run: sudo apt-get install -y --no-install-recommends xvfb x11-utils dbus-x11 desktop-file-utils python3-pil libegl1 libgl1 libxcb-render0 libxcb-shape0 libxcb-xfixes0 libxkbcommon-x11-0
+      - name: Verify the exact release AppImage starts
+        timeout-minutes: 3
+        run: xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- /usr/bin/python3 scripts/verify_linux_appimage.py --arch aarch64 --artifact "dist/linux/entropy-v$(sh scripts/public_version.sh)-aarch64.AppImage" --version "$(sh scripts/public_version.sh)" --output "$RUNNER_TEMP/appimage-startup"
+      - name: Retain isolated AppImage startup evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-release-startup-aarch64
+          path: |
+            ${{ runner.temp }}/appimage-startup/smoke.json
+            ${{ runner.temp }}/appimage-startup/startup.png
+          if-no-files-found: error
+          retention-days: 14
+
+  packages-aarch64:
+    name: Install packages (clean distros, aarch64)
+    runs-on: ubuntu-24.04-arm
+    needs: [plan, container-aarch64]
+    if: needs.plan.outputs.run == 'true'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the container-built packages
+        uses: actions/download-artifact@v8
+        with:
+          name: entropy-linux-packages-aarch64
+          path: dist/linux
+
+      # The archlinux image has no arm64 variant; the script skips it aloud.
+      - name: Clean-install on Debian and Fedora
+        run: scripts/test_linux_install.sh
+
   complete:
     name: Build validation result
-    needs: [plan, build, container, packages]
+    needs: [plan, build, container, packages, container-aarch64, packages-aarch64]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
@@ -340,7 +430,7 @@ jobs:
           if mode not in ('true', 'false'):
               raise SystemExit('Missing explicit validation decision')
           expected = 'success' if mode == 'true' else 'skipped'
-          for name in ('build', 'container', 'packages'):
+          for name in ('build', 'container', 'packages', 'container-aarch64', 'packages-aarch64'):
               if needs[name]['result'] != expected:
                   raise SystemExit(f'{name}: expected {expected}, got {needs[name]["result"]}')
           PY

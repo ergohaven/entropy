@@ -64,6 +64,7 @@ class CandidateTests(unittest.TestCase):
         assets, proofs, signing = [self.root / n for n in ('inputs', 'proof-inputs', 'signing-inputs')]
         assets.mkdir(); proofs.mkdir(); signing.mkdir()
         for suffix in ('x86_64.AppImage', 'amd64.deb', 'x86_64.rpm', 'x86_64.pkg.tar.zst',
+                       'aarch64.AppImage', 'arm64.deb', 'aarch64.rpm',
                        'windows-x86_64.exe', 'macos-arm64.dmg', 'macos-x86_64.dmg'):
             (assets / f'entropy-{self.tag}-{suffix}').write_bytes(b'TEST fixture bytes\x00' + suffix.encode())
         for profile in ('build', 'nix'):
@@ -300,7 +301,7 @@ class CandidateTests(unittest.TestCase):
                 if method == 'PATCH':
                     test.assertEqual(payload, dict(tag_name='v0.8', target_commitish=test.sha,
                         name='Entropy v0.8', body='TEST fixture notes.', draft=False, prerelease=False, make_latest='true'))
-                    test.assertEqual(len(inner.assets), 8)
+                    test.assertEqual(len(inner.assets), 11)
                     test.assertEqual({e[1] for e in inner.events if e[0]=='DOWNLOAD'}, set(inner.assets))
                     inner.release = dict(inner.release, draft=False)
                     inner.latest = inner.release
@@ -324,8 +325,8 @@ class CandidateTests(unittest.TestCase):
         api.latest = dict(id=70, tag_name='v0.7', draft=False, prerelease=False)
         result = rc.publish(candidate, self.tag_env(), api, self.root/'receipts')
         self.assertEqual(result['status'], 'published-verified')
-        self.assertEqual(len(api.assets), 8)
-        self.assertEqual(sum(e[0]=='ANONYMOUS' for e in api.events), 8)
+        self.assertEqual(len(api.assets), 11)
+        self.assertEqual(sum(e[0]=='ANONYMOUS' for e in api.events), 11)
         writes = sum(e[0] in ('POST', 'PATCH') for e in api.events)
         api.latest = dict(api.release, id=999, tag_name='v0.9')
         result = rc.publish(candidate, self.tag_env(), api, self.root/'retry-receipts')
@@ -597,7 +598,7 @@ class CandidateTests(unittest.TestCase):
         api.bytes[name]=raw
         rc.publish(candidate,self.tag_env(),api,self.root/'reuse-receipts')
         uploads=[e for e in api.events if e[0]=='POST' and '/assets?name=' in e[1]]
-        self.assertEqual(len(uploads),7)
+        self.assertEqual(len(uploads),10)
         self.assertFalse(any(e[1].endswith('name='+name) for e in uploads))
         api.events=[]; api.assets.pop(name)
         with self.assertRaises(ValueError): rc.publish(candidate,self.tag_env(),api,self.root/'incomplete-published')
@@ -617,7 +618,7 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaises(ValueError): rc.publish(candidate,self.tag_env(),api,self.root/'public-corruption')
         self.assertFalse(api.release['draft'])
         self.assertEqual(sum(e[0]=='PATCH' for e in api.events),1)
-        self.assertTrue((self.root/'public-corruption'/'012-failed-no-rollback.json').exists())
+        self.assertTrue((self.root/'public-corruption'/'015-failed-no-rollback.json').exists())
 
     def test_gh_absence_requires_explicit_404_and_pagination_rejects_duplicates_or_truncation(self):
         self.activate()
@@ -735,14 +736,14 @@ class CandidateTests(unittest.TestCase):
         self.activate()
         candidate = self.packed()
         files = {p.relative_to(candidate).as_posix() for p in candidate.rglob('*') if p.is_file()}
-        self.assertEqual(len(files), 15)
+        self.assertEqual(len(files), 18)
         manifest = json.loads((candidate / 'candidate.json').read_text())
         self.assertEqual(manifest['source_sha'], self.sha)
         self.assertEqual(manifest['tree'], self.tree)
         self.assertEqual(manifest['run_attempt'], 2)
         staged = self.root / 'public'
         rc.stage(candidate, staged, self.env)
-        self.assertEqual(len(list(staged.iterdir())), 8)
+        self.assertEqual(len(list(staged.iterdir())), 11)
         for asset in manifest['assets']:
             self.assertEqual((staged / asset['name']).read_bytes(), (candidate / 'assets' / asset['name']).read_bytes())
             self.assertEqual(digest((staged / asset['name']).read_bytes()), asset['sha256'])

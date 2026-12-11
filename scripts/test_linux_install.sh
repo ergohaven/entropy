@@ -34,10 +34,20 @@ IMAGES=(
 	"archlinux|archlinux@sha256:82b1b08faae9d61e3e7e13d562f4d09114d939105b0d59ff34140f3bd418593a"
 )
 
+# Официальный образ archlinux существует только для x86_64 (Arch Linux ARM —
+# отдельный проект без образа в Docker Hub), поэтому на arm64 Arch-пакет не
+# ставится и в релиз не идёт: проверены только Debian и Fedora.
+HOST_ARCH="$(uname -m)"
+
 failures=0
+verified=()
 for spec in "${IMAGES[@]}"; do
 	format="${spec%%|*}"
 	image="${spec#*|}"
+	if [[ $format == archlinux && $HOST_ARCH != x86_64 ]]; then
+		echo "skip: $format install test, the archlinux image is x86_64-only and this host is $HOST_ARCH"
+		continue
+	fi
 	echo "--- $format in $image"
 	if ! docker run --rm "${SELINUX[@]}" \
 		-v "$DIST":/pkg:ro \
@@ -50,10 +60,11 @@ for spec in "${IMAGES[@]}"; do
 		echo "FAIL: $format install test in $image" >&2
 		failures=$((failures + 1))
 	fi
+	verified+=("$format")
 done
 
 ((failures == 0)) || {
 	echo "$failures clean-install test(s) failed" >&2
 	exit 1
 }
-echo "Clean installs verified on Debian, Fedora and Arch"
+echo "Clean installs verified for: ${verified[*]}"

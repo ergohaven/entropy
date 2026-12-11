@@ -7,14 +7,19 @@ import re
 import shutil
 
 
+# Linux aarch64 ships without an Arch package: the official archlinux image
+# is x86_64-only, so that package could never be clean-install tested.
+SUFFIXES = (
+    "x86_64.AppImage", "amd64.deb", "x86_64.rpm", "x86_64.pkg.tar.zst",
+    "aarch64.AppImage", "arm64.deb", "aarch64.rpm",
+    "windows-x86_64.exe", "macos-arm64.dmg", "macos-x86_64.dmg",
+)
+
+
 def collect(source: Path, destination: Path, tag: str) -> list[str]:
     if not re.fullmatch(r"v0\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?(?:-[0-9A-Za-z.-]+)?", tag):
         raise ValueError("unsupported release tag")
-    suffixes = [
-        "x86_64.AppImage", "amd64.deb", "x86_64.rpm", "x86_64.pkg.tar.zst",
-        "windows-x86_64.exe", "macos-arm64.dmg", "macos-x86_64.dmg",
-    ]
-    expected = {f"entropy-{tag}-{suffix}" for suffix in suffixes}
+    expected = {f"entropy-{tag}-{suffix}" for suffix in SUFFIXES}
     inputs = {}
     for path in source.rglob("*"):
         if path.is_symlink():

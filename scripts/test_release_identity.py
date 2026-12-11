@@ -62,12 +62,29 @@ class ReleaseIdentity(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
 
 
+APPIMAGE_FIXTURE = r'''#!/bin/sh
+[ "$1" = --appimage-extract ] || exit 2
+r=squashfs-root
+mkdir -p "$r/usr/bin" "$r/usr/share/applications" "$r/usr/share/metainfo" \
+  "$r/usr/share/icons/hicolor/16x16/apps" "$r/usr/share/icons/hicolor/256x256/apps"
+for f in entropy.desktop entropy.png .DirIcon usr/share/applications/entropy.desktop \
+  usr/share/metainfo/com.ergohaven.entropy.metainfo.xml \
+  usr/share/icons/hicolor/16x16/apps/entropy.png usr/share/icons/hicolor/256x256/apps/entropy.png; do
+  : > "$r/$f"
+done
+printf '#!/bin/sh\n' > "$r/usr/bin/entropy"
+printf '#!/bin/sh\necho "starting on linux"\nexit 1\n' > "$r/AppRun"
+chmod 0755 "$r/usr/bin/entropy" "$r/AppRun"
+'''
+
+
 class LinuxVerifierVersions(unittest.TestCase):
     """Run the real verifiers with archive/container boundary fixtures only.
 
-    No packages are built or installed; the arm64 fixture skips the unrelated
-    x86_64-only AppImage launch. Paths, modes and metadata still pass through
-    the real verifier assertions.
+    No packages are built or installed; the arm64 fixture's AppImage is a
+    stand-in that only unpacks its expected entries and prints the startup
+    line, and the clean-install run skips the x86_64-only Arch image. Paths,
+    modes and metadata still pass through the real verifier assertions.
     """
 
     def run_verifiers(self, internal='0.7.0', public: str | None = '0.7', override=None,
@@ -78,7 +95,7 @@ class LinuxVerifierVersions(unittest.TestCase):
             for path in (scripts, tools, dist):
                 path.mkdir()
             for name in ('test_linux_packages.sh', 'test_linux_install.sh',
-                         'public_version.sh', 'pkg_version.sh'):
+                         'public_version.sh', 'pkg_version.sh', 'appimagetool_pin.sh'):
                 shutil.copy2(ROOT / 'scripts' / name, scripts / name)
             manifest = f'[package]\nversion = "{internal}"\n'
             if public is not None:
@@ -92,6 +109,9 @@ class LinuxVerifierVersions(unittest.TestCase):
                 version = '9.9' if fault == 'version' else versions[fmt]
                 separator = '_' if fmt == 'deb' else '-'
                 (dist / f'ergohaven-entropy{separator}{version}{suffix}').write_text('archive fixture only')
+            appimage = dist / f'entropy-v{expected}-aarch64.AppImage'
+            appimage.write_text(APPIMAGE_FIXTURE)
+            appimage.chmod(0o755)
             paths = [
                 'usr/bin/entropy', 'usr/share/applications/entropy.desktop',
                 'usr/share/metainfo/com.ergohaven.entropy.metainfo.xml',
@@ -158,8 +178,10 @@ with open(os.environ['FIXTURE_DOCKER_LOG'], 'a') as stream:
                                      env=env, text=True, capture_output=True)
             self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
             calls = [json.loads(line) for line in (root / 'docker.jsonl').read_text().splitlines()]
-            self.assertEqual(len(calls), 3)
-            for fmt, args in zip(('deb', 'rpm', 'archlinux'), calls):
+            # The aarch64 host skips Arch: its official image is x86_64-only.
+            self.assertEqual(len(calls), 2)
+            self.assertIn('skip: archlinux install test', install.stdout)
+            for fmt, args in zip(('deb', 'rpm'), calls):
                 for key, version in (('EXPECTED', expected), ('RC', expected.split('-')[0] + '-rc.1'),
                                      ('RC2', expected.split('-')[0] + '-rc.2'), ('STABLE', expected.split('-')[0])):
                     mapped = subprocess.check_output(

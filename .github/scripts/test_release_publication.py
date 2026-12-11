@@ -27,6 +27,7 @@ class ReleasePublication(unittest.TestCase):
         source = root / "inputs"
         names = [f"entropy-{tag}-{suffix}" for suffix in (
             "x86_64.AppImage", "amd64.deb", "x86_64.rpm", "x86_64.pkg.tar.zst",
+            "aarch64.AppImage", "arm64.deb", "aarch64.rpm",
             "windows-x86_64.exe", "macos-arm64.dmg", "macos-x86_64.dmg",
         )]
         for index, name in enumerate(names):

@@ -59,6 +59,7 @@ fn artifact_name(os: &str, arch: &str) -> Option<&'static str> {
         ("macos", "x86_64") => Some("entropy-macos-x86_64"),
         ("windows", "x86_64") => Some("entropy-windows"),
         ("linux", "x86_64") => Some("entropy-linux-packages"),
+        ("linux", "aarch64") => Some("entropy-linux-packages-aarch64"),
         _ => None,
     }
 }
@@ -206,6 +207,10 @@ mod tests {
         assert_eq!(
             artifact_name("macos", "aarch64"),
             Some("entropy-macos-arm64")
+        );
+        assert_eq!(
+            artifact_name("linux", "aarch64"),
+            Some("entropy-linux-packages-aarch64")
         );
         assert_eq!(artifact_name("windows", "aarch64"), None);
     }

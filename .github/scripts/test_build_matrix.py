@@ -9,9 +9,12 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SELECTOR = ROOT / '.github/scripts/build_matrix.py'
+PLATFORMS = ('linux', 'linux-aarch64', 'windows', 'macos-arm64', 'macos-x86_64')
 EXPECTED = [
     dict(os='ubuntu-latest', kind='linux', artifact='entropy-linux',
-         binary='dist/test/*.AppImage'),
+         binary='dist/test/*.AppImage', arch='x86_64'),
+    dict(os='ubuntu-24.04-arm', kind='linux', artifact='entropy-linux-aarch64',
+         binary='dist/test/*.AppImage', arch='aarch64'),
     dict(os='windows-latest', kind='windows', artifact='entropy-windows',
          binary='target/release/entropy.exe'),
     dict(os='macos-15', kind='macos', artifact='entropy-macos-arm64',
@@ -29,15 +32,16 @@ class BuildMatrixTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(SELECTOR), *args], cwd=ROOT,
                               env=dict(clean, **env), text=True, capture_output=True)
 
-    def test_default_and_explicit_all_preserve_the_original_four_rows(self):
+    def test_default_and_explicit_all_emit_every_row(self):
         for args in ((), ('--platform', 'all')):
             with self.subTest(args=args):
                 result = self.run_selector(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {'include': EXPECTED})
 
-    def test_each_platform_emits_only_its_original_row(self):
-        for platform, row in zip(('linux', 'windows', 'macos-arm64', 'macos-x86_64'), EXPECTED):
+    def test_each_platform_emits_only_its_own_row(self):
+        self.assertEqual(len(PLATFORMS), len(EXPECTED))
+        for platform, row in zip(PLATFORMS, EXPECTED):
             with self.subTest(platform=platform):
                 result = self.run_selector('--platform', platform)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -49,7 +53,7 @@ class BuildMatrixTests(unittest.TestCase):
             output.write_text('existing=value\n')
             result = self.run_selector('--platform', 'macos-arm64', GITHUB_OUTPUT=str(output))
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout), {'include': [EXPECTED[2]]})
+            self.assertEqual(json.loads(result.stdout), {'include': [EXPECTED[PLATFORMS.index('macos-arm64')]]})
             self.assertEqual(output.read_text(), 'existing=value\nmatrix=' + result.stdout)
             self.assertEqual(len(result.stdout.splitlines()), 1)
 

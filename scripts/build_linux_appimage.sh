@@ -7,20 +7,30 @@ if [[ -z "$VERSION" ]]; then
   VERSION="v$(sh "$ROOT/scripts/public_version.sh")"
 fi
 
-OUT="${2:-$ROOT/dist/release/entropy-${VERSION}-x86_64.AppImage}"
+# shellcheck disable=SC1091
+source "$ROOT/scripts/appimagetool_pin.sh"
+# Образ собирается из бинарника этого хоста инструментом этого хоста, поэтому
+# архитектура одна на всё: имя файла, пин appimagetool и рантайм внутри образа.
+# APPIMAGE_ARCH (его выставляет Taskfile) может только совпасть с хостом.
+HOST_APPIMAGE_ARCH="$(appimagetool_arch)"
+APPIMAGE_ARCH="$(appimagetool_arch "${APPIMAGE_ARCH:-$HOST_APPIMAGE_ARCH}")"
+if [[ "$APPIMAGE_ARCH" != "$HOST_APPIMAGE_ARCH" ]]; then
+  echo "APPIMAGE_ARCH=$APPIMAGE_ARCH, but this host builds $HOST_APPIMAGE_ARCH; cross-building an AppImage is not supported" >&2
+  exit 1
+fi
+
+OUT="${2:-$ROOT/dist/release/entropy-${VERSION}-${APPIMAGE_ARCH}.AppImage}"
 # Кэш инструментов общий с nfpm, который кладёт туда же scripts/prepare_env.sh,
 # и переживает `cargo clean`.
-APPIMAGETOOL="${APPIMAGETOOL:-$ROOT/.cache/tools/appimagetool-x86_64.AppImage}"
+APPIMAGETOOL="${APPIMAGETOOL:-$ROOT/.cache/tools/appimagetool-${APPIMAGE_ARCH}.AppImage}"
 # mksquashfs пишет в образ mtime каждого файла, а AppDir собирается `install`ом
 # «сейчас», поэтому две сборки одного дерева иначе дают разные суммы.
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --pretty=%ct 2>/dev/null || echo 315532800)}"
 export SOURCE_DATE_EPOCH
 
 cd "$ROOT"
-# shellcheck disable=SC1091
-source scripts/appimagetool_pin.sh
-APPIMAGETOOL_URL="${APPIMAGETOOL_URL:-$APPIMAGETOOL_PINNED_URL}"
-APPIMAGETOOL_SHA256="${APPIMAGETOOL_SHA256:-$APPIMAGETOOL_PINNED_SHA256}"
+APPIMAGETOOL_URL="${APPIMAGETOOL_URL:-$(appimagetool_pinned_url "$APPIMAGE_ARCH")}"
+APPIMAGETOOL_SHA256="${APPIMAGETOOL_SHA256:-$(appimagetool_pinned_sha256 "$APPIMAGE_ARCH")}"
 
 # OUT и путь загрузки appimagetool приезжают снаружи: путь канонизируется
 # (симлинки, `..`) и обязан лежать строго внутри сборочных каталогов репозитория.
@@ -123,7 +133,7 @@ EOF
 chmod 0755 "$MKSQUASHFS"
 
 IMAGE="$WORK/entropy.AppImage"
-ARCH=x86_64 "$TOOL_DIR/squashfs-root/AppRun" --comp xz "$APPDIR" "$IMAGE"
+ARCH="$APPIMAGE_ARCH" "$TOOL_DIR/squashfs-root/AppRun" --comp xz "$APPDIR" "$IMAGE"
 chmod 0755 "$IMAGE"
 mkdir -p "$(dirname "$OUT")"
 mv -fT "$IMAGE" "$OUT"
