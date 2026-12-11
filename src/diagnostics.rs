@@ -91,6 +91,10 @@ pub(crate) fn init(enabled: bool) {
 }
 
 pub(crate) fn set_enabled(enabled: bool) {
+    // Session opt-in must survive ordinary settings loading, without changing
+    // the user's saved diagnostics preference.
+    #[cfg(target_os = "windows")]
+    let enabled = enabled || eframe::memory_diagnostics::enabled();
     if LOGGER.enabled.load(Ordering::Relaxed) == enabled {
         log::set_max_level(if enabled {
             LevelFilter::Debug
@@ -254,7 +258,9 @@ fn max_level_for_target(diagnostics_enabled: bool, target: &str) -> Level {
         return Level::Info;
     }
 
-    if target == "entropy" || target.starts_with("entropy::") {
+    if target == "entropy" || target.starts_with("entropy::")
+        || target == "eframe::memory_diagnostics"
+    {
         Level::Debug
     } else {
         Level::Warn

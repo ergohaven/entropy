@@ -47,6 +47,16 @@ Child viewports close while the root is hidden, as their `ui` callbacks come fro
 the root's `App::ui`. Windows, macOS, wgpu and web behavior are unchanged; all of
 it is under `cfg(target_os = "linux")`.
 
+## Opt-in Windows retention diagnostics
+
+`EFRAME_MEMORY_DIAGNOSTICS=1` enables metadata-only snapshots of the existing
+pending input/output owners before either a UI or logic-only pass prepares input.
+The observer reads lengths, capacities and logical texture-delta bytes; it does
+not consume events, change buffers, request repaints or alter hidden-window
+behavior. Sampling is bounded to ten-second intervals plus pass-type changes,
+20 minutes and 256 rows. It is off by default and Windows-only. Process private
+commit and native resource counters remain owned by the application, not eframe.
+
 ## Dropped with 0.37
 
 The 0.34 patch also swapped Wayland surfaces without waiting and paced VSync in

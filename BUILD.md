@@ -23,6 +23,35 @@ distributions.
 Pushes to `main` and pull requests to `main` or `rynk` run only the inexpensive
 workflow-contract checks. Artifact compilation remains a manual action.
 
+### Opt-in Windows memory diagnostic
+
+For a memory-diagnostic test build, fully exit every running Entropy instance
+(including the tray process), extract the Windows artifact, and launch its EXE
+from PowerShell in that directory:
+
+```powershell
+$env:EFRAME_MEMORY_DIAGNOSTICS = '1'
+Start-Process -FilePath '.\entropy.exe' -ArgumentList '--minimized'
+Remove-Item Env:EFRAME_MEMORY_DIAGNOSTICS
+```
+
+The opt-in is inherited by that process only; it does not change saved settings.
+The ordinary diagnostics log, `%APPDATA%\entropy\logs\entropy.log`, includes
+`memory_process` rows for Windows private committed bytes, working set, process
+handles, GDI/USER objects and egui's logical texture inventory; `memory_queues`
+rows describe the actual pending native input/output buffers. These are counts
+and size estimates, not input contents, a memory dump or GPU-driver allocations.
+Samples are limited to one every ten seconds plus phase transitions, for at most
+20 minutes and 256 samples per observer. No timers, repaint requests, resource
+cleanup, input consumption or feature changes are introduced by the observers.
+
+For the short window/tray comparison, leave the original feature settings
+unchanged. Wait two minutes after launch, open the main window once and return it
+to the tray, wait another two minutes, then keep it hidden for five more minutes.
+Return the log and note whether growth continued. Stop early and fully exit if
+Private Bytes reaches 1 GiB or Windows reports memory pressure; do not reproduce
+system-wide exhaustion. Logs and a successful build do not establish a leak fix.
+
 ### Prepare once, promote the same files
 
 Prepare the intended public version and changelog on `main`, then run
