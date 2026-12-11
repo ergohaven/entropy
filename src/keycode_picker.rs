@@ -907,7 +907,7 @@ mod tests {
 
     #[test]
     fn mod_key_choices_include_paired_ctrl_gui_from_shared_inventory() {
-        let expected_label = format!("Ctrl+{}/key", crate::keycode::gui_sym());
+        let expected_label = format!("C+{}/key", crate::keycode::gui_sym());
         let choice = mod_key_choices().into_iter()
             .find(|choice| choice.left_value == 0x0900)
             .expect("Ctrl+GUI Mod+Key choice should be available");
@@ -1349,14 +1349,7 @@ fn picker_mod_tap_label(base: u16) -> String {
 }
 
 fn picker_modifier_label_from_bits(mods: u16) -> String {
-    let label = modifier_label_from_bits(mods)
-        .replace("Ctl", "Ctrl")
-        .replace("Sft", "Shift");
-    if label == "Mod" && mods & 0x0F != 0 {
-        keycode_picker_constructors::modifier_short_names(mods, crate::keycode::gui_sym())
-    } else {
-        label
-    }
+    keycode_picker_constructors::modifier_caption(mods, crate::keycode::gui_sym())
 }
 
 fn is_bluetooth_custom_keycode(name: &str, label: &str, title: &str) -> bool {

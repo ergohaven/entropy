@@ -266,10 +266,11 @@ impl KeycodePicker {
             ).with_aliases(op.name)
         }).collect();
         for (left, right) in keycode_picker_constructors::modifier_mask_pairs() {
-            let name = picker_modifier_label_from_bits(left);
+            let name = keycode_picker_constructors::modifier_caption(left, gui_label(false));
             let row = PickerRow::new(
                 tab, section, format!("LM\n{name}"),
-                tr_picker(self.language, "key_picker.layer_mod_tooltip"),
+                format!("{}\n{}", tr_picker(self.language, "key_picker.layer_mod_tooltip"),
+                    keycode_picker_constructors::modifier_name(left, gui_label(false))),
                 PickerAction::PickLayer(0x5000 | left),
             ).with_secondary(PickerAction::PickLayer(0x5000 | right))
                 .with_aliases(format!("LM Layer Mod {}", keycode_picker_constructors::modifier_aliases(left, gui_label(false))));
@@ -620,7 +621,7 @@ mod tests {
     #[test]
     fn mod_tap_choices_include_gui_chords() {
         let choices = mod_tap_choices(crate::keycode::gui_label(false));
-        for (value, modifier) in [(0x2900, "Ctrl"), (0x2A00, "Shift")] {
+        for (value, modifier, short) in [(0x2900, "Ctrl", "C"), (0x2A00, "Shift", "S")] {
             let (label, _, right_value, mod_name) = choices
                 .iter()
                 .find(|(_, left_value, _, _)| *left_value == value)
@@ -629,7 +630,7 @@ mod tests {
             assert_eq!(*right_value, Some(value | 0x1000));
             assert_eq!(
                 label,
-                &format!("Hold {modifier}+{}/key", crate::keycode::gui_sym())
+                &format!("Hold {short}+{}/key", crate::keycode::gui_sym())
             );
             assert_eq!(
                 mod_name,

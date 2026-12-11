@@ -68,6 +68,30 @@ pub(super) fn apply_picker_button_visuals(ui: &mut egui::Ui) {
 
 
 
+/// Fit only overflowing legends to the keycap's inner width. Measure with the
+/// actual font instead of estimating from character counts; short labels keep
+/// their normal typography and no caption content is elided.
+pub(super) fn picker_keycap_line_galley(
+    ui: &egui::Ui,
+    text: &str,
+    font_size: f32,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let width = width.max(1.0);
+    let mut font_size = font_size;
+    let mut galley = ui.painter().layout_no_wrap(
+        text.to_owned(), egui::FontId::proportional(font_size), color,
+    );
+    while galley.size().x > width {
+        font_size *= (width / galley.size().x).min(0.98);
+        galley = ui.painter().layout_no_wrap(
+            text.to_owned(), egui::FontId::proportional(font_size), color,
+        );
+    }
+    galley
+}
+
 pub(super) fn picker_keycap_button_in_rect(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -115,6 +139,7 @@ pub(super) fn picker_keycap_button_in_rect(
     let (top_size, bottom_size) = key_label_font_sizes(label);
     let top_size = top_size.map(|size| size * label_scale);
     let bottom_size = bottom_size * label_scale;
+    let text_width = (rect.width() - 8.0 * label_scale).max(1.0);
     if let Some((top, bottom)) = label.split_once('\n') {
         let top_color = if active {
             text_color.gamma_multiply(0.75)
@@ -123,15 +148,11 @@ pub(super) fn picker_keycap_button_in_rect(
         } else {
             crate::ui_style::muted_text(dark).gamma_multiply(0.75)
         };
-        let top_galley = ui.painter().layout_no_wrap(
-            top.to_owned(),
-            egui::FontId::proportional(top_size.unwrap_or(9.0)),
-            top_color,
+        let top_galley = picker_keycap_line_galley(
+            ui, top, top_size.unwrap_or(9.0), top_color, text_width,
         );
-        let bottom_galley = ui.painter().layout_no_wrap(
-            bottom.to_owned(),
-            egui::FontId::proportional(bottom_size),
-            text_color,
+        let bottom_galley = picker_keycap_line_galley(
+            ui, bottom, bottom_size, text_color, text_width,
         );
         ui.painter().galley(
             egui::pos2(
@@ -150,11 +171,7 @@ pub(super) fn picker_keycap_button_in_rect(
             text_color,
         );
     } else {
-        let galley = ui.painter().layout_no_wrap(
-            label.to_owned(),
-            egui::FontId::proportional(bottom_size),
-            text_color,
-        );
+        let galley = picker_keycap_line_galley(ui, label, bottom_size, text_color, text_width);
         ui.painter().galley(
             egui::pos2(
                 rect.center().x - galley.size().x / 2.0,
