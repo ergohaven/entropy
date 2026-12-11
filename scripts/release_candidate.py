@@ -22,13 +22,16 @@ from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
-from prepare_release_assets import collect
+from prepare_release_assets import SUFFIXES, collect
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = 'ergohaven/entropy'
 WORKFLOW = '.github/workflows/release.yml'
 BASE = 'repos/' + REPOSITORY
 ARCHES = {'arm64': 'aarch64-apple-darwin', 'x86_64': 'x86_64-apple-darwin'}
+PROFILES = ('build', 'nix')
+# candidate.json, public assets with SHA256SUMS.txt, proofs, macOS signing pairs.
+CANDIDATE_FILES = 1 + len(SUFFIXES) + 1 + len(PROFILES) + 2 * len(ARCHES)
 MAX_FILE = 2 * 1024**3
 MAX_TOTAL = 8 * 1024**3
 PUBLIC_VERSION = re.compile(r'0\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?')
@@ -294,7 +297,7 @@ def check_signing(signing, assets, identity):
 
 def check_assets(assets, tag):
     inventory = files(assets)
-    require(len(inventory) == 8 and 'SHA256SUMS.txt' in inventory and all('/' not in n for n in inventory),
+    require(len(inventory) == len(SUFFIXES) + 1 and 'SHA256SUMS.txt' in inventory and all('/' not in n for n in inventory),
             'public asset inventory mismatch')
     # Reuse the inventory owner, not a second suffix list. This scratch collection
     # is validation only: promotion always copies the original frozen checksum.
@@ -328,7 +331,7 @@ def validate_candidate(candidate, env=None, expected_run=None):
     assets = check_assets(candidate / 'assets', identity['tag'])
     require(manifest['assets'] == assets and all(type(row['size']) is int for row in manifest['assets']), 'manifest asset hash mismatch')
     expected_files = {'candidate.json'} | {'assets/' + a['name'] for a in assets}
-    for profile in ('build', 'nix'):
+    for profile in PROFILES:
         name = f'proofs/{profile}.json'
         expected_files.add(name)
         require(name in inventory, 'missing full-validation proof')
@@ -341,7 +344,7 @@ def validate_candidate(candidate, env=None, expected_run=None):
             expected_files.add(key)
             require(key in inventory, 'missing signing proof')
             signing[arch][name] = inventory[key]
-    require(set(inventory) == expected_files and len(inventory) == 15, 'candidate inventory mismatch')
+    require(set(inventory) == expected_files and len(inventory) == CANDIDATE_FILES, 'candidate inventory mismatch')
     check_signing(signing, candidate / 'assets', identity)
     return manifest
 
@@ -356,7 +359,7 @@ def pack(assets, proofs, signing, output, tag, env=None):
     # Artifact download may be nested, but exactly one original artifact path
     # per profile is accepted, with no unrelated inputs.
     located = {}
-    for profile in ('build', 'nix'):
+    for profile in PROFILES:
         suffix = f'ci-proof-{profile}-{identity["run_id"]}-{identity["run_attempt"]}/{profile}.json'
         matches = [p for n,p in proof_files.items() if n == suffix or n.endswith('/' + suffix)]
         require(len(matches) == 1, 'missing/duplicate full-validation proof')
@@ -524,7 +527,7 @@ def unpack(archive, output):
     require(archive.stat().st_size <= MAX_TOTAL, 'oversized ZIP')
     with zipfile.ZipFile(archive) as z:
         entries = z.infolist()
-        require(len(entries) == 15, 'candidate ZIP must contain exactly 15 regular files')
+        require(len(entries) == CANDIDATE_FILES, f'candidate ZIP must contain exactly {CANDIDATE_FILES} regular files')
         seen, total = set(), 0
         for entry in entries:
             name = entry.filename

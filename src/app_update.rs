@@ -983,9 +983,14 @@ fn build_firmware_update_result(
 }
 
 fn platform_asset_matches(asset: &GitHubAsset) -> bool {
-    let name = asset.name.to_ascii_lowercase();
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    asset_matches_platform(std::env::consts::OS, std::env::consts::ARCH, &asset.name)
+}
+
+fn asset_matches_platform(os: &str, arch: &str, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    match (os, arch) {
         ("linux", "x86_64") => name.ends_with(".appimage") && name.contains("x86_64"),
+        ("linux", "aarch64") => name.ends_with(".appimage") && name.contains("aarch64"),
         ("windows", "x86_64") => {
             name.ends_with(".exe") && name.contains("windows") && name.contains("x86_64")
         }
@@ -1186,6 +1191,7 @@ mod tests {
     fn current_platform_asset_name() -> Option<&'static str> {
         match (std::env::consts::OS, std::env::consts::ARCH) {
             ("linux", "x86_64") => Some("entropy-v0.3.21-x86_64.AppImage"),
+            ("linux", "aarch64") => Some("entropy-v0.3.21-aarch64.AppImage"),
             ("windows", "x86_64") => Some("Entropy-Windows-v0.3.21-x86_64.exe"),
             ("macos", "aarch64") => Some("Entropy-macOS-v0.3.21-arm64.dmg"),
             ("macos", "x86_64") => Some("Entropy-macOS-v0.3.21-x86_64.dmg"),
@@ -1279,6 +1285,44 @@ mod tests {
     fn rejects_noncanonical_api_release_tags() {
         for tag in ["0.3.21", "v0.3.21-rc.1", "v0.3.21+build.1", "v0.03.21"] {
             assert!(latest_entropy_release_from_api(entropy_release(tag, &[])).is_err());
+        }
+    }
+
+    #[test]
+    fn each_platform_selects_only_its_own_asset_from_the_public_inventory() {
+        // Mirrors scripts/prepare_release_assets.py SUFFIXES.
+        let inventory = [
+            "entropy-v0.8-x86_64.AppImage",
+            "entropy-v0.8-amd64.deb",
+            "entropy-v0.8-x86_64.rpm",
+            "entropy-v0.8-x86_64.pkg.tar.zst",
+            "entropy-v0.8-aarch64.AppImage",
+            "entropy-v0.8-arm64.deb",
+            "entropy-v0.8-aarch64.rpm",
+            "entropy-v0.8-aarch64.pkg.tar.zst",
+            "entropy-v0.8-windows-x86_64.exe",
+            "entropy-v0.8-macos-arm64.dmg",
+            "entropy-v0.8-macos-x86_64.dmg",
+        ];
+        for (os, arch, expected) in [
+            ("linux", "x86_64", Some("entropy-v0.8-x86_64.AppImage")),
+            ("linux", "aarch64", Some("entropy-v0.8-aarch64.AppImage")),
+            ("windows", "x86_64", Some("entropy-v0.8-windows-x86_64.exe")),
+            ("macos", "aarch64", Some("entropy-v0.8-macos-arm64.dmg")),
+            ("macos", "x86_64", Some("entropy-v0.8-macos-x86_64.dmg")),
+            ("windows", "aarch64", None),
+            ("linux", "riscv64", None),
+        ] {
+            let matches: Vec<_> = inventory
+                .iter()
+                .copied()
+                .filter(|name| asset_matches_platform(os, arch, name))
+                .collect();
+            assert_eq!(
+                matches,
+                expected.into_iter().collect::<Vec<_>>(),
+                "{os}/{arch}"
+            );
         }
     }
 

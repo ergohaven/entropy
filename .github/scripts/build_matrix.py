@@ -7,7 +7,9 @@ import os
 # One inventory for all-platform and single-platform manual builds.
 PLATFORMS = {
     'linux': dict(os='ubuntu-latest', kind='linux', artifact='entropy-linux',
-                  binary='dist/test/*.AppImage'),
+                  binary='dist/test/*.AppImage', arch='x86_64'),
+    'linux-aarch64': dict(os='ubuntu-24.04-arm', kind='linux', artifact='entropy-linux-aarch64',
+                          binary='dist/test/*.AppImage', arch='aarch64'),
     'windows': dict(os='windows-latest', kind='windows', artifact='entropy-windows',
                     binary='target/release/entropy.exe'),
     'macos-arm64': dict(os='macos-15', kind='macos', artifact='entropy-macos-arm64',
