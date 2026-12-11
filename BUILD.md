@@ -10,8 +10,11 @@ Windows and macOS builds are still the plain `cargo` invocations described in
 ## GitHub test builds and releases
 
 For test artifacts, run **Actions → Build → Run workflow** on the branch to test.
-This builds Linux AppImage, Windows executable, and macOS application ZIPs for
-Apple Silicon and Intel in parallel. It uses the existing native packagers,
+Leave **platform** set to `all` to build Linux AppImage, Windows executable, and
+macOS application ZIPs for Apple Silicon and Intel in parallel. To build just one
+platform, select `linux`, `windows`, `macos-arm64` (Apple Silicon), or
+`macos-x86_64` (Intel). Only the selected platform's artifact is produced.
+The workflow uses the existing native packagers,
 without Nix, Docker, distribution-package builds or full test suites. The files
 appear in that run's Artifacts; this does not create a tag or a GitHub release.
 These are native test builds, not the pinned Linux or stable-signed macOS release

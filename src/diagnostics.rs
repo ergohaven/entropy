@@ -325,4 +325,38 @@ mod tests {
             "Failed to remove match rule"
         ));
     }
+
+    #[test]
+    fn bootstrap_diagnostic_records_first_non_display_failure_without_payloads() {
+        // Capture at the owning logger without touching HOME, preferences or
+        // the user's real diagnostics file. Restore the prior logger state.
+        struct Restore(Option<std::fs::File>, bool, log::LevelFilter);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                *LOGGER.file.lock().unwrap() = self.0.take();
+                LOGGER.enabled.store(self.1, Ordering::Relaxed);
+                log::set_max_level(self.2);
+            }
+        }
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let previous = LOGGER.file.lock().unwrap().replace(file.reopen().unwrap());
+        let _restore = Restore(previous, LOGGER.enabled.swap(true, Ordering::Relaxed), log::max_level());
+        let _ = log::set_logger(&LOGGER);
+        log::set_max_level(log::LevelFilter::Debug);
+        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        let retirement = recorder.clone();
+        recorder.respond_by(move |_| {
+            retirement.retire_transport();
+            Some(Err("initial optional lighting read failed".to_owned()))
+        });
+        assert!(hid.usb_send(&[0x07, 0x04, b'S', b'E', b'C', b'R', b'E', b'T']).is_err());
+        let _ = hid.get_unlock_status();
+        log::logger().flush();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(text.contains("HID request failed: opcode=07"), "first non-display request is absent from diagnostics: {text}");
+        assert!(text.contains("error=initial optional lighting read failed"), "original error was replaced by the later retired-transport error: {text}");
+        assert!(!text.contains("SECRET"));
+        assert!(!text.contains("534543524554"));
+    }
+
 }

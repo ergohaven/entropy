@@ -5,7 +5,7 @@ static RECORDS: AtomicUsize = AtomicUsize::new(0);
 static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
 static MONOTONIC_START: OnceLock<Instant> = OnceLock::new();
 
-fn metadata(data: &[u8]) -> String {
+pub(crate) fn metadata(data: &[u8]) -> String {
     let op = data.first().copied().unwrap_or(0);
     let mut result = format!("opcode={op:02X} bytes={}", data.len());
     if op == 0xFE {

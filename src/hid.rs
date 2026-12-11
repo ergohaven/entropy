@@ -1089,11 +1089,20 @@ impl HidDevice {
     /// Send exactly MSG_LEN bytes (with 0x00 report ID prepended), receive MSG_LEN bytes back.
     pub(crate) fn usb_send(&self, data: &[u8]) -> Result<[u8; MSG_LEN]> {
         let timing_started = std::time::Instant::now();
+        log::debug!("HID request started: {}", crate::connect_timing::metadata(data));
         let result = match &self.read_only {
             Some(session) => session.send(data, || self.usb_send_traced(data)),
             None => self.usb_send_traced(data),
         };
         crate::connect_timing::request("hid.done",data,timing_started,result.is_ok());
+        if let Err(error) = &result {
+            log::debug!(
+                "HID request failed: {} elapsed_ms={} transport_available={} error={error:#}",
+                crate::connect_timing::metadata(data),
+                timing_started.elapsed().as_millis(),
+                self.is_transport_available(),
+            );
+        }
         result
     }
 

@@ -1711,6 +1711,7 @@ impl EntropyApp {
                 })
             })();
 
+            let result = result.and_then(ConnectResult::require_live_transport);
             crate::connect_timing::event(&format!("worker.done elapsed_us={} ok={}",timing_started.elapsed().as_micros(),result.is_ok()));
             let _ = tx.send(ConnectTaskMessage::Done(Box::new(result)));
         });

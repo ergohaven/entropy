@@ -1405,6 +1405,18 @@ pub(crate) struct ConnectResult {
     )>,
 }
 
+impl ConnectResult {
+    /// A partially read snapshot is not a connection after its owner retires.
+    pub(crate) fn require_live_transport(self) -> Result<Self, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.hid_device.as_ref().is_none_or(|hid| !hid.is_transport_available()) {
+            return Err("HID transport retired or unavailable during connection setup; reconnect the device and retry".to_owned());
+        }
+        Ok(self)
+    }
+}
+
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum ConnectTaskMessage {
     Progress(String),

@@ -85,13 +85,12 @@ class EntropyCIContract(unittest.TestCase):
         self.assertNotIn('workflow_call:', text)
         owner = job(text, 'build')
         self.assertIn("if: github.event_name == 'workflow_dispatch'", owner)
-        self.assertNotIn('needs:', owner)
+        self.assertIn('needs: plan', owner)
+        self.assertIn('matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}', owner)
         for command in ('cargo test', 'cargo nextest', 'docker:', 'nix ', 'test_macos',
                         'ci_policy.py', 'setup-task', 'secrets.'):
             self.assertNotIn(command, owner)
-        self.assertEqual(re.findall(r'            artifact: (.+)', owner), [
-            'entropy-linux', 'entropy-windows', 'entropy-macos-arm64', 'entropy-macos-x86_64'])
-        self.assertIn('binary: dist/test/*.AppImage', owner)
+        self.assertNotIn('include:', owner)  # Inventory belongs to build_matrix.py.
         self.assertIn('scripts/build_linux_appimage.sh "test-${GITHUB_SHA:0:8}"', owner)
         self.assertIn('cargo build --release --locked --bin entropy', owner)
         self.assertIn('TARGET="${{ matrix.target }}" scripts/build_macos_app.sh', owner)
@@ -101,12 +100,43 @@ class EntropyCIContract(unittest.TestCase):
     def test_source_events_keep_only_cheap_workflow_checks(self):
         text = workflow('build.yml')
         self.assertEqual(set(re.findall(r'^  ([a-z-]+):$', text.split('jobs:\n')[1], re.M)),
-                         {'contracts', 'build'})
+                         {'contracts', 'plan', 'build'})
         owner = job(text, 'contracts')
         self.assertIn("if: github.event_name != 'workflow_dispatch'", owner)
         self.assertIn("python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v", owner)
         for command in ('cargo ', 'nix ', 'docker:', 'ci_policy.py'):
             self.assertNotIn(command, owner)
+
+    def test_manual_build_platform_choice_feeds_only_the_matrix_planner(self):
+        text = workflow('build.yml')
+        dispatch = text.split('  workflow_dispatch:\n', 1)[1].split('  push:', 1)[0]
+        self.assertIn('    inputs:\n      platform:\n', dispatch)
+        self.assertIn('        type: choice\n', dispatch)
+        self.assertIn('        default: all\n', dispatch)
+        self.assertIn('        required: true\n', dispatch)
+        self.assertEqual(re.findall(r'^          - (.+)$', dispatch, re.M),
+                         ['all', 'linux', 'windows', 'macos-arm64', 'macos-x86_64'])
+        plan = job(text, 'plan')
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", plan)
+        self.assertIn('runs-on: ubuntu-latest', plan)
+        self.assertIn('matrix: ${{ steps.select.outputs.matrix }}', plan)
+        self.assertIn('persist-credentials: false', plan)
+        self.assertIn('      - id: select\n', plan)
+        self.assertIn("BUILD_PLATFORM: ${{ inputs.platform || 'all' }}", plan)
+        self.assertIn('run: python3 .github/scripts/build_matrix.py --platform "$BUILD_PLATFORM"', plan)
+        for command in ('cargo ', 'nix ', 'docker:', 'ci_policy.py', 'secrets.', 'unittest'):
+            self.assertNotIn(command, plan)
+        self.assertEqual(text.count('inputs.platform'), 1)
+
+    def test_manual_build_and_source_contract_steps_are_preserved_byte_for_byte(self):
+        # Frozen from c9ba31be8be144af2b718e7ac47c179079a065e5 before platform selection.
+        import hashlib
+        text = workflow('build.yml')
+        steps = job(text, 'build').split('    steps:\n', 1)[1]
+        self.assertEqual(hashlib.sha256(steps.encode()).hexdigest(),
+                         'f8db7c15d11f240762a11c0674b0587407b250ceabf728fb7aab74c83080112d')
+        self.assertEqual(hashlib.sha256(job(text, 'contracts').encode()).hexdigest(),
+                         '62c3d1b6859471c6cf87a5de18da43614c10cbf2368b887f42a750bc7bdd6254')
 
     def test_source_contract_checkout_keeps_full_history_without_credentials(self):
         for filename, name in (('build.yml', 'contracts'), ('release-validation.yml', 'plan'), ('nix.yml', 'plan')):

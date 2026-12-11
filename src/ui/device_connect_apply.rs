@@ -210,6 +210,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bootstrap_diagnostic_retired_transport_is_not_applied_as_connected() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let (mut app, ctx, requests) = connection_app();
+        app.start_connect(0);
+        let (_, tx) = requests.try_recv().unwrap();
+        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        let mut result = connection_result("A");
+        result.hid_device = Some(hid.into());
+        recorder.retire_transport();
+        tx.send(ConnectTaskMessage::Done(Box::new(Ok(result)))).unwrap();
+        app.poll_connect(&ctx);
+        assert_no_applied_connection(&app);
+        assert!(app.status_msg.starts_with("Connect failed:"), "{}", app.status_msg);
+        assert!(app.status_msg.contains("retired"), "{}", app.status_msg);
+        assert!(requests.try_recv().is_err(), "retired connection was automatically retried");
+    }
+
+    #[test]
+    fn bootstrap_diagnostic_live_transport_still_connects() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let (mut app, ctx, requests) = connection_app();
+        app.start_connect(0);
+        let (_, tx) = requests.try_recv().unwrap();
+        tx.send(ConnectTaskMessage::Done(Box::new(Ok(connection_result("A"))))).unwrap();
+        app.poll_connect(&ctx);
+        assert!(app.layout.is_some());
+        assert!(app.hid_device.as_ref().unwrap().is_transport_available());
+        assert!(app.status_msg.starts_with("Connected:"), "{}", app.status_msg);
+    }
+
     fn expire_connection(app: &mut EntropyApp, idle: bool) {
         let ConnectState::Loading {
             started_at,
@@ -1294,7 +1325,8 @@ impl EntropyApp {
             return;
         }
 
-        match result {
+        // The helper may retire after the worker finishes but before UI apply.
+        match result.and_then(ConnectResult::require_live_transport) {
             Ok(mut r) => {
                 if let Some(reconnect) = reconnect.as_ref().filter(|_| self.layout.is_some()) {
                     self.preserve_deferred_snapshot_on_reconnect(&mut r, reconnect);
