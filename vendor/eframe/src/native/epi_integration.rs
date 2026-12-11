@@ -459,6 +459,12 @@ impl EpiIntegration {
         self.frame.info.cpu_usage = Some(seconds);
     }
 
+    /// The root starts natively hidden to avoid flashing unpainted content.
+    /// Reuse the same one-shot lifecycle flag consumed by `post_rendering`.
+    pub(crate) fn initial_paint_pending(&self) -> bool {
+        self.is_first_frame
+    }
+
     pub fn post_rendering(&mut self, window: &winit::window::Window) {
         profiling::function_scope!();
         if core::mem::take(&mut self.is_first_frame) {

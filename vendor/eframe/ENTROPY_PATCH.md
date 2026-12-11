@@ -57,6 +57,20 @@ behavior. Sampling is bounded to ten-second intervals plus pass-type changes,
 20 minutes and 256 rows. It is off by default and Windows-only. Process private
 commit and native resource counters remain owned by the application, not eframe.
 
+## Native hidden-window visibility
+
+The Glow viewport owner combines native `Window::is_visible()` with egui's
+minimized/occluded metadata for the root and descendant visibility checks.
+Native hiding is not minimization: a Windows window hidden to the tray must run
+background logic rather than ordinary UI/paint passes. Unknown native visibility
+keeps the existing metadata fallback. The root's existing first-frame flag allows
+its intentional hidden-until-painted startup frame, without weakening later
+native hiding. Visible descendants and explicit screenshot
+or paint-while-hidden requests retain their existing exceptions. No background
+service, repaint cadence, input queue or renderer resource is disabled or cleared.
+This corrects pass selection; stopping the reported memory growth still requires
+the reporter's native comparison.
+
 ## Dropped with 0.37
 
 The 0.34 patch also swapped Wayland surfaces without waiting and paced VSync in
