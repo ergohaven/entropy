@@ -298,6 +298,18 @@ fn run_settings_write(
     hid: &crate::device_session::DeviceSession,
     request: &SettingsWriteRequest,
 ) -> (Result<u16, ModuleSettingWritebackError>, bool) {
+    // Only the descriptor-admitted Phenom automatic host setting uses read-before-write.
+    // Run under the same HID owner and generation as every other settings request.
+    if request.qsid == 101 && matches!(request.target, SettingsWriteTarget::Module { verified_readback: true, .. }) {
+        match hid.get_qmk_setting_u8(request.qsid) {
+            Ok(value) if u16::from(value) == request.requested => return (Ok(u16::from(value)), false),
+            Ok(_) => {},
+            Err(error) => {
+                let disconnected = !hid.is_transport_available() || setting_error_is_disconnect(request.qsid, &error);
+                return (Err(ModuleSettingWritebackError::ReadbackFailed(error.to_string())), disconnected);
+            }
+        }
+    }
     let policy = if request
         .target
         .verifies_readback(hid.is_bluetooth_transport())
@@ -563,8 +575,9 @@ impl EntropyApp {
             old_value,
             requested,
             target: SettingsWriteTarget::Module {
-                verified_readback: qsid == 352 && self.module_settings.groups.iter().any(|group|
-                    group.title == group_title && group.is_k03_global_encoder_step()),
+                verified_readback: self.phenom_universal_field(qsid).is_some()
+                    || (qsid == 352 && self.module_settings.groups.iter().any(|group|
+                    group.title == group_title && group.is_k03_global_encoder_step())),
                 group_title,
                 field_title,
                 display_label,

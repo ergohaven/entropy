@@ -812,7 +812,25 @@ impl EntropyApp {
         }
     }
 
-    fn write_module_setting_value(
+    pub(super) fn phenom_universal_field(&self, qsid: u16) -> Option<(usize, ModuleSettingField)> {
+        if !self.phenom_vial_model() || !self.supported_qmk_settings.contains(&qsid) {
+            return None;
+        }
+        self.module_settings.groups.iter().enumerate().find_map(|(index, group)| {
+            if group.title != "Universal Symbols" { return None; }
+            group.fields.iter().find(|field| field.qsid == qsid && field.width == 1
+                && match qsid {
+                    103 => field.kind == ModuleSettingKind::Select
+                        && field.title == "Universal grave/tilde position (does not configure macOS)"
+                        && field.variants == ["Grave position (default)", "Non-US position (macOS ISO)"],
+                    101 => field.kind == ModuleSettingKind::Boolean && field.bit == 0
+                        && field.title == "Universal macOS (Ctrl+Space and Russian symbols)",
+                    _ => false,
+                }).cloned().map(|field| (index, field))
+        })
+    }
+
+    pub(super) fn write_module_setting_value(
         &mut self,
         group_idx: usize,
         field: &ModuleSettingField,
@@ -891,6 +909,7 @@ impl EntropyApp {
             || self.phenom_auto_timeout_field(group_kind, field)
             || self.k04_threshold_field(group_kind, field)
             || self.qube_display_brightness_field(group_idx, field)
+            || (field.qsid == 103 && self.phenom_universal_field(103).is_some())
         {
             self.coalesce_pending_module_setting(field.qsid);
         }
@@ -1411,6 +1430,10 @@ impl EntropyApp {
             );
         }
         for (group_idx, group) in self.module_settings.groups.iter().enumerate() {
+            // Presentation only: keep legacy QSIDs and values for presets/import/export.
+            if self.phenom_vial_model() && group.title.eq_ignore_ascii_case("Universal Symbols") {
+                continue;
+            }
             if fixed_trackball.is_some_and(|(idx, _)| idx == group_idx) { continue; }
             if Some(group_idx) == self.global_encoder_settings_group() {
                 continue;
@@ -3000,6 +3023,11 @@ mod tests {
         drain_hid_writes(&mut app, &ctx);
         assert_eq!(app.module_settings.value(134), 2);
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    include!("phenom_universal_settings_tests.inc");
+    #[cfg(not(target_arch = "wasm32"))]
+    include!("phenom_universal_live_ui_tests.inc");
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

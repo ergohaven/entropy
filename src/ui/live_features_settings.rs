@@ -42,6 +42,8 @@ impl EntropyApp {
     pub(super) fn live_features_available_for_selected_device(&self) -> bool {
         self.selected_live_features_path_and_supported_mode()
             .is_some()
+            || (self.selected_device.and_then(|i| self.device_manager.devices().get(i)).is_some()
+                && self.phenom_universal_field(103).is_some())
             || (self
                 .selected_device
                 .and_then(|i| self.device_manager.devices().get(i))
@@ -59,16 +61,15 @@ impl EntropyApp {
         ui: &mut egui::Ui,
         metrics: crate::ui_style::ResponsiveMetrics,
     ) {
-        let Some((index, option)) = self.layout.as_ref().and_then(|layout| {
-            layout
-                .layout_options
-                .iter()
-                .enumerate()
+        let qsid_geometry = self.phenom_universal_field(103);
+        let geometry = self.layout.as_ref().and_then(|layout| {
+            layout.layout_options.iter().enumerate()
                 .find(|(_, option)| Self::is_universal_geometry_layout_option(option))
                 .map(|(index, option)| (index, option.clone()))
-        }) else {
-            return;
-        };
+        }).or_else(|| qsid_geometry.as_ref().map(|_| (0, LayoutOption {
+            label: "Universal Symbols geometry".into(), choices: vec!["ANSI".into(), "ISO".into()],
+        })));
+        let Some((index, option)) = geometry else { return; };
         let lang = self.app_settings.language;
         ui.label(
             RichText::new("Universal Symbols")
@@ -80,13 +81,19 @@ impl EntropyApp {
             &self.layout.as_ref().unwrap().layout_options,
             self.layout_options_value.unwrap_or(0),
         );
-        let selected = Self::selected_layout_option_idx(&option, &values, index);
+        let selected = if qsid_geometry.is_some() {
+            self.pending_settings_write_value(103)
+                .or_else(|| self.module_settings.values.get(&103).copied()).unwrap_or(0).min(1) as usize
+        } else { Self::selected_layout_option_idx(&option, &values, index) };
         #[cfg(not(target_arch = "wasm32"))]
-        let ready = self.layout_options_value.is_some()
+        let ready = (if qsid_geometry.is_some() {
+                self.module_settings.values.get(&103).is_some_and(|v| *v <= 1)
+            } else { self.layout_options_value.is_some() })
             && self
                 .selected_device
                 .and_then(|i| self.device_manager.devices().get(i))
                 .is_some_and(|device| match device.firmware {
+                    FirmwareProtocol::Vial if qsid_geometry.is_some() => self.qmk_setting_transport_available(),
                     FirmwareProtocol::Vial => self.universal_geometry_connection_ready(),
                     // Rynk writes directly through the session; it has no geometry queue.
                     FirmwareProtocol::Rynk => self.hid_device.is_some(),
@@ -124,7 +131,11 @@ impl EntropyApp {
                         |ui| {
                             for (value, label) in option.choices.iter().enumerate() {
                                 if ui.selectable_label(selected == value, label).clicked() {
-                                    self.set_layout_option_value(index, value as u32);
+                                    if let Some((group, field)) = qsid_geometry.as_ref() {
+                                        self.write_module_setting_value(*group, field, value as u16);
+                                    } else {
+                                        self.set_layout_option_value(index, value as u32);
+                                    }
                                     egui::Popup::close_all(ui.ctx());
                                 }
                             }
