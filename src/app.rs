@@ -38,6 +38,8 @@ use pictogram_origin::LEGACY_NAME_LOOKUPS;
 #[cfg(not(target_arch = "wasm32"))]
 use pictogram_origin::is_known_migrated_stock_pictogram;
 
+#[path = "action_admission.rs"]
+mod action_admission;
 #[path = "app_init.rs"]
 mod app_init;
 #[path = "startup_device.rs"]
@@ -211,6 +213,8 @@ mod magic_settings_ui;
 mod matrix_tester;
 #[path = "ui/module_settings.rs"]
 mod module_settings_ui;
+#[path = "ui/qube_display_contract.rs"]
+mod qube_display_contract;
 #[path = "ui/mouse_keys_settings.rs"]
 mod mouse_keys_settings_ui;
 #[path = "ui/onboarding_tour.rs"]
@@ -234,12 +238,11 @@ mod tap_hold_settings_ui;
 #[path = "ui/text_expander_editor.rs"]
 mod text_expander_editor;
 #[path = "ui/text_expander_emoji.rs"]
-mod text_expander_emoji;
+pub(crate) mod text_expander_emoji;
 #[path = "ui/text_expander_runtime.rs"]
 mod text_expander_runtime;
 #[path = "ui/text_expander_settings.rs"]
 mod text_expander_settings_ui;
-use text_expander_settings_ui::text_expander_setup_row_count;
 #[path = "ui/universal_symbols_setup.rs"]
 mod text_expander_setup;
 #[cfg(target_os = "linux")]

@@ -120,6 +120,7 @@ impl EntropyApp {
         self.retire_selected_qmk_hid_host_bridges();
         self.pending_device_connect = None;
         self.pending_entlayout_import_path = None;
+        self.cross_keyboard_import = None;
         self.entlayout_losses_prompt = None;
         self.entlayout_losses_accepted = None;
         self.pending_entsettings_import_path = None;
@@ -137,10 +138,8 @@ impl EntropyApp {
         self.undo_stack.clear();
         self.pending_layout_undo = false;
         self.pending_layer_write = None;
-        self.keycode_picker.open = false;
-        self.keycode_picker.supports_universal_numero = false;
-        self.keycode_picker.supports_extended_russian_letters = false;
-        self.keycode_picker.magic_keycodes = crate::keycode::QMK_MAGIC_KEYCODE_ALL_MASK;
+        self.keycode_picker.reset_picker_session();
+        self.keycode_picker.reset_action_support();
         self.selected_key = None;
         self.selected_encoder = None;
         self.unlock_open = false;
@@ -214,6 +213,10 @@ impl EntropyApp {
         }
         self.selected_device = None;
         self.clear_connected_keyboard_state("");
+        // Explicit device selection leaves the previously open settings page.
+        // Keep the offline profile library, but return navigation to connection.
+        self.settings_tab = SettingsTab::AppSettings;
+        self.main_menu_tab = MainMenuTab::Keyboard;
         self.connect_state = ConnectState::SelectingDevice;
         self.start_device_scan();
     }
@@ -262,10 +265,8 @@ impl EntropyApp {
         self.vial_unlock_polling = false;
         self.vial_unlock_last_poll = None;
         self.pending_layout_indicator_open_after_unlock = false;
-        self.keycode_picker.open = false;
-        self.keycode_picker.supports_universal_numero = false;
-        self.keycode_picker.supports_extended_russian_letters = false;
-        self.keycode_picker.magic_keycodes = crate::keycode::QMK_MAGIC_KEYCODE_ALL_MASK;
+        self.keycode_picker.reset_picker_session();
+        self.keycode_picker.reset_action_support();
         self.current_device_name.clear();
         self.current_keyboard_id = None;
         self.current_encoder_visibility_id.clear();

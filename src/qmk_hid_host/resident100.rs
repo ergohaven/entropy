@@ -465,6 +465,12 @@ impl CapabilityProbe {
         self.last = Some(Instant::now());
         true
     }
+
+    pub(super) fn defer_paused_round(&mut self) {
+        // No reply was available because the foreground held the transport.
+        // Retain the cooldown without charging the firmware retry budget.
+        self.attempts -= 1;
+    }
 }
 
 #[cfg(test)]

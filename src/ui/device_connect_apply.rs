@@ -210,6 +210,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bootstrap_diagnostic_retired_transport_is_not_applied_as_connected() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let (mut app, ctx, requests) = connection_app();
+        app.start_connect(0);
+        let (_, tx) = requests.try_recv().unwrap();
+        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        let mut result = connection_result("A");
+        result.hid_device = Some(hid.into());
+        recorder.retire_transport();
+        tx.send(ConnectTaskMessage::Done(Box::new(Ok(result)))).unwrap();
+        app.poll_connect(&ctx);
+        assert_no_applied_connection(&app);
+        assert!(app.status_msg.starts_with("Connect failed:"), "{}", app.status_msg);
+        assert!(app.status_msg.contains("retired"), "{}", app.status_msg);
+        assert!(requests.try_recv().is_err(), "retired connection was automatically retried");
+    }
+
+    #[test]
+    fn bootstrap_diagnostic_live_transport_still_connects() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let (mut app, ctx, requests) = connection_app();
+        app.start_connect(0);
+        let (_, tx) = requests.try_recv().unwrap();
+        tx.send(ConnectTaskMessage::Done(Box::new(Ok(connection_result("A"))))).unwrap();
+        app.poll_connect(&ctx);
+        assert!(app.layout.is_some());
+        assert!(app.hid_device.as_ref().unwrap().is_transport_available());
+        assert!(app.status_msg.starts_with("Connected:"), "{}", app.status_msg);
+    }
+
     fn expire_connection(app: &mut EntropyApp, idle: bool) {
         let ConnectState::Loading {
             started_at,
@@ -1276,7 +1307,6 @@ impl EntropyApp {
             }
         };
 
-        crate::connect_timing::event(&format!("ui.received_done ok={} obsolete={obsolete}",result.is_ok()));
         self.connect_state = ConnectState::Idle;
         ctx.request_repaint();
         if obsolete {
@@ -1294,7 +1324,8 @@ impl EntropyApp {
             return;
         }
 
-        match result {
+        // The helper may retire after the worker finishes but before UI apply.
+        match result.and_then(ConnectResult::require_live_transport) {
             Ok(mut r) => {
                 if let Some(reconnect) = reconnect.as_ref().filter(|_| self.layout.is_some()) {
                     self.preserve_deferred_snapshot_on_reconnect(&mut r, reconnect);
@@ -1345,7 +1376,8 @@ impl EntropyApp {
                     .and_then(|idx| self.device_manager.devices().get(idx))
                 {
                     self.device_display_names
-                        .insert(dev.display_name_cache_key(), r.device_name.clone());
+                        .insert(dev.display_name_cache_key(),
+                            r.about_info.definition_product_name.unwrap_or(&r.device_name).to_owned());
                 }
                 self.keycode_picker.tap_dance_entries = r.tap_dance_entries.clone();
                 self.keycode_picker.tap_dance_synced_entries = r.tap_dance_entries.clone();
@@ -1357,7 +1389,7 @@ impl EntropyApp {
                 self.key_override_entries = r.key_override_entries.clone();
                 let mut invalid_modifier_triggers = 0;
                 for entry in &mut self.key_override_entries {
-                    if matches!(entry.trigger, 0x00E0..=0x00E7) && entry.options.enabled {
+                    if entry.native.is_none() && matches!(entry.trigger, crate::keyboard::KeyBinding::Vial(0x00E0..=0x00E7)) && entry.options.enabled {
                         Self::normalize_key_override_entry(entry);
                         invalid_modifier_triggers += 1;
                     }
@@ -1384,6 +1416,7 @@ impl EntropyApp {
                     .resize(self.key_override_entries.len(), String::new());
                 self.key_override_visible_count = 1;
                 self.key_override_undo_stack.clear();
+                self.key_override_recovery_pending = false;
                 self.selected_key_override = 0;
                 self.combo_names = load_combo_names(&self.current_device_name);
                 self.combo_names
@@ -1466,7 +1499,8 @@ impl EntropyApp {
                 let connected_display_name = self
                     .selected_device
                     .and_then(|idx| self.device_manager.devices().get(idx))
-                    .map(|device| device.display_name_with_transport(&r.device_name))
+                    .map(|device| device.display_name_with_transport(
+                        r.about_info.definition_product_name.unwrap_or(&r.device_name)))
                     .unwrap_or_else(|| r.device_name.clone());
                 self.status_msg = format!("Connected: {connected_display_name}");
 
@@ -1499,14 +1533,23 @@ impl EntropyApp {
                 );
                 self.migrate_fixed_encoder_visibility_to_layout(&r.layout);
 
-                // Populate picker
+                // Populate picker from this connection's evidence only.
+                self.keycode_picker.action_firmware = r.vial_features.action_firmware;
+                self.keycode_picker.action_evidence = r.vial_features.action_evidence;
+                self.keycode_picker.rynk_board = r.layout.firmware == FirmwareProtocol::Rynk;
+                self.keycode_picker.lighting_backend =
+                    crate::action_support::LightingBackend::from_descriptor(r.layout.lighting_mode.as_deref());
                 self.keycode_picker.supports_rgb =
                     r.layout.supports_rgb || self.rgb_settings.supported;
                 self.keycode_picker.supports_macro = self.keycode_picker.macro_count > 0;
                 self.keycode_picker.supports_tap_dance = !r.tap_dance_entries.is_empty();
-                // Mouse keycodes are assignable through the keymap even when a
-                // firmware does not expose Vial/QMK mouse-key settings.
-                self.keycode_picker.supports_mouse_keys = true;
+                // A settings endpoint proves mouse-key support when present.
+                // RMK's protocol identity also has a known executable decoder;
+                // an unclassified Vial device is not permission by itself.
+                self.keycode_picker.supports_mouse_keys = self.mouse_keys_settings.supported
+                    || matches!(r.vial_features.action_firmware,
+                        crate::action_support::FirmwareFamily::Rmk
+                        | crate::action_support::FirmwareFamily::Rynk);
                 self.keycode_picker.supports_combo = !self.combo_entries.is_empty();
                 self.keycode_picker.supports_auto_shift = r.supported_qmk_settings.contains(&4);
                 self.keycode_picker.supports_caps_word = r.vial_features.caps_word;
@@ -1585,7 +1628,6 @@ impl EntropyApp {
                     }
                 }
 
-                crate::connect_timing::event("ui.connected_ready");
                 log::info!(
                     "Connected: {} ({} layers, {:?})",
                     connected_display_name,

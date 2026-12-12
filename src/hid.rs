@@ -539,6 +539,10 @@ enum SharedHidOutputBackend {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SharedHidOutput {
+    pub(crate) fn with_host_output_paused<T>(&self, operation: impl FnOnce() -> T) -> T {
+        self.host_output.with_output_paused(operation)
+    }
+
     pub(crate) fn shares_owner_with(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.host_output, &other.host_output)
     }
@@ -922,10 +926,10 @@ impl HidDevice {
         operation: impl FnOnce() -> T,
     ) -> T {
         match &self.backend {
-            HidBackend::Proxy(proxy) => proxy.host_output.with_settings_write_paused(operation),
+            HidBackend::Proxy(proxy) => proxy.host_output.with_output_paused(operation),
             #[cfg(test)]
             HidBackend::Test { recorder, .. } => {
-                recorder.host_output.with_settings_write_paused(operation)
+                recorder.host_output.with_output_paused(operation)
             }
             _ => operation(),
         }
@@ -1084,13 +1088,10 @@ impl HidDevice {
 
     /// Send exactly MSG_LEN bytes (with 0x00 report ID prepended), receive MSG_LEN bytes back.
     pub(crate) fn usb_send(&self, data: &[u8]) -> Result<[u8; MSG_LEN]> {
-        let timing_started = std::time::Instant::now();
-        let result = match &self.read_only {
+        match &self.read_only {
             Some(session) => session.send(data, || self.usb_send_traced(data)),
             None => self.usb_send_traced(data),
-        };
-        crate::connect_timing::request("hid.done",data,timing_started,result.is_ok());
-        result
+        }
     }
 
     fn usb_send_traced(&self, data: &[u8]) -> Result<[u8; MSG_LEN]> {
@@ -1511,7 +1512,6 @@ fn usb_send_local(
 
     let mut last_error: Option<anyhow::Error> = None;
     for attempt in 0..max_retries {
-        crate::connect_timing::attempt(data,attempt,read_timeout_ms);
         ensure_hid_path_present(path)?;
 
         if attempt > 0 {
@@ -1879,7 +1879,6 @@ fn read_response(
             last_error = Some(anyhow::anyhow!("HID timeout — device did not respond"));
             continue;
         }
-        crate::connect_timing::event(&format!("native.read bytes={bytes_read}"));
         let resp = match decode_hid_response(&read_buf, bytes_read, write_framing) {
             Ok(resp) => resp,
             Err(e) => {
@@ -1895,7 +1894,6 @@ fn read_response(
             return Ok(resp);
         }
 
-        crate::connect_timing::event("native.read rejected=command_mismatch");
         last_error = Some(anyhow::anyhow!(
             "HID stale or unrelated report for command {:02X}: {:02X?}",
             command.first().copied().unwrap_or(0),

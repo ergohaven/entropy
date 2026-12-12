@@ -1,17 +1,19 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod action_icons;
+mod action_support;
 mod app;
 #[cfg(not(target_arch = "wasm32"))]
 mod app_discovery;
 pub(crate) mod app_icon;
 mod application_layouts;
 mod device;
+mod qube_profile;
 #[cfg(not(target_arch = "wasm32"))]
 mod device_session;
 mod diagnostics;
-mod connect_timing;
 mod firmware;
+mod firmware_action_evidence;
 #[cfg(not(target_arch = "wasm32"))]
 mod firmware_flash;
 mod firmware_builtin_icons;

@@ -418,12 +418,20 @@ fn device_about_rows(
             lang,
             "Устройство",
             "Product",
-            "USB product string",
-            "USB product string",
+            if info.definition_product_name.is_some() {
+                "Модель из дескриптора прошивки"
+            } else {
+                "USB product string"
+            },
+            if info.definition_product_name.is_some() {
+                "Model from the firmware board definition"
+            } else {
+                "USB product string"
+            },
             text_or_unknown(crate::device::product_display_name(
                 info.vendor_id,
                 info.product_id,
-                &info.product,
+                info.definition_product_name.unwrap_or(&info.product),
             )),
         ),
         match info.rynk {
@@ -857,72 +865,88 @@ fn draw_about_rows(
 impl EntropyApp {
     pub(super) fn draw_about_device_page(&mut self, ui: &mut egui::Ui, content_rect: egui::Rect) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let Some(info) = self.device_about_info.clone() else {
-            crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-                crate::ui_style::modal_empty_state(
-                    ui,
-                    about_empty_title(lang),
-                    Some(about_empty_detail(lang)),
-                );
-
-            });
+            settings_page(
+                ui,
+                content_rect,
+                about_empty_title(lang),
+                about_empty_detail(lang),
+                |_| {},
+            );
             return;
         };
 
         let title = about_title(
             lang,
-            crate::device::product_display_name(info.vendor_id, info.product_id, &info.product),
+            crate::device::product_display_name(
+                info.vendor_id,
+                info.product_id,
+                info.definition_product_name.unwrap_or(&info.product),
+            ),
         );
         let rows = device_about_rows(lang, &info, &self.firmware_update_check);
         let firmware_update_supported = info.firmware_update_target.is_some();
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(metrics.value(18.0));
-                ui.label(RichText::new(title).size(metrics.value(18.0)).strong());
-                ui.add_space(metrics.value(6.0));
-                ui.label(
-                    RichText::new(device_about_description(lang))
-                        .size(metrics.value(13.0))
-                        .color(app_muted_text(dark)),
-                );
+        let firmware_ready = match &self.firmware_update_check {
+            FirmwareUpdateCheckState::Ready { target, result }
+                if info.firmware_update_target.as_ref() == Some(target) =>
+            {
+                Some((target.clone(), result.clone()))
+            }
+            _ => None,
+        };
 
+        settings_page(
+            ui,
+            content_rect,
+            &title,
+            device_about_description(lang),
+            |ui| {
                 #[cfg(not(target_arch = "wasm32"))]
-                if self.selected_device.and_then(|i| self.device_manager.devices().get(i))
-                    .is_some_and(|d| d.vendor_id == 0xe126 && crate::firmware_flash::runtime_product(d.product_id))
+                if let Some(device) = self
+                    .selected_device
+                    .and_then(|i| self.device_manager.devices().get(i))
                 {
-                    ui.label(match lang {
-                        crate::i18n::Language::English => "Entropy can flash compatible QMK or RMK updates over USB. To switch firmware families, export your layout and follow the manual guide.",
-                        crate::i18n::Language::Russian => "Entropy может устанавливать совместимые обновления QMK и RMK по USB. Для перехода между QMK и RMK экспортируйте раскладку и следуйте инструкции по ручной прошивке.",
-                    });
-                    ui.hyperlink_to(match lang {
-                        crate::i18n::Language::English => "Manual firmware guide",
-                        crate::i18n::Language::Russian => "Инструкция по ручной прошивке",
-                    }, "https://docs.eh.works/firmware/");
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                if let FirmwareUpdateCheckState::Ready { target, result } = &self.firmware_update_check {
-                    if info.firmware_update_target.as_ref() == Some(target)
-                        && self.selected_device.and_then(|i| self.device_manager.devices().get(i))
-                            .is_some_and(|device| super::firmware_flash_ui::update_profile(device, target, result).is_some()) {
-                        let result = result.clone();
+                    if device.vendor_id == 0xe126
+                        && crate::firmware_flash::runtime_product(device.product_id)
+                    {
+                        ui.label(match lang {
+                            crate::i18n::Language::English => "Entropy can flash compatible QMK or RMK updates over USB. To switch firmware families, export your layout and follow the manual guide.",
+                            crate::i18n::Language::Russian => "Entropy может устанавливать совместимые обновления QMK и RMK по USB. Для перехода между QMK и RMK экспортируйте раскладку и следуйте инструкции по ручной прошивке.",
+                        });
+                        ui.hyperlink_to(
+                            match lang {
+                                crate::i18n::Language::English => "Manual firmware guide",
+                                crate::i18n::Language::Russian => "Инструкция по ручной прошивке",
+                            },
+                            "https://docs.eh.works/firmware/",
+                        );
+                    }
+                    if let Some((_, result)) = firmware_ready.as_ref().filter(|(target, result)| {
+                        super::firmware_flash_ui::update_profile(device, target, result).is_some()
+                    }) {
                         let label = match lang {
                             crate::i18n::Language::English => "Update firmware…",
                             crate::i18n::Language::Russian => "Обновить прошивку…",
                         };
                         ui.add_space(metrics.value(12.0));
-                        let response = crate::ui_style::modern_button(ui, label,
-                            egui::vec2(metrics.value(220.0), metrics.value(32.0)), true);
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                        let response = crate::ui_style::modern_button(
+                            ui,
+                            label,
+                            metrics.size(220.0, 32.0),
+                            true,
+                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+                        });
                         if response.clicked() {
-                            self.open_firmware_flash(result);
+                            self.open_firmware_flash(result.clone());
                         }
+                        ui.add_space(metrics.value(12.0));
                     }
                 }
-                ui.add_space(metrics.value(24.0));
                 let bottom_reserve = if firmware_update_supported {
-                    metrics.value(54.0)
+                    settings_action_bar_reserve(metrics, metrics.size(132.0, 32.0))
                 } else {
                     0.0
                 };
@@ -935,25 +959,11 @@ impl EntropyApp {
                     self.firmware_update_check,
                     FirmwareUpdateCheckState::Checking { .. }
                 );
-                let firmware_ready = match &self.firmware_update_check {
-                    FirmwareUpdateCheckState::Ready { target, result }
-                        if info.firmware_update_target.as_ref() == Some(target) =>
-                    {
-                        Some(result.clone())
-                    }
-                    _ => None,
-                };
                 let button_size = egui::vec2(metrics.value(132.0), metrics.value(32.0));
                 let button_gap = metrics.value(8.0);
                 let button_count = 1 + 2 * usize::from(firmware_ready.is_some());
-                let actions_width = button_size.x * button_count as f32
-                    + button_gap * button_count.saturating_sub(1) as f32;
-                let actions_rect = egui::Rect::from_center_size(
-                    egui::pos2(
-                        list_viewport.center().x,
-                        list_viewport.bottom() + metrics.value(34.0),
-                    ),
-                    egui::vec2(actions_width, button_size.y),
+                let actions_rect = fixed_settings_action_bar_rect(
+                    list_viewport, metrics, button_size, button_count, button_gap,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, actions_rect, |ui| {
                     ui.set_min_size(actions_rect.size());
@@ -972,7 +982,7 @@ impl EntropyApp {
                             );
                         }
 
-                        if let Some(result) = firmware_ready {
+                        if let Some((_, result)) = firmware_ready {
                             if crate::ui_style::modern_button(
                                 ui,
                                 download_update_label(lang),
@@ -1001,30 +1011,20 @@ impl EntropyApp {
                         }
                     });
                 });
-            });
-        });
+            },
+        );
     }
 
     pub(super) fn draw_about_entropy_page(&mut self, ui: &mut egui::Ui, content_rect: egui::Rect) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(metrics.value(18.0));
-                ui.label(
-                    RichText::new(about_entropy_title(lang))
-                        .size(metrics.value(18.0))
-                        .strong(),
-                );
-                ui.add_space(metrics.value(6.0));
-                ui.label(
-                    RichText::new(about_entropy_description(lang))
-                        .size(metrics.value(13.0))
-                        .color(app_muted_text(dark)),
-                );
-                ui.add_space(metrics.value(12.0));
+        settings_page(
+            ui,
+            content_rect,
+            about_entropy_title(lang),
+            about_entropy_description(lang),
+            |ui| {
                 let development_label = match lang {
                     crate::i18n::Language::Russian => "Обновления для разработчиков (rynk)",
                     crate::i18n::Language::English => "Development updates (rynk)",
@@ -1044,7 +1044,8 @@ impl EntropyApp {
                 ui.add_space(metrics.value(12.0));
                 let rows = about_entropy_update_rows(lang, &self.update_check);
                 let list_viewport =
-                    draw_about_rows(ui, "about_entropy", metrics, &rows, metrics.value(54.0));
+                    draw_about_rows(ui, "about_entropy", metrics, &rows,
+                        settings_action_bar_reserve(metrics, metrics.size(132.0, 32.0)));
 
                 let licenses_id = ui.make_persistent_id("font_licenses");
                 let mut show_licenses = ui
@@ -1077,14 +1078,8 @@ impl EntropyApp {
                 let button_size = egui::vec2(metrics.value(132.0), metrics.value(32.0));
                 let button_gap = metrics.value(8.0);
                 let button_count = 2 + usize::from(has_asset) + usize::from(ready.is_some());
-                let actions_width = button_size.x * button_count as f32
-                    + button_gap * button_count.saturating_sub(1) as f32;
-                let actions_rect = egui::Rect::from_center_size(
-                    egui::pos2(
-                        list_viewport.center().x,
-                        list_viewport.bottom() + metrics.value(34.0),
-                    ),
-                    egui::vec2(actions_width, button_size.y),
+                let actions_rect = fixed_settings_action_bar_rect(
+                    list_viewport, metrics, button_size, button_count, button_gap,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, actions_rect, |ui| {
                     ui.set_min_size(actions_rect.size());
@@ -1152,8 +1147,8 @@ impl EntropyApp {
                         }
                     });
                 });
-            });
-        });
+            },
+        );
     }
 }
 
@@ -1207,6 +1202,19 @@ mod tests {
             asset,
             relation: VersionRelation::UpdateAvailable,
         })
+    }
+
+    #[test]
+    fn k03_qube_presentation_about_distinguishes_model_from_usb_metadata() {
+        let info = DeviceAboutInfo {
+            vendor_id: 0xE126, product_id: 0x0070,
+            product: "K:03".into(), definition_product_name: Some("K03 (Qube)"),
+            ..Default::default()
+        };
+        let rows = device_about_rows(crate::i18n::Language::English, &info, &FirmwareUpdateCheckState::Unsupported);
+        assert_eq!(rows[1].value, "K03 (Qube)");
+        assert_eq!(rows[1].tooltip, "Model from the firmware board definition");
+        assert_eq!(info.product, "K:03");
     }
 
     #[test]

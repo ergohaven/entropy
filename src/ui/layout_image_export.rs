@@ -452,20 +452,12 @@ impl EntropyApp {
         let layer_count = self.layer_count.max(layout.layers.len()).max(1);
         self.ensure_layout_image_export_layers(layer_count);
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(metrics.value(18.0));
-                ui.label(
-                    RichText::new(export_text(lang, "title"))
-                        .size(metrics.value(18.0))
-                        .strong(),
-                );
-                ui.add_space(metrics.value(6.0));
-                ui.label(
-                    RichText::new(export_text(lang, "description"))
-                        .size(metrics.value(13.0))
-                        .color(app_muted_text(dark)),
-                );
+        settings_page(
+            ui,
+            content_rect,
+            export_text(lang, "title"),
+            export_text(lang, "description"),
+            |ui| {
                 if self.app_settings.layout_image_export.format == LayoutImageExportFormat::Pdf {
                     ui.add_space(metrics.value(4.0));
                     ui.label(
@@ -473,8 +465,8 @@ impl EntropyApp {
                             .size(metrics.value(13.0))
                             .color(app_muted_text(dark)),
                     );
+                    ui.add_space(metrics.value(24.0));
                 }
-                ui.add_space(metrics.value(24.0));
 
                 let total_rows = 4 + layer_count;
                 let list = allocate_adaptive_settings_list_viewport(
@@ -482,7 +474,7 @@ impl EntropyApp {
                     "layout_image_export",
                     metrics,
                     total_rows,
-                    metrics.value(44.0),
+                    settings_action_bar_reserve(metrics, metrics.size(168.0, 32.0)),
                 );
 
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
@@ -520,12 +512,8 @@ impl EntropyApp {
                     .count();
                 let export_enabled = selected_layers > 0;
                 let button_size = metrics.size(168.0, 32.0);
-                let button_rect = egui::Rect::from_center_size(
-                    egui::pos2(
-                        list.viewport.center().x,
-                        list.viewport.bottom() + metrics.value(34.0),
-                    ),
-                    button_size,
+                let button_rect = fixed_settings_action_bar_rect(
+                    list.viewport, metrics, button_size, 1, 0.0,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, button_rect, |ui| {
                     ui.set_min_size(button_rect.size());
@@ -553,8 +541,8 @@ impl EntropyApp {
                         );
                     }
                 });
-            });
-        });
+            },
+        );
     }
 
     fn ensure_layout_image_export_layers(&mut self, layer_count: usize) {

@@ -270,6 +270,8 @@ fn universal_geometry_shared_worker_keeps_rynk_macros_and_returned_session() {
             VialHidOperation::MacroWrite {
                 macros: app.keycode_picker.macro_texts.clone(),
                 revision,
+                capabilities: app.keycode_picker.action_capabilities(),
+                macro_capabilities: app.keycode_picker.macro_capabilities(),
             }
         ),
         VialHidTaskStart::Started

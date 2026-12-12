@@ -1430,14 +1430,16 @@ impl DeviceApplicationLayouts {
             }
             let stock_names = default_layer_names();
             let legacy_names = legacy_default_layer_names();
-            let mut migrated_names = false;
-            for (index, name) in default.layer_names.iter_mut().enumerate() {
-                if legacy_names.get(index).is_some_and(|legacy| name == legacy) {
-                    *name = stock_names[index].clone();
-                    migrated_names = true;
-                }
-            }
-            if migrated_names {
+            // This is a migration of the complete generated v4 Macropad table,
+            // not a reserved-name rule. In particular an authored/imported Base
+            // on a keyboard must never become Numbers during each runtime tick.
+            if self.geometry.is_none_or(|geometry| geometry.presets())
+                && default.user_edit_revision == 0
+                && default.layers.len() == APPLICATION_LAYOUT_LAYER_COUNT
+                && default.layers.iter().all(|layer| layer.len() == APPLICATION_LAYOUT_CONTROL_COUNT)
+                && default.layer_names == legacy_names
+            {
+                default.layer_names = stock_names;
                 default.bump_revision();
                 changed = true;
             }
@@ -3983,6 +3985,34 @@ mod tests {
     }
 
     #[test]
+    fn authored_base_name_is_not_a_legacy_migration_trigger() {
+        for (version, controls) in [(7, 15), (8, 62)] {
+            let mut settings = DeviceApplicationLayouts::default();
+            settings.geometry = ApplicationLayoutGeometry::legacy(version);
+            let default = settings.layouts.get_mut(DEFAULT_APPLICATION_LAYOUT_ID).unwrap();
+            default.layers = vec![vec![4; controls]; 16];
+            default.set_layer_name(0, "Base".into());
+            for _ in 0..3 {
+                settings.normalize();
+                assert_eq!(settings.layouts[DEFAULT_APPLICATION_LAYOUT_ID].layer_names[0], "Base");
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_imported_base_name_survives_without_authorship_counter() {
+        let mut settings = DeviceApplicationLayouts::default();
+        settings.geometry = ApplicationLayoutGeometry::legacy(8);
+        let default = settings.layouts.get_mut(DEFAULT_APPLICATION_LAYOUT_ID).unwrap();
+        default.layers = vec![vec![4; 62]; 16];
+        default.layer_names[0] = "Base".into();
+        default.layer_names[1] = "Nav".into();
+        let expected = default.layer_names.clone();
+        settings.normalize();
+        assert_eq!(settings.layouts[DEFAULT_APPLICATION_LAYOUT_ID].layer_names, expected);
+    }
+
+    #[test]
     fn executable_matching_is_case_and_extension_independent() {
         let mut settings = DeviceApplicationLayouts::default();
         settings.create_for_application(&app("Figma.exe", "Draft"));
@@ -4286,7 +4316,7 @@ mod tests {
     }
 
     #[test]
-    fn default_names_migrate_per_layer_without_overwriting_custom_names() {
+    fn partial_legacy_names_are_preserved_with_custom_names() {
         let mut settings = DeviceApplicationLayouts::default();
         let default = settings
             .layouts
@@ -4295,16 +4325,13 @@ mod tests {
         default.layer_names[0] = "Base".to_owned();
         default.layer_names[1] = "My Navigation".to_owned();
         default.layer_names[2] = "Layer 2".to_owned();
+        let expected = default.layer_names.clone();
 
-        assert!(settings.normalize());
-        let names = &settings
-            .layouts
-            .get(DEFAULT_APPLICATION_LAYOUT_ID)
-            .expect("default layout")
-            .layer_names;
-        assert_eq!(names[0], "Numbers");
-        assert_eq!(names[1], "My Navigation");
-        assert_eq!(names[2], "Mouse");
+        settings.normalize();
+        assert_eq!(
+            settings.layouts[DEFAULT_APPLICATION_LAYOUT_ID].layer_names,
+            expected
+        );
     }
 
     #[test]

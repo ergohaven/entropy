@@ -112,7 +112,6 @@ fn worker_with_device(
         let mut state = bridge.application_layout_snapshot.lock().unwrap();
         state.snapshot = snapshot;
         state.snapshot_generation = generation;
-        state.published_at = Instant::now();
     } else {
         assert!(admitted);
     }

@@ -51,6 +51,7 @@ impl KeycodePicker {
         let (top_size, bottom_size) = key_label_font_sizes(label);
         let top_size = top_size.map(|size| size * label_scale);
         let bottom_size = bottom_size * label_scale;
+        let text_width = (resp.rect.width() - 8.0 * label_scale).max(1.0);
         let top_color = if dark {
             Color32::from_rgb(130, 130, 145)
         } else {
@@ -68,18 +69,20 @@ impl KeycodePicker {
 
         if let Some(top_str) = top {
             let center = resp.rect.center();
-            painter.text(
-                egui::pos2(center.x, center.y - 7.0 * label_scale),
-                egui::Align2::CENTER_CENTER,
-                top_str,
-                egui::FontId::proportional(top_size.unwrap_or(9.0)),
+            let top_galley = picker_keycap_line_galley(
+                ui, top_str, top_size.unwrap_or(9.0), top_color, text_width,
+            );
+            let bottom_galley = picker_keycap_line_galley(
+                ui, bottom, bottom_size, main_color, text_width,
+            );
+            painter.galley(
+                egui::pos2(center.x, center.y - 7.0 * label_scale) - top_galley.size() * 0.5,
+                top_galley,
                 top_color,
             );
-            painter.text(
-                egui::pos2(center.x, center.y + 6.0 * label_scale),
-                egui::Align2::CENTER_CENTER,
-                bottom,
-                egui::FontId::proportional(bottom_size),
+            painter.galley(
+                egui::pos2(center.x, center.y + 6.0 * label_scale) - bottom_galley.size() * 0.5,
+                bottom_galley,
                 main_color,
             );
         } else {
@@ -88,11 +91,10 @@ impl KeycodePicker {
             } else {
                 bottom_size
             };
-            painter.text(
-                resp.rect.center(),
-                egui::Align2::CENTER_CENTER,
-                bottom,
-                egui::FontId::proportional(font_size),
+            let galley = picker_keycap_line_galley(ui, bottom, font_size, main_color, text_width);
+            painter.galley(
+                resp.rect.center() - galley.size() * 0.5,
+                galley,
                 main_color,
             );
         }
@@ -145,7 +147,9 @@ Debug"
                 "🔒
 Lock"
                     .into(),
-                0x7800,
+                crate::keycode::KEYCODES.iter()
+                    .find(|key| key.name == "QK_LOCK")
+                    .expect("QK_LOCK must be present in the shared catalog").value,
                 "QK_LOCK — hold to lock remaining keys until pressed again".into(),
             ),
             (
@@ -326,7 +330,7 @@ Repeat"
         }
 
         let international = crate::i18n::tr_catalog(lang, "key_picker_text.international");
-        if self.universal_russian_letters_available() {
+        if self.context_universal_letters_available() {
             rows.extend(universal_russian_letter_rows(lang, tab, international, self.supports_extended_russian_letters));
         }
         rows.extend(self.device_keycode_rows(tab, international));
@@ -405,6 +409,7 @@ mod layout_tests {
             },
             |ui| {
                 let mut picker = KeycodePicker::default();
+                picker.open_full_key_picker(KeycodeTab::Basic);
                 for tab in [KeycodeTab::Custom, KeycodeTab::Bluetooth] {
                     picker.selected_tab = tab;
                     widths.push(picker.tab_content_width(ui));

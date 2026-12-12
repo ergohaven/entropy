@@ -63,13 +63,19 @@ impl HidDevice {
     /// Get Vial dynamic entry counts and optional feature bits.
     /// Returns (tap_dance, combo, key_override, alt_repeat, feature_bits).
     pub fn get_dynamic_entry_counts(&self) -> Result<(u8, u8, u8, u8, u8)> {
+        self.get_dynamic_entry_report().map(|(counts, _)| counts)
+    }
+
+    /// Read counts and explicit action evidence atomically from the same reply.
+    pub(crate) fn get_dynamic_entry_report(&self) -> Result<((u8, u8, u8, u8, u8), crate::firmware_action_evidence::FirmwareActionEvidence)> {
         let command = [
             CMD_VIA_VIAL_PREFIX,
             CMD_VIAL_DYNAMIC_ENTRY_OP,
             DYNAMIC_VIAL_GET_NUM_ENTRIES,
         ];
         let resp = self.usb_send(&command)?;
-        parse_dynamic_entry_counts_response(&command, &resp)
+        let counts = parse_dynamic_entry_counts_response(&command, &resp)?;
+        Ok((counts, crate::firmware_action_evidence::FirmwareActionEvidence::from_vial_dynamic_entries(&resp)))
     }
 
     /// Get number of combo entries available

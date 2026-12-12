@@ -113,6 +113,10 @@ impl EntropyApp {
         {
             bail!("Application layout geometry does not match the target device; nothing was written");
         }
+        let previous = self.app_settings.application_layouts.get(&key).and_then(|settings| settings.layouts.get(id))
+            .context("Application target no longer exists")?;
+        let view = self.action_admission_view(crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT, self.keycode_picker.macro_count, self.keycode_picker.tap_dance_entries.len());
+        self.check_application_profile_assignments(&source, Some(previous), &view).map_err(anyhow::Error::msg)?;
         let mut settings = self.app_settings.clone();
         let target = settings
             .application_layouts

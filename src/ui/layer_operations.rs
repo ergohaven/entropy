@@ -915,12 +915,40 @@ impl EntropyApp {
         true
     }
 
+    fn check_layer_snapshot_assignments(&self, layer: usize, desired: &LayerSnapshot, profile_editor: bool) -> Result<(), String> {
+        use crate::keycode_picker::BindingTarget;
+        let Some(layout) = self.layout.as_ref() else { return Ok(()); };
+        let profile = profile_editor.then(|| self.application_layout_settings().and_then(|s| s.active_layout())).flatten();
+        for (index, &binding) in desired.keycodes.iter().enumerate() {
+            let old = if let Some(profile) = profile {
+                Self::application_control_for_key(layout, index).and_then(|control| profile.binding(layer, control))
+            } else {
+                layout.keys.get(index).map(|_| layout.get_key_binding(layer, index))
+            };
+            self.check_action_assignment(binding, old, BindingTarget::Key)?;
+        }
+        for (index, &code) in desired.encoder_keycodes.iter().enumerate() {
+            let binding = desired.native_encoder_bindings.get(index).copied().unwrap_or_else(|| code.into());
+            let old = if let Some(profile) = profile {
+                Self::application_control_for_encoder(layout, index).and_then(|control| profile.binding(layer, control))
+            } else {
+                layout.encoders.get(index).map(|_| layout.get_encoder_binding(layer, index))
+            };
+            self.check_action_assignment(binding, old, BindingTarget::Encoder)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_layer_snapshot(
         &mut self,
         layer: usize,
         desired: LayerSnapshot,
         action_key: &'static str,
     ) {
+        if let Err(reason) = self.check_layer_snapshot_assignments(layer, &desired, self.application_layout_editor_active && action_key != "layer_actions.save_default_to_device") {
+            self.status_msg = reason;
+            return;
+        }
         if self.apply_application_profile_layer_snapshot(layer, &desired, action_key) {
             return;
         }
@@ -1044,6 +1072,14 @@ impl EntropyApp {
         action_key: &'static str,
         undo_behavior: LayerUndoBehavior,
     ) {
+        // Direct/default-sync callers also preflight the complete destination.
+        // Explicit undo is a recovery path, not new authorship.
+        if matches!(undo_behavior, LayerUndoBehavior::RecordOld) {
+            if let Err(reason) = self.check_layer_snapshot_assignments(layer, &desired, false) {
+                self.status_msg = reason;
+                return;
+            }
+        }
         self.drop_queued_middle_click_assignments_for_layer(layer);
 
         if self.vial_hid_background_layer_active() {
@@ -2762,14 +2798,10 @@ mod tests {
             keycodes: bindings(&[1, 2]),
             encoder_keycodes: vec![],
             native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
         };
         let desired = LayerSnapshot {
             keycodes: bindings(&[3, 4]),
             encoder_keycodes: vec![],
-            native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
             native_encoder_bindings: Vec::new(),
         };
         let context = LayerWriteContext {
@@ -2799,8 +2831,6 @@ mod tests {
             keycodes: bindings(&[1, 2]),
             encoder_keycodes: vec![],
             native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
         };
         let context = LayerWriteContext {
             layer: 0,
@@ -2809,9 +2839,6 @@ mod tests {
                 keycodes: bindings(&[3, 4]),
                 encoder_keycodes: vec![],
                 native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
-            native_encoder_bindings: Vec::new(),
             },
             action: "Paste".into(),
             total: 2,

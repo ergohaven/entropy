@@ -525,8 +525,8 @@ fn rynk_losses_wait_for_consent_and_then_go_as_over_vial() {
         ..Default::default()
     };
     source.key_override_entries[0] = KeyOverrideEntry {
-        trigger: 0x04,
-        replacement: 0xFFFF,
+        trigger: 0x04.into(),
+        replacement: 0xFFFF.into(),
         layers: 0xFFFF,
         ..Default::default()
     };
@@ -732,4 +732,107 @@ fn real_files_ask_only_where_they_lose() {
         asked.push(path);
     }
     assert_eq!(asked, paths("ENTROPY_RYNK_CORPUS_LOSSY"));
+}
+
+#[test]
+fn native_override_entlayout_serde_keeps_full_fork_and_reserved_bits() {
+    use rmk_types_rynk::fork::{Fork, ForkOptions};
+    let mut source = Fork {
+        trigger: KeyAction::TapHold(Action::User(180), Action::LayerOn(1), 7),
+        negative_output: KeyAction::TapHold(Action::User(181), Action::LayerOn(2), 9),
+        positive_output: KeyAction::Morse(3),
+        layers: 0x1234_5678, bindable: true,
+        options: ForkOptions::from_bits(0xc9),
+        ..Fork::empty()
+    };
+    source.match_any.leds = rmk_types_rynk::led_indicator::LedIndicator::from_bits(0xe2);
+    source.match_none.leds = rmk_types_rynk::led_indicator::LedIndicator::from_bits(0xa1);
+    let mut app = app_with(vec![4.into(); 3]);
+    app.key_override_entries = vec![crate::rynk::dynamic::key_override_entry(&source).0];
+    let document = exported(&app);
+    assert_eq!(document.version, crate::rynk::entlayout::RYNK_ENTLAYOUT_VERSION);
+    let entry = &document.data.key_overrides.entries[0];
+    assert_eq!(entry.trigger, 0, "display projection is not the import payload");
+    assert_eq!(entry.rynk_trigger, Some(source.trigger));
+    assert_eq!(entry.rynk_fork.as_ref().unwrap().options, 0xc9);
+    let restored = entkey_override_model(document.version, entry, NativeTarget::Rynk).unwrap();
+    assert!(crate::rynk::dynamic::identical_fork(&crate::rynk::dynamic::fork(&restored).unwrap(), &source));
+    assert!(entkey_override_model(document.version, entry, NativeTarget::Vial).is_err());
+}
+
+#[test]
+fn historical_override_json_shape_and_native_v1_fields_remain_readable() {
+    let json = r#"{"trigger":4,"replacement":5,"layers":65535,"trigger_mods":2,"negative_mod_mask":0,"suppressed_mods":2,"options":135}"#;
+    let mut entry: EntKeyOverrideEntry = serde_json::from_str(json).unwrap();
+    assert_eq!(serde_json::to_value(&entry).unwrap(), serde_json::from_str::<serde_json::Value>(json).unwrap());
+    let legacy = entkey_override_model(7, &entry, NativeTarget::Vial).unwrap();
+    assert_eq!(legacy.trigger, KeyBinding::Vial(4));
+    assert_eq!(legacy.replacement, KeyBinding::Vial(5));
+    let native = V1KeyAction::Single(V1Action::User(180));
+    entry.native_replacement = encode_native_binding(KeyBinding::Rmk(native));
+    entry.replacement = 0;
+    let restored = entkey_override_model(7, &entry, NativeTarget::Rynk).unwrap();
+    assert_eq!(restored.replacement, KeyBinding::Rynk(KeyAction::Single(Action::User(180))));
+    assert!(entkey_override_model(7, &entry, NativeTarget::Vial).is_err());
+}
+
+#[test]
+fn native_override_entlayout_apply_writes_full_fork_and_local_backup() {
+    let _storage = crate::app::app_storage::ScopedTempConfig::new();
+    use crate::rynk::session::{RynkSession, testing::{board, link, Stored}};
+    use rmk_types_rynk::fork::Fork;
+    let a = Action::Key(KeyCode::Hid(HidKeyCode::A));
+    let b = Action::Key(KeyCode::Hid(HidKeyCode::B));
+    let mut source = Fork::new(KeyAction::TapHold(a, b, 7), KeyAction::TapHold(b, a, 9),
+        KeyAction::TapHold(a, b, 11), Default::default(), Default::default(), Default::default(), true);
+    source.match_any.leds = source.match_any.leds.with_caps_lock(true);
+    source.layers = 0x10001;
+    let mut author = app_with(vec![4.into(); 3]);
+    author.key_override_entries = vec![crate::rynk::dynamic::key_override_entry(&source).0];
+    author.key_override_entries[0].replacement = KeyBinding::Rynk(KeyAction::TapHold(b, a, 13));
+    let document = exported(&author);
+    let mut stored = Stored::new(1, 3, 1);
+    stored.capabilities.max_forks = 1;
+    stored.forks = vec![source];
+    let (board, stored) = board(stored);
+    let session = RynkSession::new(link("entlayout-native-override-full-path", &board));
+    let mut target = app_with(vec![4.into(); 3]);
+    target.hid_device = Some(session.into());
+    target.key_override_entries = vec![crate::rynk::dynamic::key_override_entry(&source).0];
+    target.keycode_picker.action_firmware = crate::action_support::FirmwareFamily::Rynk;
+    target.keycode_picker.rynk_board = true;
+    target.keycode_picker.supports_rmk_native_key_actions = true;
+    target.keycode_picker.layer_count = 1;
+    target.layer_count = 1;
+    let mapping = target.entlayout_import_mapping(&document).unwrap();
+    let (failures, _) = target.apply_entlayout_firmware_state(&document, &mapping).unwrap();
+    assert!(failures.is_empty(), "{failures:?}");
+    target.apply_entlayout_local_state(&document, &mapping, false).unwrap();
+    let expected = Fork { positive_output: KeyAction::TapHold(b, a, 13), ..source };
+    assert!(crate::rynk::dynamic::identical_fork(&stored.lock().unwrap().forks[0], &expected));
+    let backup = exported(&target);
+    let restored = entkey_override_model(backup.version, &backup.data.key_overrides.entries[0], NativeTarget::Rynk).unwrap();
+    assert!(crate::rynk::dynamic::identical_fork(&crate::rynk::dynamic::fork(&restored).unwrap(), &expected));
+}
+
+#[test]
+fn vial_override_import_rejects_late_native_payload_before_keymap_set() {
+    let mut source = app_with(vec![4.into(); 3]);
+    source.key_override_entries = vec![KeyOverrideEntry {
+        trigger: 4.into(), replacement: 5.into(), layers: u16::MAX,
+        options: KeyOverrideOptionsState::from_bits(0x87), ..Default::default()
+    }; 2];
+    source.key_override_entries[1].replacement = KeyBinding::Rynk(KeyAction::Single(Action::User(180)));
+    let document = exported(&source);
+    let mut target = app_with(vec![5.into(); 3]);
+    target.key_override_entries = vec![KeyOverrideEntry::default(); 2];
+    target.layer_count = 1;
+    target.keycode_picker.layer_count = 1;
+    let (hid, recorder) = crate::hid::HidDevice::test_device();
+    target.hid_device = Some(hid.into());
+    let mapping = target.entlayout_import_mapping(&document).unwrap();
+    assert!(preflight_vial_entlayout(target.hid_device.as_ref().unwrap(), &document).is_err());
+    assert!(target.apply_entlayout_firmware_state(&document, &mapping).is_err());
+    assert!(recorder.requests().is_empty(), "late native override must stop even earlier keymap writes");
+    assert_eq!(target.layout.as_ref().unwrap().layers[0], vec![KeyBinding::Vial(5); 3]);
 }

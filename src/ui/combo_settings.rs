@@ -36,28 +36,17 @@ impl EntropyApp {
     ) -> bool {
         self.handle_combo_editor_input(ctx, false);
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let mut combo_keycap_hovered = false;
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                let scale = responsive_settings_editor_scale(ui.ctx());
-                ui.add_space(18.0 * scale);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::ComboTitle))
-                        .size(18.0 * scale)
-                        .strong(),
-                );
-                ui.add_space(6.0 * scale);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::ComboDescription))
-                        .size(13.0 * scale)
-                        .color(app_muted_text(dark)),
-                );
-                ui.add_space(18.0 * scale);
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::ComboTitle),
+            crate::i18n::tr(lang, crate::i18n::Key::ComboDescription),
+            |ui| {
                 combo_keycap_hovered = self.draw_combo_editor_content(ui, false);
-            });
-        });
+            },
+        );
         combo_keycap_hovered
     }
 
@@ -83,18 +72,21 @@ impl EntropyApp {
         self.keycode_picker.layer_names = self.layer_names.clone();
         self.keycode_picker
             .open_full_key_picker(crate::keycode_picker::KeycodeTab::Basic);
-        self.keycode_picker
-            .rmk_native_key_actions_allowed_for_target = combo_picker_allows_native_actions(
+        self.keycode_picker.set_assignment_target(match field {
+            ComboPickField::Trigger(_) => crate::keycode_picker::BindingTarget::ComboTrigger,
+            ComboPickField::Output => crate::keycode_picker::BindingTarget::ComboOutput,
+        });
+        self.keycode_picker.set_native_endpoint_permission(combo_picker_allows_native_actions(
             field,
             self.keycode_picker.supports_rmk_native_combo_output,
-        );
+        ));
         if let Some(binding) = current_output {
             self.keycode_picker.select_tab_for_binding(binding);
         }
     }
 
     fn handle_combo_editor_input(&mut self, ctx: &egui::Context, allow_close: bool) -> bool {
-        if !self.keycode_picker.open
+        if !self.keycode_picker.is_open()
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
             && allow_close
         {
@@ -156,8 +148,8 @@ impl EntropyApp {
         };
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let scale = metrics.scale;
-        let content_width = metrics.settings_content_width();
-        let row_content_width = metrics.settings_row_content_width();
+        let content_width = crate::ui_style::settings_page_list_width(ui);
+        let row_content_width = metrics.settings_row_content_width_for(content_width);
         let row_height = metrics.settings_row_height();
         let control_width = metrics.settings_control_width();
         let control_height = metrics.settings_control_height();
@@ -958,6 +950,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn combo_picker_reopens_full_context_with_field_specific_native_gate() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        for capability in [false, true] {
+            for field in [ComboPickField::Trigger(0), ComboPickField::Output] {
+                let mut app = EntropyApp::new_inert_for_test();
+                let output = crate::keyboard::KeyBinding::Vial(0x0204);
+                app.combo_entries = vec![ComboEntry {
+                    output,
+                    ..Default::default()
+                }];
+                app.layer_names = vec!["Base".into(), "Nav".into()];
+                app.keycode_picker.supports_rmk_native_combo_output = capability;
+                app.keycode_picker.open_key_override_trigger_picker(0x0004);
+                app.keycode_picker.open_regular_key_picker_with_mod_key(true);
+                app.keycode_picker.result = Some(0x0006.into());
+                app.keycode_picker.begin_picker_phase(crate::keycode_picker::PickerPhase::TapKey { base: 0x2100, original: Some(0x2104.into()) });
+
+                app.open_combo_key_picker(0, field);
+
+                assert!(app.keycode_picker.is_open());
+                assert!(app.keycode_picker.result.is_none());
+                assert!(matches!(app.combo_pick_target, Some((0, target)) if target == field));
+                assert_eq!(app.keycode_picker.layer_names, app.layer_names);
+                assert_eq!(
+                    app.keycode_picker.native_endpoint_permission(),
+                    combo_picker_allows_native_actions(field, capability),
+                );
+                let expected_tab = match field {
+                    ComboPickField::Trigger(_) => crate::keycode_picker::KeycodeTab::Basic,
+                    ComboPickField::Output => crate::keycode_picker::KeycodeTab::Modifiers,
+                };
+                assert_eq!(app.keycode_picker.selected_tab, expected_tab);
+                assert!(app.keycode_picker.regular_grammar().is_none());
+                assert_eq!(app.keycode_picker.picker_phase(), Some(crate::keycode_picker::PickerPhase::Action));
+                assert!(app.keycode_picker.picker_value_supported(0));
+                assert!(app.keycode_picker.modifier_key_base().is_none());
+                assert!(app.keycode_picker.tap_key_base().is_none());
+                assert!(app.keycode_picker.original_tap_hold().is_none());
+                assert!(app.keycode_picker.layer_picker_base().is_none());
+                assert_eq!(app.combo_entries[0].output, output);
+                assert_eq!(app.combo_entries[0].keys, ComboEntry::default().keys);
+                assert!(!app.combo_dirty);
+                assert!(app.combo_undo_stack.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn combo_output_picker_preserves_alt_side_for_chords_and_mod_taps() {
         use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable;
@@ -996,9 +1036,9 @@ mod tests {
             harness.run();
             let is_mod_tap = expected & 0x2000 != 0;
             let pending = if is_mod_tap {
-                harness.state().keycode_picker.vial_quantum_pending_mt
+                harness.state().keycode_picker.tap_key_base()
             } else {
-                harness.state().keycode_picker.vial_quantum_pending_mod
+                harness.state().keycode_picker.modifier_key_base()
             };
             assert_eq!(pending, Some(expected & 0xFF00));
             let title_key = if is_mod_tap {

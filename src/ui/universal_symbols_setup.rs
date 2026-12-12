@@ -224,7 +224,7 @@ impl EntropyApp {
         let lang = self.app_settings.language;
         let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-        let content_width = metrics.settings_content_width();
+        let content_width = crate::ui_style::settings_page_list_width(ui);
 
         #[cfg(target_os = "macos")]
         {
@@ -239,41 +239,16 @@ impl EntropyApp {
         }
 
         #[cfg(not(target_os = "macos"))]
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(metrics.value(18.0));
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr_catalog(lang, "text_expander.setup_title"),
+            crate::i18n::tr_catalog(lang, universal_symbols_intro_key()),
+            |ui| {
                 ui.allocate_ui_with_layout(
                     Vec2::new(content_width, 0.0),
                     egui::Layout::top_down(egui::Align::Center),
                     |ui| {
-                        ui.add_sized(
-                            Vec2::new(content_width, metrics.value(24.0)),
-                            egui::Label::new(
-                                RichText::new(crate::i18n::tr_catalog(
-                                    lang,
-                                    "text_expander.setup_title",
-                                ))
-                                .size(metrics.value(18.0))
-                                .strong(),
-                            )
-                            .halign(egui::Align::Center),
-                        );
-                        ui.add_space(metrics.value(6.0));
-                        ui.add_sized(
-                            Vec2::new(content_width, metrics.value(34.0)),
-                            egui::Label::new(
-                                RichText::new(crate::i18n::tr_catalog(
-                                    lang,
-                                    universal_symbols_intro_key(),
-                                ))
-                                .size(metrics.value(13.0))
-                                .color(app_muted_text(dark)),
-                            )
-                            .wrap()
-                            .halign(egui::Align::Center),
-                        );
-                        ui.add_space(metrics.value(18.0));
-
                         self.draw_universal_symbols_setup_rows(ui, metrics, lang, dark);
 
                         ui.add_space(metrics.value(18.0));
@@ -293,8 +268,8 @@ impl EntropyApp {
                         }
                     },
                 );
-            });
-        });
+            },
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -307,31 +282,12 @@ impl EntropyApp {
         dark: bool,
         content_width: f32,
     ) {
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(metrics.value(18.0));
-                ui.add_sized(
-                    Vec2::new(content_width, metrics.value(24.0)),
-                    egui::Label::new(
-                        RichText::new(crate::i18n::tr_catalog(lang, "text_expander.setup_title"))
-                            .size(metrics.value(18.0))
-                            .strong(),
-                    )
-                    .halign(egui::Align::Center),
-                );
-                ui.add_space(metrics.value(6.0));
-                ui.add_sized(
-                    Vec2::new(content_width, metrics.value(34.0)),
-                    egui::Label::new(
-                        RichText::new(crate::i18n::tr_catalog(lang, universal_symbols_intro_key()))
-                            .size(metrics.value(13.0))
-                            .color(app_muted_text(dark)),
-                    )
-                    .wrap()
-                    .halign(egui::Align::Center),
-                );
-                ui.add_space(metrics.value(18.0));
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr_catalog(lang, "text_expander.setup_title"),
+            crate::i18n::tr_catalog(lang, universal_symbols_intro_key()),
+            |ui| {
                 let bottom_reserve = if self.status_msg.is_empty() {
                     metrics.value(8.0)
                 } else {
@@ -385,8 +341,8 @@ impl EntropyApp {
                         .halign(egui::Align::Center),
                     );
                 }
-            });
-        });
+            },
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -489,7 +445,7 @@ impl EntropyApp {
         dark: bool,
     ) {
         let row_height = metrics.settings_row_height();
-        let row_content_width = metrics.settings_row_content_width();
+        let row_content_width = ui.available_width();
         let tooltip = |key: &'static str| Some(crate::i18n::tr_catalog(lang, key));
         let row = UniversalSymbolsRowContext {
             content_width: row_content_width,
@@ -632,7 +588,7 @@ impl EntropyApp {
         {
             let lang = self.app_settings.language;
             let row = UniversalSymbolsRowContext {
-                content_width: metrics.settings_row_content_width(),
+                content_width: ui.available_width(),
                 height: metrics.settings_row_height(),
                 metrics,
                 lang,
@@ -663,7 +619,7 @@ impl EntropyApp {
         {
             let lang = self.app_settings.language;
             let row = UniversalSymbolsRowContext {
-                content_width: metrics.settings_row_content_width(),
+                content_width: ui.available_width(),
                 height: metrics.settings_row_height(),
                 metrics,
                 lang,

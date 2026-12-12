@@ -162,8 +162,6 @@ struct HelperCommand {
 
 impl HidProxy {
     pub(super) fn open(device: &Device) -> Result<Self> {
-        let timing_started = Instant::now();
-        crate::connect_timing::event("proxy.open.begin");
         let exe = std::env::current_exe().context("Failed to find Entropy executable")?;
         let mut command = Command::new(exe);
         command
@@ -180,7 +178,6 @@ impl HidProxy {
             },
             STARTUP_TIMEOUT,
         );
-        crate::connect_timing::event(&format!("proxy.open.done elapsed_us={} ok={}",timing_started.elapsed().as_micros(),result.is_ok()));
         result
     }
 

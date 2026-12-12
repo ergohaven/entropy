@@ -96,7 +96,7 @@ fn device_cache_key_with_identity(
         format!("{keyboard_id:016x}"),
         format!("{:04x}", device.vendor_id),
         format!("{:04x}", device.product_id),
-        cache_component(&device.name),
+        cache_component(device.storage_name()),
     ];
     if include_manufacturer && !device.manufacturer.trim().is_empty() {
         parts.push(cache_component(&device.manufacturer));
@@ -607,7 +607,6 @@ impl EntropyApp {
         device_idx: usize,
         reconnect: Option<BluetoothReconnectState>,
     ) {
-        crate::connect_timing::event("selection.start");
         let previous_selected_device = self
             .selected_device
             .and_then(|index| self.device_manager.devices().get(index))
@@ -711,7 +710,7 @@ impl EntropyApp {
             self.shared_hid_output = None;
             self.selected_key = None;
             self.selected_encoder = None;
-            self.keycode_picker.open = false;
+            self.keycode_picker.reset_picker_session();
             self.keycode_picker.supports_universal_numero = false;
             self.keycode_picker.supports_extended_russian_letters = false;
             self.reset_matrix_tester_state();
@@ -775,6 +774,7 @@ impl EntropyApp {
             self.keycode_picker.macro_actions.clear();
             self.keycode_picker.mark_macros_clean();
             self.key_override_entries.clear();
+            self.key_override_recovery_pending = false;
             self.key_override_names.clear();
             self.key_override_visible_count = 1;
             self.key_override_undo_stack.clear();
@@ -787,6 +787,7 @@ impl EntropyApp {
 
         // Both ordinary selection and Bluetooth retry must release this
         // endpoint's aliases without stopping unrelated background displays.
+        self.keycode_picker.reset_action_support();
         self.clear_qmk_hid_host_bridges_for_reconnect();
         let (tx, rx) = mpsc::channel();
         let now = std::time::Instant::now();
@@ -811,10 +812,7 @@ impl EntropyApp {
         let supplied_hid = self.connect_hid.take();
 
         std::thread::spawn(move || {
-            crate::connect_timing::event("worker.begin");
-            let timing_started = std::time::Instant::now();
             let progress = |message: &str| -> Result<(), String> {
-                crate::connect_timing::event(&format!("worker.stage elapsed_us={} stage={message}",timing_started.elapsed().as_micros()));
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err("Connect cancelled".to_owned());
                 }
@@ -1316,25 +1314,33 @@ impl EntropyApp {
                     }
                 };
 
-                let (
+                let ((
                     tap_dance_count,
                     combo_count,
                     key_override_count,
                     reported_alt_repeat_count,
                     dynamic_feature_bits,
-                ) = if vial_protocol >= 4 {
+                ), action_evidence) = if vial_protocol >= 4 {
                     progress("Reading dynamic feature counts…")?;
-                    match dev_conn.get_dynamic_entry_counts() {
-                        Ok(counts) => counts,
+                    match dev_conn.get_dynamic_entry_report() {
+                        Ok(report) => report,
                         Err(e) => {
                             log::warn!("get_dynamic_entry_counts: {e}");
-                            (0, 0, 0, 0, 0)
+                            ((0, 0, 0, 0, 0), Default::default())
                         }
                     }
                 } else {
-                    (0, 0, 0, 0, 0)
+                    ((0, 0, 0, 0, 0), Default::default())
                 };
                 let vial_features = VialFeatureSupport {
+                    action_firmware: if rmk_native_capabilities.version != 0 {
+                        crate::action_support::FirmwareFamily::Rmk
+                    } else if action_evidence.reports_qmk() {
+                        crate::action_support::FirmwareFamily::Qmk
+                    } else {
+                        crate::action_support::FirmwareFamily::Unknown
+                    },
+                    action_evidence,
                     universal_macros: rmk_native_capabilities.universal_macros,
                     caps_word: dynamic_feature_bits & (1 << 0) != 0,
                     layer_lock: dynamic_feature_bits & (1 << 1) != 0,
@@ -1508,8 +1514,9 @@ impl EntropyApp {
                                 options,
                             )) => {
                                 entries.push(KeyOverrideEntry {
-                                    trigger,
-                                    replacement,
+                                    trigger: trigger.into(),
+                                    replacement: replacement.into(),
+                                    native: None,
                                     layers,
                                     trigger_mods,
                                     negative_mod_mask,
@@ -1623,6 +1630,7 @@ impl EntropyApp {
                 let about_info = DeviceAboutInfo {
                     manufacturer,
                     product: dev.name.clone(),
+                    definition_product_name: None,
                     vendor_id: dev.vendor_id,
                     product_id: dev.product_id,
                     path: dev.path.clone(),
@@ -1700,7 +1708,7 @@ impl EntropyApp {
                 })
             })();
 
-            crate::connect_timing::event(&format!("worker.done elapsed_us={} ok={}",timing_started.elapsed().as_micros(),result.is_ok()));
+            let result = result.and_then(ConnectResult::require_live_transport);
             let _ = tx.send(ConnectTaskMessage::Done(Box::new(result)));
         });
     }

@@ -183,7 +183,17 @@ impl RynkSession {
         Ok(())
     }
 
-    pub(crate) fn set_key_override(&self, idx: u8, entry: &KeyOverrideEntry) -> Result<()> {
+    pub(crate) fn get_key_override_entry(&self, idx: u8) -> Result<KeyOverrideEntry> {
+        let config = self.link.request::<command::GetFork>(idx)?;
+        Ok(dynamic::key_override_entry(&config).0)
+    }
+
+    pub(crate) fn preflight_key_override(&self, idx: u8, entry: &KeyOverrideEntry) -> Result<()> {
+        self.key_override_config(idx, entry).map(|_| ())
+    }
+
+    fn key_override_config(&self, idx: u8, entry: &KeyOverrideEntry) -> Result<Fork> {
+        if idx >= self.capabilities().max_forks { bail!("Key Override slot is outside native Fork capacity"); }
         let config = dynamic::fork(entry)?;
         let magic_keycodes = self.magic_keycodes();
         for action in [
@@ -193,6 +203,11 @@ impl RynkSession {
         ] {
             keycode::check_magic_action(action, magic_keycodes)?;
         }
+        Ok(config)
+    }
+
+    pub(crate) fn set_key_override(&self, idx: u8, entry: &KeyOverrideEntry) -> Result<()> {
+        let config = self.key_override_config(idx, entry)?;
         self.link
             .request::<command::SetFork>(SetForkRequest { index: idx, config })?;
         Ok(())
@@ -763,6 +778,50 @@ mod tests {
     }
 
     #[test]
+    fn native_override_get_edit_set_readback_preserves_the_full_fork() {
+        let mut stored = Stored::new(1, 2, 3);
+        stored.capabilities.max_forks = 1;
+        let mut source = Fork::new(
+            KeyAction::TapHold(Action::User(180), Action::LayerOn(1), 7),
+            KeyAction::TapHold(Action::User(181), Action::LayerOn(2), 9),
+            KeyAction::Morse(2), Default::default(), Default::default(), Default::default(), true,
+        );
+        source.layers = 0x1234_5678;
+        source.match_any.leds = source.match_any.leds.with_caps_lock(true);
+        source.options = rmk_types_rynk::fork::ForkOptions::from_bits(source.options.into_bits() | 0x40);
+        stored.forks = vec![source];
+        let (session, state) = session("native-override-lossless", stored);
+        let device = DeviceSession::from(session);
+        let mut entry = device.get_key_override_entry(0).unwrap();
+        assert!(state.lock().unwrap().writes().is_empty(), "GET must not mutate native state");
+        entry.replacement = KeyBinding::Rynk(KeyAction::TapHold(Action::User(182), Action::LayerOn(1), 11));
+        device.preflight_key_override(0, &entry).unwrap();
+        assert!(state.lock().unwrap().writes().is_empty(), "preflight must not write");
+        device.set_key_override(0, &entry).unwrap();
+        let readback = device.get_key_override_entry(0).unwrap();
+        let expected = Fork { positive_output: keycode::binding_action(entry.replacement).unwrap(), ..source };
+        assert!(dynamic::identical_fork(&dynamic::fork(&readback).unwrap(), &expected));
+        let stored = state.lock().unwrap();
+        assert_eq!(stored.writes(), [Cmd::SetFork]);
+        assert!(dynamic::identical_fork(&stored.forks[0], &expected));
+    }
+
+    #[test]
+    fn native_override_preflight_checks_hidden_magic_before_set() {
+        let mut stored = Stored::new(1, 1, 1);
+        stored.capabilities.max_forks = 1;
+        stored.forks = vec![Fork::empty()];
+        let (session, state) = session("native-override-hidden-magic", stored);
+        let mut source = Fork::new(key(HidKeyCode::A), keycode::vial_keycode_action(0x701d).unwrap(),
+            key(HidKeyCode::B), Default::default(), Default::default(), Default::default(), false);
+        source.options = rmk_types_rynk::fork::ForkOptions::qmk_default();
+        let entry = dynamic::key_override_entry(&source).0;
+        assert!(session.preflight_key_override(0, &entry).is_err());
+        assert!(session.set_key_override(0, &entry).is_err());
+        assert!(state.lock().unwrap().writes().is_empty());
+    }
+
+    #[test]
     fn magic_key_writes_require_the_board_capability() {
         let mut legacy = Stored::new(1, 1, 1);
         legacy.keymap[0] = key(HidKeyCode::A);
@@ -1038,4 +1097,20 @@ mod tests {
         let halves = session.battery_halves().unwrap();
         assert_eq!((halves.left, halves.right), (Some(77), None));
     }
+
+    #[test]
+    fn rynk_universal_session_write_and_readback_preserve_native_user() {
+        let mut stored = Stored::new(1, 2, 1);
+        stored.macros = vec![vec![]];
+        stored.capabilities.max_macros = 1;
+        let (session, state) = session("universal-macro-roundtrip", stored);
+        let golden = [1, 5, 0x94, 0x7E, 0];
+        assert!(session.set_macro_buffer(&golden).unwrap().is_empty());
+        assert_eq!(state.lock().unwrap().macros[0], [MacroOp::Tap(Action::User(0x94))]);
+        let loaded = session.macro_buffer(16, 1).unwrap();
+        assert_eq!(&loaded[..golden.len()], &golden);
+        assert!(session.set_macro_buffer(&loaded).unwrap().is_empty());
+        assert_eq!(state.lock().unwrap().writes(), [Cmd::SetMacro], "unchanged readback must not issue another write");
+    }
+
 }

@@ -71,7 +71,7 @@ impl EntropyApp {
                 .is_some_and(crate::device::Device::supports_dedicated_display_settings);
             #[cfg(target_arch = "wasm32")]
             let known_display_device = false;
-            let show_display_item = display_menu_available(known_display_device);
+            let show_display_item = display_menu_available(known_display_device) || !self.qube_display_fields().is_empty();
             let layer_leds_available_for_menu = self.layer_led_settings.supported;
             let show_encoders_item = self.show_separate_encoder_visibility_settings(layout);
             let show_layout_options_item = !self.user_layout_option_indices(layout).is_empty();
@@ -99,7 +99,7 @@ impl EntropyApp {
             let deferred_rgb = false;
             let show_rgb_item = rgb_available_for_menu || deferred_rgb;
             let show_modules_item = (self.module_settings.supported || deferred_modules)
-                && !self.encoder_only_module_settings(layout);
+                && self.module_settings_route_available(layout);
             let show_touchpad_item = self.touchpad_settings.supported || deferred_touchpad;
             let show_bluetooth_item = self.bluetooth_settings.supported || deferred_bluetooth;
             let show_layer_leds_item = layer_leds_available_for_menu || deferred_layer_leds;

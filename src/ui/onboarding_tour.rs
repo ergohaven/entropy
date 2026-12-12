@@ -3,7 +3,7 @@ use super::*;
 impl EntropyApp {
     pub(super) fn start_onboarding_tour(&mut self, ctx: &egui::Context) {
         self.close_top_dropdowns(ctx);
-        self.keycode_picker.open = false;
+        self.keycode_picker.reset_picker_session();
         if self.layout.is_some() {
             self.main_menu_tab = MainMenuTab::Keyboard;
         }
@@ -25,7 +25,7 @@ impl EntropyApp {
             || self.layout.is_none()
             || self.unlock_open
             || self.vial_unlock_polling
-            || self.keycode_picker.open
+            || self.keycode_picker.is_open()
         {
             return;
         }
@@ -49,7 +49,7 @@ impl EntropyApp {
         if !self.tour_state.active || self.unlock_open || self.vial_unlock_polling {
             return;
         }
-        if self.keycode_picker.open {
+        if self.keycode_picker.is_open() {
             return;
         }
 

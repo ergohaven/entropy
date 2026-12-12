@@ -109,6 +109,16 @@ impl EntropyApp {
             if layer < 16 {
                 self.confirmed_firmware_layer_names |= 1u16 << layer;
             }
+            // Publish the same verified name to both existing caches. Default
+            // reconciliation reads layout.layer_names, not just self.layer_names;
+            // leaving it stale can restore an old label after a successful import.
+            let actual = crate::hid::HidDevice::normalized_qmk_setting_string(names[layer].trim());
+            if let Some(name) = self.layer_names.get_mut(layer) {
+                *name = actual.clone();
+            }
+            if let Some(name) = self.layout.as_mut().and_then(|l| l.layer_names.get_mut(layer)) {
+                *name = actual;
+            }
         }
         Vec::new()
     }
@@ -210,9 +220,13 @@ impl EntropyApp {
                 .is_some_and(|d| d.path == request.device.path
                     && d.instance_token == request.device.instance_token
                     && d.permits_hid_target(&request.device)), layer_name_write_error(self.app_settings.language, "device changed"));
-            let hid = self.hid_device.as_ref().ok_or_else(|| anyhow::anyhow!(layer_name_write_error(self.app_settings.language, "device is disconnected")))?;
+            let hid = self.hid_device.as_ref().ok_or_else(|| {
+                anyhow::anyhow!(layer_name_write_error(self.app_settings.language, "device is disconnected"))
+            })?;
             let actual = hid.get_qmk_setting_string(200 + request.layer as u16)
-                .map_err(|error| anyhow::anyhow!(layer_name_write_error(self.app_settings.language, &error.to_string())))?;
+                .map_err(|error| {
+                    anyhow::anyhow!(layer_name_write_error(self.app_settings.language, &error.to_string()))
+                })?;
             if request.layer < 16 { self.confirmed_firmware_layer_names |= 1u16 << request.layer; }
             if let Some(name) = self.layer_names.get_mut(request.layer) { *name = actual.clone(); }
             if let Some(name) = self.layout.as_mut().and_then(|l| l.layer_names.get_mut(request.layer)) {
@@ -323,9 +337,14 @@ fn battery_refresh_delay(battery: Option<crate::hid::BatteryHalves>) -> std::tim
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub(super) enum VialHidOperation {
-    ResidentExportPreparation { source: super::entlayout::ResidentPreparationSource, deadline: std::time::Instant },
+    ResidentExportPreparation {
+        source: super::entlayout::ResidentPreparationSource,
+        deadline: std::time::Instant,
+        import_backup: bool,
+    },
     UniversalGeometryWrite(UniversalGeometryWrite),
-    Sm62Fps { q: [u8;32], cancel: std::sync::Arc<std::sync::atomic::AtomicBool> },
+    Sm62Fps { q: [u8;32], cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
     LayerNameWrite(LayerNameWrite),
     UnlockStart,
     UnlockPoll,
@@ -357,6 +376,8 @@ pub(super) enum VialHidOperation {
     MacroWrite {
         macros: Vec<Vec<u8>>,
         revision: u64,
+        capabilities: crate::action_support::Capabilities,
+        macro_capabilities: crate::action_support::MacroCapabilities,
     },
     BackgroundUpload {
         path: std::path::PathBuf,
@@ -489,9 +510,13 @@ fn run_vial_hid_operation_with_progress(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<VialHidOutcome> {
     match operation {
-        VialHidOperation::ResidentExportPreparation { source, deadline } => {
-            super::entlayout::prepare_gui_resident_document(hid, source, deadline, cancel)
-                .map(VialHidOutcome::ResidentExportPrepared)
+        VialHidOperation::ResidentExportPreparation { source, deadline, import_backup } => {
+            let prepare = || super::entlayout::prepare_gui_resident_document(hid, source, deadline, cancel);
+            let output = if import_backup { hid.shared_output() } else { None };
+            match output {
+                Some(output) => output.with_host_output_paused(prepare),
+                None => prepare(),
+            }.map(VialHidOutcome::ResidentExportPrepared)
         }
         VialHidOperation::UniversalGeometryWrite(request) => {
             let hid = hid.require_vial()?;
@@ -561,8 +586,28 @@ fn run_vial_hid_operation_with_progress(
         } => hid
             .set_encoder(layer as u8, encoder_index, direction, keycode)
             .map(|()| VialHidOutcome::EncoderWritten),
-        VialHidOperation::MacroWrite { macros, .. } => {
+        VialHidOperation::MacroWrite { macros,
+            capabilities,
+            macro_capabilities,
+            .. } => {
             let size = hid.get_macro_buffer_size()?;
+            // Compare with GET from this exact serialized owner, not the dirty
+            // editor. Approve the complete buffer before the first SET.
+            let count = hid.get_macro_count()?;
+            let previous = hid.get_macro_buffer(size, count)?;
+            let previous = crate::hid::HidDevice::parse_macros(&previous, count);
+            for (index, bytes) in macros.iter().enumerate() {
+                if index >= usize::from(count) && !bytes.is_empty() {
+                    anyhow::bail!("Macro slot exceeds the device's reported capacity");
+                }
+                super::action_admission::check_macro_assignments_with_policy(
+                    capabilities,
+                    macro_capabilities,
+                    bytes,
+                    previous.get(index).map(Vec::as_slice),
+                )
+                .map_err(anyhow::Error::msg)?;
+            }
             // The size read here may be the first the editor learns: an
             // overflow comes back with it instead of as a failed write.
             let buffer = match hid.encode_macros(&macros, size) {
@@ -629,7 +674,8 @@ fn run_vial_hid_operation_with_progress(
         VialHidOperation::ConsoleExport {
             device, deadline, ..
         } => Ok(VialHidOutcome::ConsoleExported(
-            super::headless_export::export_lent_keyboard(hid.require_vial()?, device, deadline, cancel),
+            super::headless_export::export_lent_keyboard(hid.require_vial()?, device, deadline, cancel,
+            ),
         )),
     }
 }
@@ -825,9 +871,14 @@ impl EntropyApp {
         // the worker. Compatibility fallbacks cannot confirm uncertain data.
         let operation = match operation {
             VialHidOperation::Deferred(request) if
-                request.layer().is_some_and(|layer| self.deferred_device_load.import_layer_unconfirmed(layer))
-                || request.section().is_some_and(|section| self.deferred_device_load.import_section_unconfirmed(section)) => {
-                VialHidOperation::Deferred(super::device_deferred_load::DeferredLoadRequest::Recovery(Box::new(request)))
+                request.layer().is_some_and(|layer| {
+                    self.deferred_device_load.import_layer_unconfirmed(layer)
+                })
+                || request.section().is_some_and(|section| {
+                    self.deferred_device_load.import_section_unconfirmed(section)
+                }) => {
+                VialHidOperation::Deferred(super::device_deferred_load::DeferredLoadRequest::Recovery(Box::new(request)),
+                )
             }
             operation => operation,
         };
@@ -976,7 +1027,7 @@ impl EntropyApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn maybe_start_macro_write(&mut self, ctx: &egui::Context) {
         if !self.keycode_picker.macros_dirty
-            || self.keycode_picker.open
+            || self.keycode_picker.is_open()
             || self.hid_write_task_active()
             || self.keycode_picker.macro_attempted_revision
                 == Some(self.keycode_picker.macro_edit_revision)
@@ -1013,6 +1064,8 @@ impl EntropyApp {
         let operation = VialHidOperation::MacroWrite {
             macros: self.keycode_picker.macro_texts.clone(),
             revision,
+            capabilities: self.keycode_picker.action_capabilities(),
+            macro_capabilities: self.keycode_picker.macro_capabilities(),
         };
         match self.start_vial_hid_operation(ctx, operation) {
             VialHidTaskStart::Started => {
@@ -1113,7 +1166,9 @@ impl EntropyApp {
 
         self.hid_device = result.hid_device;
         match result.outcome {
-            Ok(VialHidOutcome::ResidentExportPrepared(json)) => self.finish_gui_entlayout_preparation(json),
+            Ok(VialHidOutcome::ResidentExportPrepared(json)) => {
+                self.finish_gui_entlayout_preparation(json)
+            }
             // The UI already shows the latest choice. An older completion must
             // never replace a newer pending edit.
             Ok(VialHidOutcome::UniversalGeometryWritten) => {}
@@ -1681,8 +1736,10 @@ impl EntropyApp {
             VialHidOperation::UniversalGeometryWrite(_) => {
                 self.status_msg = format!("Universal Symbols: {error}");
             }
-            VialHidOperation::ResidentExportPreparation { .. } => self.fail_gui_entlayout_preparation(error),
-            VialHidOperation::Sm62Fps { .. } => {}, // Session already recorded its terminal error above.
+            VialHidOperation::ResidentExportPreparation { .. } => {
+                self.fail_gui_entlayout_preparation(error)
+            }
+            VialHidOperation::Sm62Fps { .. } => {} // Session already recorded its terminal error above.
             VialHidOperation::UnlockStart => self.fail_vial_unlock_start(error),
             VialHidOperation::LayerNameWrite(_) => {
                 self.status_msg = layer_name_write_error(self.app_settings.language, &error);
@@ -2262,10 +2319,12 @@ mod tests {
         let mut app=EntropyApp::new_inert_for_test();
         let (hid,recorder)=crate::hid::HidDevice::test_device();
         let shared=hid.shared_output().unwrap().for_host_bridge_with_sm62(
-            crate::qmk_hid_host::HostDataMode::default(),false,true);
+            crate::qmk_hid_host::HostDataMode::default(),false,true,
+        );
         let (other,_)=crate::hid::HidDevice::test_device();
         let other_output=other.shared_output().unwrap().for_host_bridge_with_sm62(
-            crate::qmk_hid_host::HostDataMode::default(),false,true);
+            crate::qmk_hid_host::HostDataMode::default(),false,true,
+        );
         // Wire boundary: while a physical unlock is pending, real QMK VIA
         // echoes/gates E6 instead of returning its expected 5A event header.
         let state=std::sync::Arc::new(std::sync::Mutex::new((false,false,0u8)));
@@ -2273,13 +2332,13 @@ mod tests {
         recorder.respond_by(move |r| {
             let mut s=firmware.lock().unwrap();let mut out=[0u8;32];
             match r[..2] {
-                [0xfe,5]=>{out.fill(255);out[..4].copy_from_slice(&[s.0 as u8,s.1 as u8,0,0]);},
-                [0xfe,6]=>{s.1=true;},
-                [0xfe,7]=>{s.2+=1;if s.2==3{s.0=true;s.1=false;}out[..3].copy_from_slice(&[s.0 as u8,s.1 as u8,3-s.2]);},
+                [0xfe,5]=>{out.fill(255);out[..4].copy_from_slice(&[s.0 as u8,s.1 as u8,0,0]);}
+                [0xfe,6]=>{s.1=true;}
+                [0xfe,7]=>{s.2+=1;if s.2==3{s.0=true;s.1=false;}out[..3].copy_from_slice(&[s.0 as u8,s.1 as u8,3-s.2]);}
                 [0xe6,8]=>{
                     if s.1{return Some(Err("HID timeout: firmware gates E6 during unlock".into()));}
                     out[..3].copy_from_slice(&[0xe6,8,0x5a]);
-                },
+                }
                 _=>return None,
             }
             Some(Ok(out))
@@ -2313,7 +2372,8 @@ mod tests {
         for fail_start in [false,true] {
             let ctx=egui::Context::default();let mut app=EntropyApp::new_inert_for_test();
             let (hid,recorder)=crate::hid::HidDevice::test_device();
-            let shared=hid.shared_output().unwrap().for_host_bridge_with_sm62(crate::qmk_hid_host::HostDataMode::default(),false,true);
+            let shared=hid.shared_output().unwrap().for_host_bridge_with_sm62(crate::qmk_hid_host::HostDataMode::default(),false,true,
+            );
             recorder.respond_by(move |r| {
                 if r[..2]==[0xfe,5] {let mut a=[255;32];a[..4].copy_from_slice(&[0,0,0,0]);return Some(Ok(a));}
                 if r[..2]==[0xfe,6]&&fail_start{return Some(Err("HID device disconnected".into()));}
@@ -2388,6 +2448,8 @@ mod tests {
             VialHidOperation::MacroWrite {
                 macros: vec![b"ab".to_vec(), Vec::new()],
                 revision: 1,
+                capabilities: Default::default(),
+                macro_capabilities: Default::default(),
             },
         ];
         for operation in operations {
@@ -2408,6 +2470,8 @@ mod tests {
             let operation = VialHidOperation::MacroWrite {
                 macros: vec!["a\u{416}".as_bytes().to_vec()],
                 revision: 0,
+                capabilities: Default::default(),
+                macro_capabilities: Default::default(),
             };
             let (sender, receiver) = std::sync::mpsc::channel();
             app.vial_hid_task = Some(VialHidTask {

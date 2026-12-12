@@ -2,6 +2,18 @@ name: Build
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to build
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - linux
+          - windows
+          - macos-arm64
+          - macos-x86_64
   push:
     branches: [main]
   pull_request:
@@ -26,32 +38,29 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
+  plan:
+    name: Select build platform
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: select
+        env:
+          BUILD_PLATFORM: ${{ inputs.platform || 'all' }}
+        run: python3 .github/scripts/build_matrix.py --platform "$BUILD_PLATFORM"
+
   build:
     name: Build (${{ matrix.os }})
+    needs: plan
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            kind: linux
-            artifact: entropy-linux
-            binary: dist/test/*.AppImage
-          - os: windows-latest
-            kind: windows
-            artifact: entropy-windows
-            binary: target/release/entropy.exe
-          - os: macos-15
-            kind: macos
-            artifact: entropy-macos-arm64
-            binary: dist/macos/*.app.zip
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            kind: macos
-            artifact: entropy-macos-x86_64
-            binary: dist/macos/*.app.zip
-            target: x86_64-apple-darwin
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@v7

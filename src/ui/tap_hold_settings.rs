@@ -322,25 +322,12 @@ impl EntropyApp {
         let dark = ui.visuals().dark_mode;
         let hid_ready = self.qmk_setting_transport_available();
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::TapHoldOneShotTitle))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(
-                        lang,
-                        crate::i18n::Key::TapHoldOneShotDescription,
-                    ))
-                    .size(13.0)
-                    .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::TapHoldOneShotTitle),
+            crate::i18n::tr(lang, crate::i18n::Key::TapHoldOneShotDescription),
+            |ui| {
                 if !self.tap_hold_settings.supported && !self.one_shot_settings.supported {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -405,8 +392,8 @@ impl EntropyApp {
                         list.track_hovered,
                     );
                 }
-            });
-        });
+            },
+        );
     }
 
     fn tap_hold_one_shot_row_count(&self) -> usize {

@@ -8,6 +8,7 @@ impl EntropyApp {
         {
             self.flush_pending_text_expander_settings();
             self.text_expander_rule_editor = None;
+            self.text_expander_emoji_target = None;
             self.text_expander_rule_editor_focus_pending = false;
         }
     }
@@ -18,49 +19,24 @@ impl EntropyApp {
         content_rect: egui::Rect,
     ) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         #[cfg(target_os = "linux")]
         self.poll_text_expander_probe(ui.ctx());
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(metrics.value(18.0));
-                ui.label(
-                    RichText::new(crate::i18n::tr_catalog(lang, "text_expander.title"))
-                        .size(metrics.value(18.0))
-                        .strong(),
-                );
-                ui.add_space(metrics.value(6.0));
-                ui.add_sized(
-                    Vec2::new(metrics.settings_content_width(), metrics.value(34.0)),
-                    egui::Label::new(
-                        RichText::new(crate::i18n::tr_catalog(lang, "text_expander.description"))
-                            .size(metrics.value(13.0))
-                            .color(app_muted_text(dark)),
-                    )
-                    .wrap()
-                    .halign(egui::Align::Center),
-                );
-                ui.add_sized(
-                    Vec2::new(metrics.settings_content_width(), metrics.value(28.0)),
-                    egui::Label::new(
-                        RichText::new(crate::i18n::tr_catalog(lang, "text_expander.quick_help"))
-                            .size(metrics.value(11.5))
-                            .color(app_muted_text(dark)),
-                    )
-                    .wrap()
-                    .halign(egui::Align::Center),
-                );
-                ui.add_space(metrics.value(10.0));
-
-                let rule_row_count = self.app_settings.text_expansion_rules.len().max(1);
-                let row_count = text_expander_setup_row_count() + 4 + rule_row_count;
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr_catalog(lang, "text_expander.title"),
+            crate::i18n::tr_catalog(lang, "text_expander.description"),
+            |ui| {
+                let row_count = text_expander_page_rows(
+                    self.app_settings.text_expansion_rules.len(),
+                ).len();
                 let list = allocate_adaptive_settings_list_viewport(
                     ui,
                     "text_expander_settings",
                     metrics,
                     row_count,
-                    metrics.value(44.0),
+                    settings_action_bar_reserve(metrics, metrics.size(160.0, 34.0)),
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
                     ui.set_clip_rect(list.viewport);
@@ -86,7 +62,7 @@ impl EntropyApp {
                     );
                 }
 
-                let button_size = metrics.size(126.0, 34.0);
+                let button_size = metrics.size(160.0, 34.0);
                 let button_gap = metrics.value(10.0);
                 let actions_rect = fixed_settings_action_bar_rect(
                     list.viewport,
@@ -141,8 +117,8 @@ impl EntropyApp {
                         }
                     });
                 });
-            });
-        });
+            },
+        );
         self.draw_text_expander_rule_editor(ui.ctx(), metrics);
         #[cfg(target_os = "linux")]
         self.draw_text_expander_ibus_modal(ui.ctx(), metrics);
@@ -166,7 +142,13 @@ impl EntropyApp {
         let viewport = ctx.content_rect().size();
         let size = metrics.size(520.0, 370.0).min(viewport - Vec2::splat(32.0));
         let width = (size.x - metrics.value(42.0)).max(metrics.value(220.0));
-        let replacement_height = (size.y - metrics.value(152.0)).max(metrics.value(100.0));
+        let replacement_height = (size.y - metrics.value(168.0)).max(metrics.value(100.0));
+        let popup_id = egui::Id::unique(("text_expander_rule_editor_emoji_popup", idx));
+        if focus_pending {
+            self.text_expander_emoji_target = None;
+            egui::Popup::close_id(ctx, popup_id);
+        }
+        let emoji_popup_was_open = egui::Popup::is_id_open(ctx, popup_id);
         let mut open = true;
         let mut done = false;
         crate::ui_style::centered_modal_window(
@@ -195,22 +177,24 @@ impl EntropyApp {
                 trigger.request_focus();
             }
             ui.add_space(metrics.value(12.0));
-            ui.label(crate::i18n::tr_catalog(
-                lang,
-                "text_expander.replacement_label",
-            ));
-            ui.add_space(metrics.value(4.0));
-            let replacement = crate::ui_style::modern_multiline_text_field_sized(
+            super::text_expander_emoji::emoji_multiline_editor(
                 ui,
-                ui.make_persistent_id(("text_expander_replacement", idx)),
+                super::text_expander_emoji::EmojiEditorConfig {
+                    id: ui.make_persistent_id(("text_expander_replacement", idx)),
+                    popup_id,
+                    context: idx,
+                    label: crate::i18n::tr_catalog(lang, "text_expander.replacement_label"),
+                    hint: crate::i18n::tr_catalog(lang, "text_expander.replacement_hint"),
+                    size: egui::vec2(width, replacement_height),
+                    char_limit: 480,
+                    focus: focus_pending && focus_field == TextExpanderRuleField::Replacement,
+                    language: lang,
+                },
                 &mut rule.replacement,
-                egui::vec2(width, replacement_height),
-                crate::i18n::tr_catalog(lang, "text_expander.replacement_hint"),
-                480,
+                &mut self.text_expander_emoji_search,
+                &mut self.text_expander_emoji_group,
+                &mut self.text_expander_emoji_target,
             );
-            if focus_pending && focus_field == TextExpanderRuleField::Replacement {
-                replacement.request_focus();
-            }
             ui.add_space(metrics.value(14.0));
             ui.vertical_centered(|ui| {
                 done = crate::ui_style::modern_button(
@@ -227,12 +211,20 @@ impl EntropyApp {
             self.app_settings.text_expansion_rules[idx] = rule;
             self.queue_text_expander_settings_save();
         }
-        let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        let escape_pressed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        if escape_pressed && emoji_popup_was_open {
+            egui::Popup::close_id(ctx, popup_id);
+            self.text_expander_emoji_target = None;
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
+        let escape = escape_pressed && !emoji_popup_was_open;
         if !open || done || escape {
             if escape {
                 ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             }
             self.flush_pending_text_expander_settings();
+            egui::Popup::close_id(ctx, popup_id);
+            self.text_expander_emoji_target = None;
             self.text_expander_rule_editor = None;
         }
     }
@@ -247,7 +239,7 @@ impl EntropyApp {
         lang: crate::i18n::Language,
         suppress_tooltips: bool,
     ) {
-        let button_size = metrics.size(148.0, 30.0);
+        let button_size = egui::vec2(metrics.value(148.0), metrics.settings_control_height());
         #[cfg(target_os = "linux")]
         let registration = self.ibus_registration.get();
         #[cfg(target_os = "linux")]
@@ -258,7 +250,7 @@ impl EntropyApp {
         #[cfg(target_os = "linux")]
         let setup_running = self.linux_setup_task.is_some() || self.pending_ibus_reload.is_some();
         #[cfg(target_os = "linux")]
-        let delete_size = metrics.size(78.0, 30.0);
+        let delete_size = egui::vec2(metrics.value(78.0), metrics.settings_control_height());
         #[cfg(target_os = "linux")]
         let button_gap = metrics.value(8.0);
         #[cfg(target_os = "linux")]
@@ -350,8 +342,8 @@ impl EntropyApp {
         );
     }
 
-    /// The rows above the Text Expander switch, by index: the backend and, on
-    /// Linux, where Text Expander stands and GNOME's input sources.
+    /// Existing platform integration rows; the page inventory owns their order.
+    /// Backend actions, Linux input status and GNOME sources retain their paths.
     #[cfg(not(target_os = "windows"))]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_text_expander_setup_row(
@@ -470,12 +462,8 @@ impl EntropyApp {
             probe.and_then(|probe| probe.kwin_runs_ibus),
             crate::linux_text_expander::nixos() && !registration.system,
         );
-        let color = if matches!(state, TextExpanderSetupState::Active(_)) {
-            app_accent()
-        } else {
-            ui.visuals().text_color()
-        };
-        let steps_size = metrics.size(78.0, 30.0);
+        let color = crate::ui_style::muted_text(ui.visuals().dark_mode);
+        let steps_size = egui::vec2(metrics.value(78.0), metrics.settings_control_height());
         crate::ui_style::settings_list_row_with_tooltip(
             ui,
             content_width,
@@ -528,8 +516,8 @@ impl EntropyApp {
         let probe = self.current_text_expander_probe();
         let busy = self.linux_setup_task.is_some() || self.pending_ibus_reload.is_some();
         let buttons = gnome_sources_buttons(probe.as_ref(), busy);
-        let button_size = metrics.size(120.0, 30.0);
-        let restore_size = metrics.size(90.0, 30.0);
+        let button_size = egui::vec2(metrics.value(120.0), metrics.settings_control_height());
+        let restore_size = egui::vec2(metrics.value(90.0), metrics.settings_control_height());
         let gap = metrics.value(8.0);
         crate::ui_style::settings_list_row_with_tooltip(
             ui,
@@ -586,9 +574,9 @@ impl EntropyApp {
             return;
         };
         let lang = self.app_settings.language;
-        let viewport = ctx.content_rect().size();
-        let size = metrics.size(540.0, 380.0).min(viewport - Vec2::splat(32.0));
-        let width = (size.x - metrics.value(42.0)).max(metrics.value(220.0));
+        let available = (ctx.content_rect().size() - metrics.size(48.0, 80.0))
+            .max(egui::vec2(1.0, 1.0));
+        let size = metrics.size(540.0, 380.0).min(available);
         let title = match modal {
             TextExpanderIbusModal::Steps => "text_expander.steps_title",
             TextExpanderIbusModal::UseGnomeSources => "text_expander.gnome_sources_confirm_title",
@@ -605,106 +593,71 @@ impl EntropyApp {
         )
         .movable(false)
         .show(ctx, |ui| {
-            ui.set_width(width);
-            let paragraph = |ui: &mut egui::Ui, key: &'static str| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(crate::i18n::tr_catalog(lang, key)).size(metrics.value(12.5)),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(metrics.value(8.0));
-            };
-            match modal {
-                TextExpanderIbusModal::Steps => {
-                    let registration = self.ibus_registration.get();
-                    let desktop = self
-                        .current_text_expander_probe()
-                        .map_or_else(crate::linux_text_expander::linux_desktop, |probe| {
-                            probe.desktop
-                        });
-                    let nixos = crate::linux_text_expander::nixos() && !registration.system;
-                    for (number, key) in text_expander_setup_steps(desktop, nixos)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        ui.horizontal_top(|ui| {
-                            ui.label(
-                                RichText::new(format!("{}.", number + 1)).size(metrics.value(12.5)),
-                            );
-                            ui.vertical(|ui| paragraph(ui, key));
+            ui.set_min_size(size);
+            let rect = ui.max_rect();
+            let button_height = metrics.settings_control_height();
+            let body = egui::Rect::from_min_max(
+                rect.min + metrics.size(14.0, 12.0),
+                egui::pos2(rect.right() - metrics.value(14.0),
+                    rect.bottom() - button_height - metrics.value(24.0)),
+            );
+            crate::ui_style::modal_scroll_content(ui, body, "text_expander_setup_body", |ui| {
+                match modal {
+                    TextExpanderIbusModal::Steps => {
+                        let registration = self.ibus_registration.get();
+                        let desktop = self.current_text_expander_probe()
+                            .map_or_else(crate::linux_text_expander::linux_desktop, |probe| probe.desktop);
+                        let nixos = crate::linux_text_expander::nixos() && !registration.system;
+                        draw_text_expander_setup_instructions(ui, metrics, lang, desktop, nixos);
+                    }
+                    TextExpanderIbusModal::UseGnomeSources => {
+                        ui.add(egui::Label::new(RichText::new(crate::i18n::tr_catalog(
+                            lang, "text_expander.gnome_sources_confirm_body"))
+                            .size(metrics.value(12.5)).line_height(Some(metrics.value(20.0)))).wrap());
+                    }
+                }
+            });
+            let footer = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - button_height - metrics.value(8.0)),
+                egui::pos2(rect.right(), rect.bottom() - metrics.value(8.0)),
+            );
+            crate::ui_style::allocate_ui_at_rect(ui, footer, |ui| {
+                match modal {
+                    TextExpanderIbusModal::Steps => {
+                        ui.vertical_centered(|ui| {
+                            close = crate::ui_style::modern_button(
+                                ui, crate::i18n::tr_catalog(lang, "common.close"),
+                                egui::vec2(metrics.value(108.0), button_height), true,
+                            ).clicked();
                         });
                     }
-                    if desktop == crate::linux_text_expander::LinuxDesktop::Gnome {
-                        paragraph(ui, "text_expander.steps_gnome_fallback");
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(GNOME_SOURCES_FALLBACK_COMMAND)
-                                        .monospace()
-                                        .size(metrics.value(11.0)),
-                                )
-                                .wrap(),
-                            );
+                    TextExpanderIbusModal::UseGnomeSources => {
+                        // Recheck the real session before enabling confirmation.
+                        let blocked = gnome_sources_buttons(
+                            self.current_text_expander_probe().as_ref(),
+                            self.linux_setup_task.is_some() || self.pending_ibus_reload.is_some(),
+                        ).use_blocked;
+                        let button_size = egui::vec2(metrics.value(190.0), button_height);
+                        let cancel_size = egui::vec2(metrics.value(108.0), button_height);
+                        let gap = metrics.value(10.0);
+                        let actions = egui::Rect::from_center_size(footer.center(),
+                            egui::vec2(cancel_size.x + gap + button_size.x, button_height));
+                        crate::ui_style::allocate_ui_at_rect(ui, actions, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                close = crate::ui_style::modern_button(
+                                    ui, crate::i18n::tr_catalog(lang, "unlock.cancel"), cancel_size, true,
+                                ).clicked();
+                                confirmed = crate::ui_style::modern_button(
+                                    ui, crate::i18n::tr_catalog(lang, "text_expander.gnome_sources_confirm_button"),
+                                    button_size, blocked.is_none(),
+                                ).on_hover_text(crate::i18n::tr_catalog(lang,
+                                    blocked.unwrap_or("text_expander.gnome_sources_tooltip"))).clicked();
+                            });
                         });
-                        if crate::ui_style::modern_button(
-                            ui,
-                            crate::i18n::tr_catalog(lang, "text_expander.steps_copy"),
-                            metrics.size(108.0, 30.0),
-                            true,
-                        )
-                        .clicked()
-                        {
-                            ui.ctx()
-                                .copy_text(GNOME_SOURCES_FALLBACK_COMMAND.to_owned());
-                        }
                     }
-                    ui.add_space(metrics.value(10.0));
-                    ui.vertical_centered(|ui| {
-                        close = crate::ui_style::modern_button(
-                            ui,
-                            crate::i18n::tr_catalog(lang, "common.close"),
-                            metrics.size(108.0, 32.0),
-                            true,
-                        )
-                        .clicked();
-                    });
                 }
-                TextExpanderIbusModal::UseGnomeSources => {
-                    paragraph(ui, "text_expander.gnome_sources_confirm_body");
-                    // The page behind stays usable, so what was true when the
-                    // dialog opened is checked again before anything changes.
-                    let blocked = gnome_sources_buttons(
-                        self.current_text_expander_probe().as_ref(),
-                        self.linux_setup_task.is_some() || self.pending_ibus_reload.is_some(),
-                    )
-                    .use_blocked;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = metrics.value(10.0);
-                        confirmed = crate::ui_style::modern_button(
-                            ui,
-                            crate::i18n::tr_catalog(
-                                lang,
-                                "text_expander.gnome_sources_confirm_button",
-                            ),
-                            metrics.size(190.0, 32.0),
-                            blocked.is_none(),
-                        )
-                        .on_hover_text(crate::i18n::tr_catalog(
-                            lang,
-                            blocked.unwrap_or("text_expander.gnome_sources_tooltip"),
-                        ))
-                        .clicked();
-                        close = crate::ui_style::modern_button(
-                            ui,
-                            crate::i18n::tr_catalog(lang, "unlock.cancel"),
-                            metrics.size(108.0, 32.0),
-                            true,
-                        )
-                        .clicked();
-                    });
-                }
-            }
+            });
         });
 
         if confirmed {
@@ -718,6 +671,120 @@ impl EntropyApp {
             self.text_expander_ibus_modal = None;
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn draw_text_expander_setup_instructions(
+    ui: &mut egui::Ui,
+    metrics: crate::ui_style::ResponsiveMetrics,
+    lang: crate::i18n::Language,
+    desktop: crate::linux_text_expander::LinuxDesktop,
+    nixos_unregistered: bool,
+) {
+    use crate::linux_text_expander::LinuxDesktop;
+    let tr = |key| crate::i18n::tr_catalog(lang, key);
+    let muted = crate::ui_style::muted_text(ui.visuals().dark_mode);
+    let paragraph = |ui: &mut egui::Ui, key| {
+        ui.add(egui::Label::new(RichText::new(tr(key))
+            .size(metrics.value(12.5)).line_height(Some(metrics.value(19.0)))).wrap());
+        ui.add_space(metrics.value(8.0));
+    };
+    if nixos_unregistered {
+        ui.add(egui::Label::new(RichText::new("NixOS").size(metrics.value(14.0)).strong()).wrap());
+        paragraph(ui, "text_expander.steps_nixos");
+        ui.add_space(metrics.value(8.0));
+    }
+    let mut number = 0;
+    for key in text_expander_setup_steps(desktop, false) {
+        let title = match key {
+            "text_expander.steps_gnome_use" => "text_expander.step_add_sources",
+            "text_expander.steps_gnome_switch" => "text_expander.step_select_source",
+            "text_expander.steps_kde_virtual_keyboard" => "text_expander.step_enable_ibus",
+            "text_expander.steps_kde_variables" => "text_expander.step_check_environment",
+            "text_expander.steps_kde_system_layout" => "text_expander.step_system_layout",
+            "text_expander.steps_kde_add" => "text_expander.step_add_sources",
+            "text_expander.steps_kde_switch" => "text_expander.step_select_source",
+            "text_expander.steps_other_input_method" => "text_expander.step_enable_ibus",
+            "text_expander.steps_other_add" => "text_expander.step_add_sources",
+            // Alternatives and environment-specific notes are disclosed below.
+            _ => continue,
+        };
+        number += 1;
+        crate::ui_style::modal_instruction_step(ui, number, tr(title), tr(key));
+    }
+    match desktop {
+        LinuxDesktop::Gnome => {
+            egui::CollapsingHeader::new(RichText::new(tr("text_expander.manual_setup_title"))
+                .size(metrics.value(12.5)).color(muted))
+                .id_salt("text_expander_manual_setup").default_open(false)
+                .show(ui, |ui| paragraph(ui, "text_expander.steps_gnome_by_hand"));
+            ui.add_space(metrics.value(6.0));
+            egui::CollapsingHeader::new(RichText::new(tr("text_expander.terminal_fallback_title"))
+                .size(metrics.value(12.5)).color(muted))
+                .id_salt("text_expander_terminal_fallback").default_open(false)
+                .show(ui, |ui| {
+                    paragraph(ui, "text_expander.steps_gnome_fallback");
+                    ui.add(egui::Label::new(RichText::new(GNOME_SOURCES_FALLBACK_COMMAND)
+                        .monospace().size(metrics.value(11.0))
+                        .line_height(Some(metrics.value(17.0)))).wrap());
+                    ui.add_space(metrics.value(10.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::ui_style::modern_button(
+                            ui, tr("text_expander.copy_setup_command"),
+                            egui::vec2(metrics.value(144.0), metrics.settings_control_height()), true,
+                        ).clicked() {
+                            ui.ctx().copy_text(GNOME_SOURCES_FALLBACK_COMMAND.to_owned());
+                        }
+                    });
+                });
+        }
+        LinuxDesktop::KdeWayland | LinuxDesktop::Other => {}
+    }
+}
+
+/// Derived presentation inventory shared by viewport allocation and rendering.
+/// Rule indices remain storage indices; section rows never become saved state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextExpanderPageRow {
+    Group(&'static str),
+    Enabled,
+    ExcludedApplications,
+    Rule(usize),
+    EmptyRules,
+    RulesFolder,
+    ExtraFiles,
+    Setup(usize),
+}
+
+pub(super) fn text_expander_page_rows(rule_count: usize) -> Vec<TextExpanderPageRow> {
+    use TextExpanderPageRow::*;
+    let mut rows = vec![
+        Group("text_expander.behavior_group"),
+        Enabled,
+        ExcludedApplications,
+        Group("text_expander.rules_group"),
+    ];
+    if rule_count == 0 {
+        rows.push(EmptyRules);
+    } else {
+        rows.extend((0..rule_count).map(Rule));
+    }
+    rows.extend([
+        Group("text_expander.files_group"),
+        RulesFolder,
+        ExtraFiles,
+    ]);
+    let setup_count = text_expander_setup_row_count();
+    if setup_count > 0 {
+        rows.push(Group("text_expander.integration_group"));
+        rows.push(Setup(0));
+        // Put the editable input sources before the read-only runtime status.
+        rows.extend((2..setup_count).map(Setup));
+        if setup_count > 1 {
+            rows.push(Setup(1));
+        }
+    }
+    rows
 }
 
 /// How often the Text Expander page looks at the session again on its own.
@@ -735,8 +802,8 @@ const TEXT_EXPANDER_PROBE_TRUSTED: std::time::Duration = std::time::Duration::fr
 #[cfg(target_os = "linux")]
 const GNOME_SOURCES_FALLBACK_COMMAND: &str = "gsettings set org.gnome.desktop.input-sources sources \"[('ibus', 'entropy-universal-symbols-us'), ('ibus', 'entropy-universal-symbols-ru')]\"";
 
-/// Rows above the Text Expander switch: none on Windows, the backend
-/// elsewhere, plus on Linux the status and, on GNOME, its input sources.
+/// Platform integration rows: none on Windows, the backend elsewhere,
+/// plus on Linux the status and, on GNOME, its input sources.
 pub(super) fn text_expander_setup_row_count() -> usize {
     #[cfg(target_os = "linux")]
     {
@@ -1387,7 +1454,9 @@ mod rule_editor_tests {
                     },
                     |ui| {
                         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-                        let first_rule_row = text_expander_setup_row_count() + 4;
+                        let first_rule_row = text_expander_page_rows(app.app_settings.text_expansion_rules.len())
+                            .iter().position(|row| *row == TextExpanderPageRow::Rule(0))
+                            .expect("first rule is present in the page inventory");
                         app.draw_text_expander_editor_content(
                             ui,
                             first_rule_row..first_rule_row + 1,

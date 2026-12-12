@@ -115,6 +115,7 @@ pub(crate) enum BindingPlace {
     Key { layer: usize, key: usize },
     ComboOutput { index: usize },
     TapDance { index: usize, field: usize },
+    KeyOverride { index: usize, field: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +131,7 @@ pub(crate) fn upgrade_native_v1_bindings(
     layers: &mut [Vec<KeyBinding>],
     combos: &mut [ComboEntry],
     tap_dances: &mut [TapDanceEntry],
+    key_overrides: &mut [KeyOverrideEntry],
 ) -> Vec<ImportLoss> {
     let mut losses = Vec::new();
     let mut upgrade = |binding: &mut KeyBinding, place| {
@@ -162,6 +164,10 @@ pub(crate) fn upgrade_native_v1_bindings(
         for (field, binding) in fields.into_iter().enumerate() {
             upgrade(binding, BindingPlace::TapDance { index, field });
         }
+    }
+    for (index, entry) in key_overrides.iter_mut().enumerate() {
+        upgrade(&mut entry.trigger, BindingPlace::KeyOverride { index, field: 0 });
+        upgrade(&mut entry.replacement, BindingPlace::KeyOverride { index, field: 1 });
     }
     losses
 }
@@ -261,7 +267,7 @@ pub(crate) fn rynk_import_losses(
     }
     for (index, entry) in import.key_overrides.iter().enumerate() {
         if index >= capabilities.max_forks as usize {
-            if entry.trigger != 0 {
+            if !entry.trigger.is_no() || entry.native.is_some() {
                 losses.push(ImportLoss::Slot {
                     kind: SlotKind::KeyOverride,
                     index,
@@ -416,6 +422,7 @@ pub(crate) fn describe_place(
 ) -> String {
     let tr = |key, vars: &[(&str, &str)]| crate::i18n::tr_catalog_format(language, key, vars);
     match place {
+        BindingPlace::KeyOverride { index, field } => format!("{} {index}, {}: {detail}", crate::i18n::tr_catalog(language, "ui.key_overrides_title"), if field == 0 { "trigger" } else { "replacement" }),
         BindingPlace::Key { layer, key } => tr(
             "rynk_import.key",
             &[
@@ -743,7 +750,7 @@ mod tests {
             ..Default::default()
         }];
 
-        let losses = upgrade_native_v1_bindings(&mut layers, &mut combos, &mut tap_dances);
+        let losses = upgrade_native_v1_bindings(&mut layers, &mut combos, &mut tap_dances, &mut []);
         assert_eq!(layers[0][0], KeyBinding::Vial(0x04));
         assert_eq!(
             layers[0][1],
@@ -787,8 +794,8 @@ mod tests {
             ..Default::default()
         }];
         let key_overrides = vec![crate::app::KeyOverrideEntry {
-            trigger: 0x2A,
-            replacement: 0x4C,
+            trigger: 0x2A.into(),
+            replacement: 0x4C.into(),
             layers: 0xFFFF,
             ..Default::default()
         }];
@@ -825,7 +832,7 @@ mod tests {
             ..Default::default()
         }];
         let key_overrides = vec![crate::app::KeyOverrideEntry {
-            trigger: 0x7023,
+            trigger: 0x7023.into(),
             ..Default::default()
         }];
         let import = RynkImport {

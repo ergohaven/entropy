@@ -7,7 +7,6 @@ impl EntropyApp {
         content_rect: egui::Rect,
     ) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let hid_ready = {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -19,25 +18,12 @@ impl EntropyApp {
             }
         };
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::GraveEscapeTitle))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(
-                        lang,
-                        crate::i18n::Key::GraveEscapeDescription,
-                    ))
-                    .size(13.0)
-                    .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::GraveEscapeTitle),
+            crate::i18n::tr(lang, crate::i18n::Key::GraveEscapeDescription),
+            |ui| {
                 if !self.grave_escape_settings.supported {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -60,9 +46,6 @@ impl EntropyApp {
                 }
 
                 let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-                let content_width = metrics.settings_content_width();
-                let row_height = metrics.settings_row_height();
-                let row_content_width = metrics.settings_row_content_width();
                 let switch_width = metrics.value(46.0);
                 let switch_size = metrics.size(46.0, 24.0);
                 let gui_name = crate::keycode::gui_mod_name();
@@ -111,37 +94,59 @@ impl EntropyApp {
                     ),
                 ];
 
-                crate::ui_style::modal_content(
+                let list = allocate_adaptive_settings_list_viewport(
                     ui,
-                    crate::ui_style::ModalLayout::new(content_width).with_top_padding(0.0),
-                    |ui| {
-                        for (bit, label, tooltip) in rows {
-                            let mut value = self.grave_escape_settings.bit(bit);
-                            crate::ui_style::settings_list_row_with_tooltip(
-                                ui,
-                                row_content_width,
-                                row_height,
-                                &label,
-                                true,
-                                Some(&tooltip),
-                                switch_width,
-                                |ui| {
-                                    let resp = crate::ui_style::settings_switch_sized(
-                                        ui,
-                                        &mut value,
-                                        switch_size,
-                                    );
-                                    if resp.changed() {
-                                        self.grave_escape_settings.set_bit(bit, value);
-                                        self.write_grave_escape_settings();
-                                    }
-                                },
-                            );
-                        }
-                    },
+                    "grave_escape_settings",
+                    metrics,
+                    rows.len(),
+                    0.0,
                 );
-            });
-        });
+                crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
+                    ui.set_clip_rect(list.viewport);
+                    ui.set_min_size(list.content_rect.size());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for row_idx in list.first_visible_row..list.last_visible_row {
+                        let (bit, label, tooltip) = &rows[row_idx];
+                        let mut value = self.grave_escape_settings.bit(*bit);
+                        crate::ui_style::settings_list_row_with_tooltip(
+                            ui,
+                            list.row_content_width,
+                            list.row_height,
+                            label,
+                            true,
+                            if list.suppress_tooltips {
+                                None
+                            } else {
+                                Some(tooltip.as_str())
+                            },
+                            switch_width,
+                            |ui| {
+                                let resp = crate::ui_style::settings_switch_sized_stable(
+                                    ui,
+                                    ("grave_escape_settings", *bit),
+                                    &mut value,
+                                    switch_size,
+                                );
+                                if resp.changed() {
+                                    self.grave_escape_settings.set_bit(*bit, value);
+                                    self.write_grave_escape_settings();
+                                }
+                            },
+                        );
+                    }
+                });
+
+                if list.has_scrollbar {
+                    crate::ui_style::paint_floating_scrollbar_handle(
+                        ui,
+                        list.track_rect,
+                        list.handle_height,
+                        list.scroll_ratio,
+                        list.track_hovered,
+                    );
+                }
+            },
+        );
     }
 
     fn write_grave_escape_settings(&mut self) {

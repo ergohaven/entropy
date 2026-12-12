@@ -168,7 +168,7 @@ impl EntropyApp {
         metrics: crate::ui_style::ResponsiveMetrics,
         suppress_tooltips: bool,
     ) {
-        let content_width = metrics.settings_row_content_width();
+        let content_width = ui.available_width();
         let row_height = metrics.settings_row_height();
         let field_width = metrics.value(86.0);
         let switch_width = metrics.value(46.0);
@@ -549,7 +549,6 @@ impl EntropyApp {
         content_rect: egui::Rect,
     ) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let hid_ready = {
             #[cfg(not(target_arch = "wasm32"))]
@@ -562,22 +561,12 @@ impl EntropyApp {
             }
         };
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::TouchpadTitle))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::TouchpadDescription))
-                        .size(13.0)
-                        .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::TouchpadTitle),
+            crate::i18n::tr(lang, crate::i18n::Key::TouchpadDescription),
+            |ui| {
                 if !self.touchpad_settings.supported {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -625,7 +614,7 @@ impl EntropyApp {
                         list.track_hovered,
                     );
                 }
-            });
-        });
+            },
+        );
     }
 }

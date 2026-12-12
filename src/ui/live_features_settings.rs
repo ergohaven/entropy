@@ -96,7 +96,7 @@ impl EntropyApp {
         ui.add_enabled_ui(ready, |ui| {
             crate::ui_style::settings_list_row_with_tooltip(
                 ui,
-                metrics.settings_row_content_width(),
+                ui.available_width(),
                 metrics.settings_row_height(),
                 crate::i18n::tr_catalog(lang, "live_features.universal_keyboard_type"),
                 true,
@@ -158,7 +158,7 @@ impl EntropyApp {
         };
         crate::ui_style::settings_list_row_with_tooltip(
             ui,
-            metrics.settings_row_content_width(),
+            ui.available_width(),
             metrics.settings_row_height(),
             label,
             true,
@@ -199,7 +199,7 @@ impl EntropyApp {
         let switch_size = metrics.size(46.0, 24.0);
         crate::ui_style::settings_list_row_with_tooltip(
             ui,
-            metrics.settings_row_content_width(),
+            ui.available_width(),
             metrics.settings_row_height(),
             crate::i18n::tr_catalog(lang, "live_features.layout_sync"),
             true,
@@ -240,7 +240,7 @@ impl EntropyApp {
         let lang = self.app_settings.language;
         let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-        let content_width = metrics.settings_content_width();
+        let content_width = crate::ui_style::settings_page_list_width(ui);
         let supported_path_and_mode = self.selected_live_features_path_and_supported_mode();
 
         crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
@@ -265,6 +265,7 @@ impl EntropyApp {
                 );
                 ui.add_space(metrics.value(24.0));
 
+                ui.set_width(content_width);
                 let Some((_, supported_mode)) = supported_path_and_mode else {
                     self.draw_universal_geometry_settings(ui, metrics);
                     crate::ui_style::modal_empty_state(
@@ -278,7 +279,6 @@ impl EntropyApp {
                     return;
                 };
 
-                ui.set_width(content_width);
                 Self::draw_live_feature_row(
                     ui,
                     metrics,

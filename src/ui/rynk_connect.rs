@@ -133,7 +133,6 @@ impl EntropyApp {
         }
 
         layout.native_matrix_layers = keymap.iter().map(|l| l.iter().copied().map(keycode::key_binding).collect()).collect();
-
         if layout.layer_names.len() < layer_count {
             let start = layout.layer_names.len();
             layout
@@ -155,7 +154,7 @@ impl EntropyApp {
             layout.layer_names[layer] = name;
             layer_names_from_firmware[layer] = true;
         }
-        let saved = load_saved_layer_names(&dev.name);
+        let saved = load_saved_layer_names(dev.storage_name());
         layout.layer_names = super::device_connect_apply::resolve_layer_names(
             &layout.layer_names,
             &layer_names_from_firmware,
@@ -304,7 +303,11 @@ impl EntropyApp {
         // As RMK's Vial connect reported them: caps word on, no layer lock or
         // alt repeat; Repeat is there when its keycode maps.
         let vial_features = VialFeatureSupport {
-            universal_macros: false,
+            action_firmware: crate::action_support::FirmwareFamily::Rynk,
+            action_evidence: Default::default(),
+            // Rynk macros carry the same native User actions as the keymap;
+            // there is no separate optional Vial alias decoder on this path.
+            universal_macros: takes(caps::UNIVERSAL_SYMBOLS),
             caps_word: true,
             layer_lock: false,
             persistent_default_layer: true,
@@ -338,6 +341,7 @@ impl EntropyApp {
             application_layout_geometry,
             manufacturer: dev.manufacturer.clone(),
             product: dev.name.clone(),
+            definition_product_name: dev.definition_product_name(&json),
             vendor_id: dev.vendor_id,
             product_id: dev.product_id,
             path: dev.path.clone(),
@@ -372,7 +376,7 @@ impl EntropyApp {
 
         progress("Applying keyboard layout…")?;
         Ok(ConnectResult {
-            device_name: dev.name.clone(),
+            device_name: dev.storage_name().to_owned(),
             keyboard_id,
             vial_unlock_status,
             hid_device: Some(session.into()),
@@ -508,6 +512,10 @@ mod tests {
         await_updates, board as host_board, link as host_link, Desktop,
     };
     use crate::rynk::session::testing::{board, link, Stored};
+
+    include!("k03_qube_presentation_tests.inc");
+    include!("imperial_qube_presentation_tests.inc");
+    include!("classic_qube_names_tests.inc");
 
     fn key(code: HidKeyCode) -> KeyAction {
         KeyAction::Single(Action::Key(KeyCode::Hid(code)))
@@ -946,4 +954,78 @@ mod tests {
         assert!(!app.is_vial_locked(), "edits do not");
         assert!(app.has_keyboard_lock());
     }
+
+    #[test]
+    fn rynk_universal_board_capability_reaches_macro_picker() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut stored = stored();
+        stored.caps |= caps::RUSSIAN_LETTERS | UNIVERSAL_NUMERO_CAP | EXTENDED_RUSSIAN_LETTERS_CAP;
+        let (board, state) = board(stored);
+        let _held = link("universal-macro-picker", &board);
+        let mut app = connected("universal-macro-picker");
+        let picker = &mut app.keycode_picker;
+        assert!(picker.supports_universal_macros, "native board support must reach the picker, not a hardcoded false");
+        picker.macro_actions[0] = vec![crate::keycode_picker::MacroAction::Tap(4)];
+        picker.macro_texts[0] = vec![1, 1, 4];
+        picker.open_macro_step_picker(0, 0);
+        for id in (0x80u8..=0x84).chain(0x90..=0xB7) {
+            assert!(picker.picker_value_supported(0x7E00 | u16::from(id)), "advertised native action {id:#x} absent from macro picker");
+        }
+        picker.language = crate::i18n::Language::English;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(crate::app::discard_texture_deltas(ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 900.0))),
+                ..Default::default()
+            }, |ui| picker.show(ui.ctx(), crate::keycode_picker::DeferredPickerDataState::Ready, crate::keycode_picker::DeferredPickerDataState::Ready))));
+        }
+        let output = output.unwrap();
+        assert!(output.platform_output.accesskit_update.as_ref().unwrap().nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Tab && node.label() == Some("Universal")
+        }), "real macro picker must render its Universal category after native connection");
+        assert!(picker.assign_picker_binding(KeyBinding::Vial(0x7E94)));
+        assert_eq!(picker.macro_texts[0], [1, 5, 0x94, 0x7E]);
+        let mut buffer = picker.macro_texts[0].clone();
+        buffer.push(0);
+        let session = app.hid_device.as_ref().unwrap().as_rynk().unwrap();
+        assert!(session.set_macro_buffer(&buffer).unwrap().is_empty());
+        assert_eq!(state.lock().unwrap().macros[0], [MacroOp::Tap(Action::User(0x94))]);
+        assert_eq!(&session.macro_buffer(16, 1).unwrap()[..buffer.len()], &buffer);
+    }
+
+    #[test]
+    fn rynk_universal_macro_capability_is_not_inferred_without_symbols() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut stored = stored();
+        stored.caps = 0;
+        let (board, _) = board(stored);
+        let _held = link("no-universal-macros", &board);
+        let result = connect("no-universal-macros").unwrap();
+        assert!(!result.vial_features.universal_macros);
+        assert!(!result.supports_universal_symbols);
+    }
+
+    #[test]
+    fn rynk_universal_macro_choices_keep_individual_capabilities_and_tap_only_gate() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let (board, _) = board(stored());
+        let _held = link("limited-universal-macros", &board);
+        let mut app = connected("limited-universal-macros");
+        let picker = &mut app.keycode_picker;
+        assert!(picker.supports_universal_macros);
+        picker.macro_actions[0] = vec![crate::keycode_picker::MacroAction::Tap(4)];
+        picker.macro_texts[0] = vec![1, 1, 4];
+        picker.open_macro_step_picker(0, 0);
+        assert!(picker.picker_value_supported(0x7E94));
+        for value in [0x7EB0, 0x7EB4, 0x7EB5] {
+            assert!(!picker.picker_value_supported(value), "unadvertised capability {value:#x}");
+        }
+        for action in [crate::keycode_picker::MacroAction::Down(4), crate::keycode_picker::MacroAction::Up(4)] {
+            picker.macro_actions[0] = vec![action];
+            assert!(!picker.picker_value_supported(0x7E94));
+        }
+    }
+
 }

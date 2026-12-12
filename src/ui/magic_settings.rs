@@ -3,7 +3,6 @@ use super::*;
 impl EntropyApp {
     pub(super) fn draw_magic_settings_page(&mut self, ui: &mut egui::Ui, content_rect: egui::Rect) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let hid_ready = {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -15,22 +14,12 @@ impl EntropyApp {
             }
         };
 
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::MagicTitle))
-                        .size(18.0)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr(lang, crate::i18n::Key::MagicDescription))
-                        .size(13.0)
-                        .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        settings_page(
+            ui,
+            content_rect,
+            crate::i18n::tr(lang, crate::i18n::Key::MagicTitle),
+            crate::i18n::tr(lang, crate::i18n::Key::MagicDescription),
+            |ui| {
                 if !self.magic_settings.supported {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -80,8 +69,8 @@ impl EntropyApp {
                         list.track_hovered,
                     );
                 }
-            });
-        });
+            },
+        );
     }
 
     fn draw_magic_editor_content(

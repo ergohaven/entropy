@@ -12,6 +12,19 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[path = "entlayout_action_admission.rs"]
+mod action_admission;
+#[path = "entlayout_mapping.rs"]
+mod physical_mapping;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "entlayout_preview.rs"]
+mod preview;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "entlayout_transfer.rs"]
+mod transfer;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use preview::CrossKeyboardImport;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "entlayout_backup.rs"]
 pub(super) mod backup_durability;
@@ -100,18 +113,29 @@ pub(crate) fn prepare_gui_resident_document(
 #[cfg(not(target_arch = "wasm32"))]
 fn prepare_host_application_library(defaults: crate::application_layouts::DeviceApplicationLayouts,
     known: Option<crate::application_layouts::DeviceApplicationLayouts>, device: &crate::device::Device,
-    records: &[crate::qmk_hid_host::RecoveredRecord]) -> Result<crate::application_layouts::DeviceApplicationLayouts> {
+    records: &[crate::qmk_hid_host::RecoveredRecord],
+) -> Result<crate::application_layouts::DeviceApplicationLayouts> {
     let mut library = known.unwrap_or_else(|| defaults.clone());
-    if let Some(authored) = library.layouts.get("default") {
+    if let Some(authored) = library.layouts.get_mut("default") {
         let physical = &defaults.layouts["default"];
-        let inherited = authored.layers.len() == physical.layers.len()
-            && authored.layers.iter().zip(&physical.layers).all(|(a, p)| a.len() == p.len()
-                && a.iter().zip(p).all(|(a, p)| *a == crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE || a == p));
-        anyhow::ensure!(inherited && authored.name == physical.name
-            && authored.layer_names == physical.layer_names && authored.encoder_stacks == physical.encoder_stacks,
-            "Export would replace author data in profile default; backup refused");
+        anyhow::ensure!(authored.layers.len() == physical.layers.len()
+            && authored.layers.iter().zip(&physical.layers).all(|(a, p)| a.len() == p.len()),
+            "Default profile geometry differs from the confirmed keyboard; backup refused");
+        // The host Default may contain newer authoring than the standalone
+        // firmware baseline (including pending edits or an earlier import).
+        // Preserve it just like every other host profile; only UNSET inherits
+        // confirmed physical cells. The GUI bundle already retains the separate
+        // baseline keymap, so a backup need not replace either representation.
+        for (authored, physical) in authored.layers.iter_mut().zip(&physical.layers) {
+            for (authored, physical) in authored.iter_mut().zip(physical) {
+                if *authored == crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE {
+                    *authored = *physical;
+                }
+            }
+        }
+    } else {
+        library.layouts.insert("default".into(), defaults.layouts["default"].clone());
     }
-    library.layouts.insert("default".into(), defaults.layouts["default"].clone());
     let archive = crate::application_layouts::DeviceApplicationLayouts::legacy_archive_key(device, records)?;
     if !library.host_archive_migrations.contains_key(&archive) {
         library.merge_legacy_archive(records, None)?;
@@ -122,7 +146,8 @@ fn prepare_host_application_library(defaults: crate::application_layouts::Device
 /// Both CLI and GUI serialize the Entropy library, including lossless native
 /// baselines. Device copies are only archival migration inputs, never authority
 /// over newer host authoring. This helper never saves settings or exports again.
-fn capture_host_application_library(bundle: &mut EntLayoutFile, settings: &crate::application_layouts::DeviceApplicationLayouts) {
+fn capture_host_application_library(bundle: &mut EntLayoutFile, settings: &crate::application_layouts::DeviceApplicationLayouts,
+) {
     bundle.application_categories = settings.category_names.iter().map(|(id, name)| (id.clone(), name.clone())).collect();
     let mut profiles = settings.layouts.clone();
     for p in profiles.values_mut() { p.user_edit_revision = 0; }
@@ -149,7 +174,8 @@ fn complete_entlayout_document(bundle: &EntLayoutFile) -> bool {
         || (bundle.version == SM62_ENTLAYOUT_VERSION && bundle.application_layouts.is_some())
 }
 
-fn native_profile_encoder_binding(bundle: &EntLayoutFile, layer: usize, visual: usize) -> Option<crate::keyboard::KeyBinding> {
+fn native_profile_encoder_binding(bundle: &EntLayoutFile, layer: usize, visual: usize,
+) -> Option<crate::keyboard::KeyBinding> {
     if bundle.version != RYNK_APPLICATION_ENTLAYOUT_VERSION { return None; }
     let encoder = bundle.data.source_layout.as_ref()?.encoders.get(visual)?;
     let control = bundle.keyboard.rows.checked_mul(bundle.keyboard.cols)?
@@ -505,7 +531,9 @@ fn plan_entlayout_portable_settings_import(
     target_settings: &[EntPortableSetting],
     unconfirmed_qsids: &[u16],
 ) -> EntPortableSettingsImportPlan {
-    plan_confirmed_entlayout_portable_settings_import(settings, target_settings, |setting| !unconfirmed_qsids.contains(&setting.qsid))
+    plan_confirmed_entlayout_portable_settings_import(settings, target_settings, |setting| {
+        !unconfirmed_qsids.contains(&setting.qsid)
+    })
 }
 
 fn plan_confirmed_entlayout_portable_settings_import(
@@ -649,8 +677,7 @@ mod version_compat_export_tests {
             crate::rmk_native::RmkNativeCapabilities {
                 magic_keycodes: 1,
                 ..Default::default()
-            },
-        );
+            });
         target.hid_device = Some(hid.into());
 
         let error = match target.apply_entlayout(&bundle) {
@@ -791,6 +818,10 @@ fn preflight_vial_entlayout(
     let Some(vial) = hid.as_vial() else {
         return Ok(());
     };
+    for (index, entry) in bundle.data.key_overrides.entries.iter().enumerate() {
+        let model = entkey_override_model(bundle.version, entry, NativeTarget::Vial)?;
+        hid.preflight_key_override(index.try_into().context("Too many Key Overrides")?, &model)?;
+    }
     if vial.vial_magic_keycodes_restricted() {
         // Validate every plain keycode before any native/dynamic preflight or
         // write. This covers layers and the Vial-shaped entries that bypass the
@@ -1064,6 +1095,7 @@ struct EntLayoutSourceCustomKeycode {
     title: String,
 }
 
+#[derive(Clone)]
 struct EntLayoutImportMapping {
     exact_layout: bool,
     key_mapping: Vec<Option<usize>>,
@@ -1425,15 +1457,72 @@ struct EntKeyOverrideData {
     names: Vec<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct EntKeyOverrideEntry {
     trigger: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rynk_trigger: Option<rmk_types_rynk::action::KeyAction>,
     replacement: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_replacement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rynk_replacement: Option<rmk_types_rynk::action::KeyAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rynk_fork: Option<EntNativeFork>,
     layers: u16,
     trigger_mods: u8,
     negative_mod_mask: u8,
     suppressed_mods: u8,
     options: u8,
+}
+
+/// Stable named action variants plus raw state/option masks. The upstream
+/// human-readable bitfield serde omits reserved bits; backups may not do so.
+#[derive(Clone, Serialize, Deserialize)]
+struct EntNativeFork {
+    trigger: rmk_types_rynk::action::KeyAction,
+    negative_output: rmk_types_rynk::action::KeyAction,
+    positive_output: rmk_types_rynk::action::KeyAction,
+    match_any: [u8; 3],
+    match_none: [u8; 3],
+    suppressed_modifiers: u8,
+    layers: u32,
+    options: u8,
+    bindable: bool,
+}
+
+impl From<rmk_types_rynk::fork::Fork> for EntNativeFork {
+    fn from(source: rmk_types_rynk::fork::Fork) -> Self {
+        let state = |state: rmk_types_rynk::fork::StateBits| [
+            state.modifiers.into_bits(), state.leds.into_bits(), state.mouse.into_bits(),
+        ];
+        Self {
+            trigger: source.trigger, negative_output: source.negative_output,
+            positive_output: source.positive_output,
+            match_any: state(source.match_any), match_none: state(source.match_none),
+            suppressed_modifiers: source.suppressed_modifiers.into_bits(),
+            layers: source.layers, options: source.options.into_bits(), bindable: source.bindable,
+        }
+    }
+}
+
+impl From<EntNativeFork> for rmk_types_rynk::fork::Fork {
+    fn from(source: EntNativeFork) -> Self {
+        let state = |[modifiers, leds, mouse]: [u8; 3]| rmk_types_rynk::fork::StateBits {
+            modifiers: rmk_types_rynk::modifier::ModifierCombination::from_bits(modifiers),
+            leds: rmk_types_rynk::led_indicator::LedIndicator::from_bits(leds),
+            mouse: rmk_types_rynk::mouse_button::MouseButtons::from_bits(mouse),
+        };
+        Self {
+            trigger: source.trigger, negative_output: source.negative_output,
+            positive_output: source.positive_output,
+            match_any: state(source.match_any), match_none: state(source.match_none),
+            suppressed_modifiers: rmk_types_rynk::modifier::ModifierCombination::from_bits(source.suppressed_modifiers),
+            layers: source.layers, options: rmk_types_rynk::fork::ForkOptions::from_bits(source.options), bindable: source.bindable,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1481,11 +1570,16 @@ impl EntropyApp {
     fn gui_entlayout_owner_matches(&self, request: &GuiEntlayoutPreparation) -> bool {
         request.generation == self.connection_generation
             && self.selected_device.and_then(|i| self.device_manager.devices().get(i))
-                .is_some_and(|d| d.path == request.target.path
+                .is_some_and(|d| {
+                    d.path == request.target.path
                     && d.instance_token == request.target.instance_token
-                    && d.permits_hid_target(&request.target))
+                    && d.permits_hid_target(&request.target)
+                })
             && self.qmk_hid_hosts.get(&request.target.path)
-                .map(|b| (b.application_layout_owner_incarnation(), b.application_layout_publication_generation())) == request.owner
+                .map(|b| {
+                (b.application_layout_owner_incarnation(), b.application_layout_publication_generation(),
+                )
+            }) == request.owner
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1502,7 +1596,8 @@ impl EntropyApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn capture_gui_resident_preparation(&mut self, purpose: GuiEntlayoutPurpose) -> Result<GuiEntlayoutPreparation> {
+    fn capture_gui_resident_preparation(&mut self, purpose: GuiEntlayoutPurpose,
+    ) -> Result<GuiEntlayoutPreparation> {
         self.prepare_entlayout_pictograms()?;
         let target = self.selected_device.and_then(|i| self.device_manager.devices().get(i)).cloned()
             .context("No selected resident keyboard")?;
@@ -1514,24 +1609,29 @@ impl EntropyApp {
         let known = self.application_layout_settings().cloned();
         if let Some(known) = &known { defaults.category_names = known.category_names.clone(); }
         preserve_local_default_metadata(&mut defaults, known.as_ref(), &self.supported_qmk_settings,
-            layout.live_features.qmk_settings_confirmed)?;
+            layout.live_features.qmk_settings_confirmed,
+        )?;
         // Frozen request-local source only; no bridge inventory is asserted here.
         let bundle = self.entlayout_snapshot_with_profiles(Some(&defaults))
             .context("Unconfirmed layout data; export refused")?;
         Ok(GuiEntlayoutPreparation {
             purpose,
-            owner: self.qmk_hid_hosts.get(&target.path).map(|b|
-                (b.application_layout_owner_incarnation(), b.application_layout_publication_generation())),
+            owner: self.qmk_hid_hosts.get(&target.path).map(|b| {
+                (b.application_layout_owner_incarnation(), b.application_layout_publication_generation(),
+                )
+            }),
             target: target.clone(), generation: self.connection_generation,
             deadline: std::time::Instant::now() + super::headless_export::DEFAULT_TIMEOUT,
-            source: Some(ResidentPreparationSource { bundle, defaults, known, target }), document: None,
+            source: Some(ResidentPreparationSource { bundle, defaults, known, target,
+            }), document: None,
         })
     }
 
     /// Called before the ordinary dispatcher removes its queued path. No
     /// resident reads run on the UI thread; Busy retains the captured request.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn prepare_pending_entlayout_import_backup(&mut self, ctx: &egui::Context, path: &Path) -> Result<bool> {
+    pub(super) fn prepare_pending_entlayout_import_backup(&mut self, ctx: &egui::Context, path: &Path,
+    ) -> Result<bool> {
         if !self.selected_device.and_then(|i| self.device_manager.devices().get(i))
             .is_some_and(|d| d.application_layout_protocol_version() == Some(8)) {
             return Ok(true);
@@ -1545,11 +1645,24 @@ impl EntropyApp {
             // Validate source structure/resources before any capability/backup
             // probing. This does not consume one-shot loss consent.
             let bundle = self.read_entlayout_import_source(path)?;
-            self.validate_entlayout_file_with_capability(&bundle, false)?;
+            if self.entlayout_requires_transfer(&bundle)? {
+                transfer::validate_transfer_source(&bundle)?;
+            } else {
+                self.validate_entlayout_file_with_capability(&bundle, false)?;
+            }
             if self.hid_write_task_active() { return Ok(false); }
-            self.confirm_import_macro_cache()?;
-            self.confirm_uncertain_layer_names()?;
-            let request = self.capture_gui_resident_preparation(GuiEntlayoutPurpose::ImportBackup(path.to_path_buf()))?;
+            let output = self.hid_device.as_ref()
+                .and_then(crate::device_session::DeviceSession::shared_output);
+            // These confirmation reads happen before the import worker starts.
+            let mut prepare = || {
+                self.confirm_import_macro_cache()?;
+                self.confirm_uncertain_layer_names()?;
+                self.capture_gui_resident_preparation(GuiEntlayoutPurpose::ImportBackup(path.to_path_buf()))
+            };
+            let request = match output {
+                Some(output) => output.with_host_output_paused(prepare),
+                None => prepare(),
+            }?;
             self.gui_entlayout_preparation = Some(request);
         }
         self.maybe_start_gui_entlayout_preparation(ctx);
@@ -1565,20 +1678,25 @@ impl EntropyApp {
         if request.document.is_some() { return; }
         if !self.gui_entlayout_owner_matches(request)
             || (request.document.is_none() && std::time::Instant::now() >= request.deadline) {
-            self.fail_gui_entlayout_preparation("Keyboard owner changed or preparation expired".into());
+            self.fail_gui_entlayout_preparation("Keyboard owner changed or preparation expired".into(),
+            );
             return;
         }
         if request.source.is_none() { return; }
         let operation = super::vial_hid_task::VialHidOperation::ResidentExportPreparation {
             source: request.source.as_ref().unwrap().clone(), deadline: request.deadline,
+            import_backup: matches!(&request.purpose, GuiEntlayoutPurpose::ImportBackup(_)),
         };
         match self.start_vial_hid_operation(ctx, operation) {
             super::vial_hid_task::VialHidTaskStart::Started => {
                 self.gui_entlayout_preparation.as_mut().unwrap().source = None;
             }
-            super::vial_hid_task::VialHidTaskStart::Busy => ctx.request_repaint_after(std::time::Duration::from_millis(25)),
-            super::vial_hid_task::VialHidTaskStart::NoDevice =>
-                self.fail_gui_entlayout_preparation("Keyboard disconnected".into()),
+            super::vial_hid_task::VialHidTaskStart::Busy => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(25))
+            }
+            super::vial_hid_task::VialHidTaskStart::NoDevice => {
+                self.fail_gui_entlayout_preparation("Keyboard disconnected".into())
+            }
         }
     }
 
@@ -1591,7 +1709,8 @@ impl EntropyApp {
             self.pending_entlayout_import_path = None;
             self.import_progress_started_at = None;
             self.report_import_failure("status_messages.layout_import_failed_title",
-                format!("Layout import backup incomplete: {error}"));
+                format!("Layout import backup incomplete: {error}"),
+            );
         } else {
             self.status_msg = format!("Layout export incomplete: {error}");
         }
@@ -1604,7 +1723,16 @@ impl EntropyApp {
             anyhow::ensure!(self.gui_entlayout_owner_matches(request), "Keyboard owner changed during resident export");
             anyhow::ensure!(std::time::Instant::now() < request.deadline, "Resident preparation expired");
             let bundle: EntLayoutFile = serde_json::from_str(&json)?;
-            self.validate_entlayout_file(&bundle)?;
+            // Strict validation can still query macro capacity after the
+            // resident worker returns the transport.
+            let output = self.hid_device.as_ref()
+                .filter(|_| matches!(&request.purpose, GuiEntlayoutPurpose::ImportBackup(_)))
+                .and_then(crate::device_session::DeviceSession::shared_output);
+            let validate = || self.validate_entlayout_file(&bundle);
+            match output {
+                Some(output) => output.with_host_output_paused(validate),
+                None => validate(),
+            }?;
             Ok(bundle)
         })();
         match result {
@@ -1615,7 +1743,8 @@ impl EntropyApp {
                 request.document = Some(bundle);
                 if export {
                     self.spawn_file_dialog(crate::app::file_dialog::FileDialogAction::ExportEntlayout,
-                        rfd::FileDialog::new().add_filter("Entropy layout", &["entlayout"]).set_file_name(&file_name), true);
+                        rfd::FileDialog::new().add_filter("Entropy layout", &["entlayout"]).set_file_name(&file_name), true,
+                    );
                 }
             }
             Err(error) => self.fail_gui_entlayout_preparation(format!("{error:#}")),
@@ -1753,6 +1882,9 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn begin_entlayout_import(&mut self, path: std::path::PathBuf) {
+        if !self.cross_keyboard_import_accepted(&path) {
+            self.cross_keyboard_import = None;
+        }
         // Remember which connection this import belongs to; the deferred write
         // in handle_pending_imports re-checks it before touching the device.
         self.pending_entlayout_import_path = Some((path, self.connection_generation));
@@ -1777,9 +1909,13 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn read_entlayout_import_source(&self, path: &Path) -> Result<EntLayoutFile> {
+        if let Some(source) = self.confirmed_cross_keyboard_source(path) { return Ok(source); }
         let lang = self.app_settings.language;
-        let data = std::fs::read_to_string(path).with_context(|| crate::i18n::tr_catalog_format(
-            lang, "entlayout.failed_to_read", &[("path", &path.display().to_string())]))?;
+        let data = std::fs::read_to_string(path).with_context(|| {
+            crate::i18n::tr_catalog_format(
+            lang, "entlayout.failed_to_read", &[("path", &path.display().to_string())],
+            )
+        })?;
         match read_entlayout_document(&data).context(crate::i18n::tr_catalog(lang, "entlayout.invalid_entlayout_json"))? {
             EntLayoutDocument::Device(bundle) => Ok(bundle),
             EntLayoutDocument::Application(_) => bail!(match lang {
@@ -1795,7 +1931,8 @@ impl EntropyApp {
         // Consent, validation and lock failures must not leak a frozen document
         // into a later attempt. A fresh attempt obtains a fresh physical backup.
         if self.gui_entlayout_preparation.as_ref().is_some_and(|r|
-            matches!(&r.purpose, GuiEntlayoutPurpose::ImportBackup(p) if p == path)) {
+            matches!(&r.purpose, GuiEntlayoutPurpose::ImportBackup(p) if p == path),
+        ) {
             self.gui_entlayout_preparation = None;
         }
         result
@@ -1803,16 +1940,57 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn import_entlayout_from_path_prepared(&mut self, path: &Path) -> Result<String> {
-        let lang = self.app_settings.language;
         // Consent covers one try of the file it was given for.
         let losses_accepted = self
             .entlayout_losses_accepted
             .take()
             .is_some_and(|accepted| accepted == path);
-        let mut bundle = self.read_entlayout_import_source(path)?;
+        let bundle = if self.cross_keyboard_import_accepted(path) {
+            self.confirmed_cross_keyboard_document(path)?
+        } else {
+            let source = self.read_entlayout_import_source(path)?;
+            anyhow::ensure!(!self.entlayout_requires_transfer(&source)?,
+                "Cross-keyboard import requires a reviewed transfer preview");
+            source
+        };
         // Reject malformed documents before even read-only preparation. Resolve
         // cold capability only after schema/resource validation, before backup.
         self.validate_entlayout_file_with_capability(&bundle, false)?;
+        let Some(output) = self
+            .hid_device
+            .as_ref()
+            .and_then(crate::device_session::DeviceSession::shared_output)
+        else {
+            return self.import_validated_entlayout(path, bundle, losses_accepted);
+        };
+        // Unlock can schedule an application-layout resend. Keep that and
+        // other host traffic off this helper through preparation, SETs and
+        // readback so it cannot fill the queue between import requests.
+        output.with_host_output_paused(|| {
+            let result = self.import_validated_entlayout(path, bundle, losses_accepted);
+            // The active firmware overlay can expire during a long pause.
+            // Queue a full resend even on failure, since keepalive cannot
+            // reactivate an expired overlay.
+            if let Some(bridge) = self
+                .selected_device
+                .and_then(|i| self.device_manager.devices().get(i))
+                .and_then(|device| self.qmk_hid_hosts.get(&device.path))
+                .filter(|bridge| bridge.matches_shared_output(Some(&output)))
+            {
+                bridge.force_application_layout_resend();
+            }
+            result
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn import_validated_entlayout(
+        &mut self,
+        path: &Path,
+        mut bundle: EntLayoutFile,
+        losses_accepted: bool,
+    ) -> Result<String> {
+        let lang = self.app_settings.language;
         self.confirm_import_macro_cache()?;
         if bundle.application_layouts.is_some() {
             self.prepare_entlayout_pictograms()?;
@@ -1888,7 +2066,8 @@ impl EntropyApp {
                 .as_ref()
                 .context("No active keyboard connection")?
                 .require_vial()?
-                .probe_application_layout_geometry(self.selected_device.and_then(|i| self.device_manager.devices().get(i)).and_then(|d| d.application_layout_protocol_version()).context("Unsupported application layout device")?)
+                .probe_application_layout_geometry(self.selected_device.and_then(|i| self.device_manager.devices().get(i)).and_then(|d| d.application_layout_protocol_version()).context("Unsupported application layout device")?,
+                )
                 .context("Application layout capability is unconfirmed; export refused")?;
             let info = self.device_about_info.as_mut().unwrap();
             info.supports_application_layouts = geometry.is_some();
@@ -2000,7 +2179,10 @@ impl EntropyApp {
         let device = self.selected_device.and_then(|i| self.device_manager.devices().get(i)).cloned()
             .context("Resident export has no selected keyboard")?;
         let bridge_generation = self.qmk_hid_hosts.get(&device.path)
-            .map(|b| (b.application_layout_owner_incarnation(), b.application_layout_publication_generation()));
+            .map(|b| {
+            (b.application_layout_owner_incarnation(), b.application_layout_publication_generation(),
+            )
+        });
         check()?;
         let hid = self.hid_device.as_ref().context("Resident export keyboard is busy or disconnected")?
             .require_vial()?;
@@ -2026,7 +2208,8 @@ impl EntropyApp {
         let known = self.application_layout_settings();
         if let Some(known) = known { settings.category_names = known.category_names.clone(); }
         preserve_local_default_metadata(&mut settings, known, &self.supported_qmk_settings,
-            layout.live_features.qmk_settings_confirmed)?;
+            layout.live_features.qmk_settings_confirmed,
+        )?;
         let prepared = prepare_host_application_library(settings, known.cloned(), &device, &records)?;
         Ok(self.entlayout_snapshot_with_profiles(Some(&prepared)))
     }
@@ -2042,7 +2225,8 @@ impl EntropyApp {
         self.entlayout_snapshot_with_profiles(None)
     }
 
-    fn entlayout_snapshot_with_profiles(&self, prepared: Option<&crate::application_layouts::DeviceApplicationLayouts>) -> Option<EntLayoutFile> {
+    fn entlayout_snapshot_with_profiles(&self, prepared: Option<&crate::application_layouts::DeviceApplicationLayouts>,
+    ) -> Option<EntLayoutFile> {
         // Even callers without a transport (including automatic backups) must
         // not serialize a last-known cache as confirmed after a failed SET/GET.
         #[cfg(not(target_arch = "wasm32"))]
@@ -2150,7 +2334,9 @@ impl EntropyApp {
                         ]
                     }),
             )
-            .any(|binding| binding.rynk_action().is_some());
+            .chain(self.key_override_entries.iter().flat_map(|entry| [&entry.trigger, &entry.replacement]))
+            .any(|binding| binding.rynk_action().is_some())
+            || self.key_override_entries.iter().any(|entry| entry.native.is_some());
         Some(EntLayoutFile {
             format: ENTLAYOUT_FORMAT.to_owned(),
             version: if application_settings.is_some() && self.application_layout_target_geometry().is_some_and(|g| g.native()) {
@@ -2179,7 +2365,9 @@ impl EntropyApp {
                     settings
                         .category_names
                         .iter()
-                        .filter(|(id, _)| (layout.keys.len() == 62 && layout.rows == 10 && layout.cols == 7) || referenced.contains(*id))
+                        .filter(|(id, _)| {
+                            (layout.keys.len() == 62 && layout.rows == 10 && layout.cols == 7) || referenced.contains(*id)
+                        })
                         .map(|(id, name)| (id.clone(), name.clone()))
                         .collect()
                 })
@@ -2197,8 +2385,10 @@ impl EntropyApp {
                 }
                 profiles
             }),
-            application_raw_profiles: application_settings.map(|s| s.device_raw_profiles.iter()
-                .filter(|(id, _)| s.layouts.contains_key(*id)).map(|(id, raw)| (id.clone(), raw.clone())).collect()).unwrap_or_default(),
+            application_raw_profiles: application_settings.map(|s| {
+                    s.device_raw_profiles.iter()
+                .filter(|(id, _)| s.layouts.contains_key(*id)).map(|(id, raw)| (id.clone(), raw.clone())).collect()
+                }).unwrap_or_default(),
             pictograms: application_settings.and_then(|_| {
                 let state = &self.display_settings.pictograms;
                 state.loaded.then(|| {
@@ -2326,16 +2516,8 @@ impl EntropyApp {
                     entries: self
                         .key_override_entries
                         .iter()
-                        .map(|entry| EntKeyOverrideEntry {
-                            trigger: entry.trigger,
-                            replacement: entry.replacement,
-                            layers: entry.layers,
-                            trigger_mods: entry.trigger_mods,
-                            negative_mod_mask: entry.negative_mod_mask,
-                            suppressed_mods: entry.suppressed_mods,
-                            options: entry.options.bits(),
-                        })
-                        .collect(),
+                        .map(entkey_override_snapshot)
+                        .collect::<Result<Vec<_>>>().ok()?,
                     names: self.key_override_names.clone(),
                 },
                 alt_repeat: EntAltRepeatData {
@@ -2391,7 +2573,8 @@ impl EntropyApp {
     /// Explicit import only. Unattended backup below deliberately retains its
     /// strict inventory guard; physical read-only proof is request-local.
     #[cfg(not(target_arch = "wasm32"))]
-    fn write_prepared_entlayout_import_backup(&mut self, source_path: &Path) -> Result<backup_durability::PublishedBackup> {
+    fn write_prepared_entlayout_import_backup(&mut self, source_path: &Path,
+    ) -> Result<backup_durability::PublishedBackup> {
         let resident = self.selected_device.and_then(|i| self.device_manager.devices().get(i))
             .is_some_and(|d| d.application_layout_protocol_version() == Some(8));
         if !resident {
@@ -2413,7 +2596,8 @@ impl EntropyApp {
             let json = prepare_gui_resident_document(
                 self.hid_device.as_ref().context("No active keyboard connection")?,
                 request.source.take().context("Missing resident backup source")?,
-                request.deadline, &std::sync::atomic::AtomicBool::new(false))?;
+                request.deadline, &std::sync::atomic::AtomicBool::new(false),
+            )?;
             request.document = Some(serde_json::from_str(&json)?);
             request
         };
@@ -2521,7 +2705,8 @@ impl EntropyApp {
             };
             {
                 let plan=plan_entlayout_portable_settings_import(
-                    &bundle.data.portable_settings,&self.entlayout_portable_settings_snapshot(), &[]);
+                    &bundle.data.portable_settings,&self.entlayout_portable_settings_snapshot(), &[],
+                );
                 if plan.report.unsupported != 0 || plan.report.incompatible != 0 {
                     bail!("Complete SM62 import cannot restore all portable settings: {} unsupported, {} incompatible",plan.report.unsupported,plan.report.incompatible);
                 }
@@ -2540,7 +2725,9 @@ impl EntropyApp {
             }
             for code in bundle.data.keymap.iter().flatten().chain(bundle.data.encoder_keymap.iter().flatten()) {
                 check_entlayout_keycode(*code,bundle,_layout,limits)
-                    .map_err(|_| anyhow::anyhow!("SM62 target cannot restore resource {code:#06x}"))?;
+                    .map_err(|_| {
+                    anyhow::anyhow!("SM62 target cannot restore resource {code:#06x}")
+                })?;
             }
             for entry in &bundle.data.tap_dance.entries {
                 check_enttap_dance_entry(entry,bundle,_layout,limits)
@@ -2559,11 +2746,15 @@ impl EntropyApp {
                     .map_err(|_|anyhow::anyhow!("Unrestorable SM62 Alt Repeat dependency"))?;
             }
             for encoded in bundle.data.native_keymap.iter().flatten().flatten()
-                .chain(bundle.data.combos.entries.iter().filter_map(|e|e.native_output.as_ref()))
-                .chain(bundle.data.tap_dance.entries.iter().flat_map(|entry|[
+                .chain(bundle.data.combos.entries.iter().filter_map(|e|e.native_output.as_ref()),
+                )
+                .chain(bundle.data.tap_dance.entries.iter().flat_map(|entry| {
+                            [
                     entry.native_on_tap.as_ref(),entry.native_on_hold.as_ref(),
-                    entry.native_on_double_tap.as_ref(),entry.native_on_tap_hold.as_ref()
-                ]).flatten()) {
+                    entry.native_on_double_tap.as_ref(),entry.native_on_tap_hold.as_ref(),
+                            ]
+                        }).flatten(),
+                ) {
                 check_complete_native_action(encoded,bundle,_layout,limits)?;
             }
         }
@@ -2628,7 +2819,9 @@ impl EntropyApp {
                 && self.selected_device.and_then(|i| self.device_manager.devices().get(i))
                     .is_some_and(|d| d.application_layout_protocol_version() == Some(8));
             let target_geometry = self.application_layout_target_geometry()
-                .or_else(|| crate::application_layouts::ApplicationLayoutGeometry::for_layout(_layout))
+                .or_else(|| {
+                    crate::application_layouts::ApplicationLayoutGeometry::for_layout(_layout)
+                })
                 .context("Unconfirmed application layout target geometry")?;
             let source_native = bundle.version == RYNK_APPLICATION_ENTLAYOUT_VERSION;
             let source_matrix = bundle.version == MATRIX_APPLICATION_ENTLAYOUT_VERSION || source_native;
@@ -2953,6 +3146,9 @@ impl EntropyApp {
                 decode(encoded)?;
             }
         }
+        for entry in &bundle.data.key_overrides.entries {
+            entkey_override_model(bundle.version, entry, NativeTarget::AsWritten)?;
+        }
         let source_encoder_count = bundle_source_encoder_count(bundle);
         if bundle
             .data
@@ -3000,10 +3196,7 @@ impl EntropyApp {
             self.app_settings.language,
             "entlayout.connect_target_keyboard",
         ))?;
-        let matching_geometry = (bundle.keyboard.layout_hash == entlayout_hash(layout)
-            || entlayout_matches_offset_alternatives(bundle, layout))
-            && bundle_source_key_count(bundle) == layout.keys.len()
-            && bundle_source_encoder_count(bundle) == layout.encoders.len();
+        let matching_geometry = entlayout_geometry_matches(bundle, layout);
         let exact_layout = matching_geometry && bundle.keyboard.layers == layout.layers.len();
 
         if matching_geometry {
@@ -3014,10 +3207,9 @@ impl EntropyApp {
             });
         }
 
-        Ok(EntLayoutImportMapping {
-            exact_layout: false,
-            key_mapping: universal_key_mapping(bundle, layout),
-            encoder_mapping: universal_encoder_mapping(bundle, layout),
+        let key_mapping = universal_key_mapping(bundle, layout);
+        let encoder_mapping = universal_encoder_mapping(bundle, layout, &key_mapping);
+        Ok(EntLayoutImportMapping { exact_layout: false, key_mapping, encoder_mapping,
         })
     }
 
@@ -3066,8 +3258,9 @@ impl EntropyApp {
         self.hid_device
             .as_ref()
             .context("No active keyboard connection")?;
-        preflight_vial_entlayout(self.hid_device.as_ref().unwrap(), bundle)?;
         let mapping = self.entlayout_import_mapping(bundle)?;
+        self.preflight_entlayout_action_assignments(bundle, &mapping)?;
+        preflight_vial_entlayout(self.hid_device.as_ref().unwrap(), bundle)?;
         if preflight_rynk_magic {
             self.preflight_rynk_magic_entlayout(bundle, &mapping)?;
         }
@@ -3574,15 +3767,7 @@ impl EntropyApp {
             .enumerate()
         {
             if let Some(entry) = remap_entkey_override_entry(entry, bundle, layout, limits) {
-                key_overrides[idx] = KeyOverrideEntry {
-                    trigger: entry.trigger,
-                    replacement: entry.replacement,
-                    layers: entry.layers,
-                    trigger_mods: entry.trigger_mods,
-                    negative_mod_mask: entry.negative_mod_mask,
-                    suppressed_mods: entry.suppressed_mods,
-                    options: KeyOverrideOptionsState::from_bits(entry.options),
-                };
+                key_overrides[idx] = entkey_override_model(version, &entry, NativeTarget::AsWritten)?;
             }
         }
 
@@ -3590,6 +3775,7 @@ impl EntropyApp {
             &mut layers,
             &mut combos,
             &mut tap_dances,
+            &mut key_overrides,
         );
         losses.extend(crate::rynk::entlayout::rynk_import_losses(
             &crate::rynk::entlayout::RynkImport {
@@ -3652,8 +3838,11 @@ impl EntropyApp {
             }
         }
         for entry in &key_overrides {
-            check_keycode(entry.trigger)?;
-            check_keycode(entry.replacement)?;
+            if let Ok(config) = crate::rynk::dynamic::fork(entry) {
+                for action in [config.trigger, config.negative_output, config.positive_output] {
+                    crate::rynk::keycode::check_magic_action(action, magic_keycodes)?;
+                }
+            }
         }
         Ok(losses)
     }
@@ -3821,10 +4010,11 @@ impl EntropyApp {
 
         for (index, entry) in data.key_overrides.entries.iter_mut().enumerate() {
             if index >= capabilities.max_forks as usize {
-                (entry.trigger, entry.replacement) = (0, 0);
+                *entry = EntKeyOverrideEntry::default();
             } else if remap_entkey_override_entry(entry, &source, layout, limits).is_some() {
-                entry.trigger = lenient(entry.trigger);
-                entry.replacement = lenient(entry.replacement);
+                for (keycode, native, rynk) in entkey_override_fields(entry) {
+                    if native.is_none() && rynk.is_none() { *keycode = lenient(*keycode); }
+                }
             }
         }
 
@@ -3858,6 +4048,9 @@ impl EntropyApp {
     }
 
     pub(crate) fn current_device_is_likely_rmk(&self) -> bool {
+        // This legacy Vial safety mode must not disable the established native
+        // Fork endpoint merely because the board advertises “RMK” in its name.
+        if self.entlayout_target_is_rynk() { return false; }
         let selected_device = self
             .selected_device
             .and_then(|idx| self.device_manager.devices().get(idx));
@@ -3943,6 +4136,9 @@ impl EntropyApp {
         let lang = self.app_settings.language;
         // A section whose write failed counts nothing as imported.
         let summary = |stats: EntLayoutSectionImportStats, label_key| {
+            if stats.imported + stats.skipped() == 0 && !failed.contains(&label_key) {
+                return String::new();
+            }
             if failed.contains(&label_key) {
                 crate::i18n::tr_catalog_format(
                     lang,
@@ -3950,7 +4146,15 @@ impl EntropyApp {
                     &[("section", crate::i18n::tr_catalog(lang, label_key))],
                 )
             } else {
-                stats.summary(lang, label_key)
+                let label = crate::i18n::tr_catalog(lang, label_key);
+                if stats.skipped() == 0 {
+                    format!("{label}: {}", stats.imported)
+                } else {
+                    format!("{label}: {} / {} · {}: {}", stats.imported,
+                        stats.imported + stats.skipped(),
+                        match lang { crate::i18n::Language::Russian => "пропущено", _ => "skipped" },
+                        stats.skipped())
+                }
             }
         };
         [
@@ -3960,6 +4164,7 @@ impl EntropyApp {
             summary(key_override_stats, "entlayout.key_overrides"),
             summary(alt_repeat_stats, "entlayout.alt_repeat"),
         ]
+        .into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>()
         .join("; ")
     }
 
@@ -3974,6 +4179,20 @@ impl EntropyApp {
     ) -> String {
         let lang = self.app_settings.language;
         let tr = |key| crate::i18n::tr_catalog(lang, key).to_owned();
+        if let Some(summary) = self.cross_keyboard_import_summary() {
+            let status = tr(if firmware_failures.is_empty() {
+                "entlayout.import_complete"
+            } else {
+                "entlayout.import_complete_with_errors"
+            });
+            let mut report = format!("{status}\n{summary}");
+            if !firmware_failures.is_empty() {
+                report.push_str(&format!("\n\n{}:\n{}", tr("entlayout.firmware_issues"),
+                    firmware_failures.lines.join("\n")));
+            }
+            report.push_str(&format!("\n\n{}:\n{}", tr("entlayout.auto_backup"), backup_path.display()));
+            return report;
+        }
         let mut imported = vec![
             tr("entlayout.keymap"),
             tr("entlayout.encoder_keymap"),
@@ -3982,8 +4201,8 @@ impl EntropyApp {
         ];
         if let Some(profiles) = &bundle.application_layouts {
             imported.push(match lang {
-                crate::i18n::Language::Russian => format!("Раскладки приложений: {} (Default и все приложения; правила сопоставления восстановлены)", profiles.len()),
-                crate::i18n::Language::English => format!("Application layouts: {} (Default and all applications; app matching restored)", profiles.len()),
+                crate::i18n::Language::Russian => format!("Профили приложений: {}", profiles.len()),
+                crate::i18n::Language::English => format!("App profiles: {}", profiles.len()),
             });
             if bundle
                 .pictograms
@@ -4076,130 +4295,38 @@ impl EntropyApp {
             }
         }
 
-        let none = crate::i18n::tr_catalog(lang, "entlayout.none");
-        let skipped = if skipped.is_empty() {
-            none.to_owned()
+        let complete = tr(if firmware_failures.is_empty() {
+            "entlayout.import_complete"
         } else {
-            skipped.join(", ")
-        };
-        let dynamic_report =
-            self.entlayout_dynamic_import_report(bundle, &firmware_failures.sections);
-        // Whatever else landed, a write that failed is no complete import.
-        let complete = crate::i18n::tr_catalog(
-            lang,
-            if firmware_failures.is_empty() {
-                "entlayout.import_complete"
-            } else {
-                "entlayout.import_complete_with_errors"
-            },
-        );
-        let firmware_failures = if firmware_failures.is_empty() {
-            none.to_owned()
-        } else {
-            firmware_failures.lines.join(", ")
-        };
-        let mode = if mapping.exact_layout {
-            crate::i18n::tr_catalog(lang, "entlayout.exact")
-        } else {
-            crate::i18n::tr_catalog(lang, "entlayout.universal")
-        };
-        let firmware_failures = if firmware_failures == none {
-            none.to_owned()
-        } else {
-            firmware_failures
-                .split(", ")
-                .map(|failure| format!("• {failure}"))
-                .collect::<Vec<_>>()
-                .join(
-                    "
-",
-                )
-        };
-        let skipped = if skipped == none {
-            none.to_owned()
-        } else {
-            skipped
-                .split(", ")
-                .map(|entry| format!("• {entry}"))
-                .collect::<Vec<_>>()
-                .join(
-                    "
-",
-                )
-        };
-        let imported = imported
-            .iter()
-            .map(|section| format!("• {section}"))
-            .collect::<Vec<_>>()
-            .join(
-                "
-",
-            );
-        let dynamic_report = dynamic_report
-            .split("; ")
-            .map(|section| format!("• {section}"))
-            .collect::<Vec<_>>()
-            .join(
-                "
-",
-            );
-        let portable_settings = portable_settings
-            .summary(lang)
-            .split("; ")
-            .map(|section| format!("• {section}"))
-            .collect::<Vec<_>>()
-            .join(
-                "
-",
-            );
-        format!(
-            "{complete}
-
-{mode_label}: {mode}
-
-{mapped_layout}:
-• {keys}: {mapped_keys}/{total_keys}
-• {encoder_slots}: {mapped_encoders}/{total_encoders}
-
-{imported_sections}:
-{imported}
-
-{dynamic_sections}:
-{dynamic_report}
-
-{portable_settings_label}:
-{portable_settings}
-
-{skipped_label}:
-{skipped}
-
-{firmware_issues}:
-{firmware_failures}
-
-{auto_backup}:
-{backup_path}",
-            complete = complete,
-            mode_label = crate::i18n::tr_catalog(lang, "entlayout.mode"),
-            mapped_layout = crate::i18n::tr_catalog(lang, "entlayout.mapped_layout"),
-            keys = crate::i18n::tr_catalog(lang, "entlayout.keys"),
-            encoder_slots = crate::i18n::tr_catalog(lang, "entlayout.encoder_slots"),
-            imported_sections = crate::i18n::tr_catalog(lang, "entlayout.imported_sections"),
-            dynamic_sections = crate::i18n::tr_catalog(lang, "entlayout.dynamic_sections"),
-            portable_settings_label = crate::i18n::tr_catalog(lang, "entlayout.portable_settings"),
-            skipped_label = crate::i18n::tr_catalog(lang, "entlayout.skipped"),
-            firmware_issues = crate::i18n::tr_catalog(lang, "entlayout.firmware_issues"),
-            auto_backup = crate::i18n::tr_catalog(lang, "entlayout.auto_backup"),
-            mapped_keys = mapping.mapped_keys(),
-            total_keys = mapping.key_mapping.len(),
-            mapped_encoders = mapping.mapped_encoders(),
-            total_encoders = mapping.encoder_mapping.len(),
-            imported = imported,
-            dynamic_report = dynamic_report,
-            portable_settings = portable_settings,
-            skipped = skipped,
-            firmware_failures = firmware_failures,
-            backup_path = backup_path.display()
-        )
+            "entlayout.import_complete_with_errors"
+        });
+        let mut report = format!("{complete}\n\n{}:\n{}: {} / {} · {}: {}\n",
+            tr("entlayout.keymap"), tr("entlayout.keys"), mapping.mapped_keys(),
+            mapping.key_mapping.len(),
+            match lang { crate::i18n::Language::Russian => "Слои", _ => "Layers" },
+            bundle.keyboard.layers);
+        if !mapping.encoder_mapping.is_empty() {
+            report.push_str(&format!("{}: {} / {}\n", tr("entlayout.encoder_keymap"),
+                mapping.mapped_encoders(), mapping.encoder_mapping.len()));
+        }
+        if !imported.is_empty() {
+            report.push_str(&format!("\n{}:\n{}\n", tr("entlayout.imported_sections"), imported.join(", ")));
+        }
+        let dynamic = self.entlayout_dynamic_import_report(bundle, &firmware_failures.sections);
+        if !dynamic.is_empty() {
+            report.push_str(&format!("\n{}:\n{}\n", tr("entlayout.dynamic_sections"), dynamic.replace("; ", "\n")));
+        }
+        if !bundle.data.portable_settings.is_empty() {
+            report.push_str(&format!("\n{}:\n{}\n", tr("entlayout.portable_settings"), portable_settings.summary(lang)));
+        }
+        if !skipped.is_empty() {
+            report.push_str(&format!("\n{}:\n{}\n", tr("entlayout.skipped"), skipped.join("\n")));
+        }
+        if !firmware_failures.is_empty() {
+            report.push_str(&format!("\n{}:\n{}\n", tr("entlayout.firmware_issues"), firmware_failures.lines.join("\n")));
+        }
+        report.push_str(&format!("\n{}:\n{}", tr("entlayout.auto_backup"), backup_path.display()));
+        report
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -4208,6 +4335,9 @@ impl EntropyApp {
         bundle: &EntLayoutFile,
         mapping: &EntLayoutImportMapping,
     ) -> Result<(EntFirmwareFailures, EntPortableSettingsImportReport)> {
+        // This import owner can also be called directly; approve the whole
+        // proposal before the first key/resource/settings SET.
+        self.preflight_entlayout_action_assignments(bundle, mapping)?;
         let lang = self.app_settings.language;
         let macro_write_in_flight = self.hid_write_task_active();
         let Some(hid) = &self.hid_device else {
@@ -4227,6 +4357,7 @@ impl EntropyApp {
         let limits = self.entlayout_keycode_import_limits();
         // Rynk boards take every native action and combo layers.
         let rynk_target = self.entlayout_target_is_rynk();
+        let preserve_opaque_rynk_resources = rynk_target && self.portable_import_active();
         let target = self.entlayout_native_target();
         let supports_rmk_native_key_actions =
             self.keycode_picker.supports_rmk_native_key_actions || rynk_target;
@@ -4259,8 +4390,12 @@ impl EntropyApp {
             |setting| {
                 if setting.is_macropad_display_setting() {
                     let accent_in_file = macropad_clock_color_accent_qsid(setting.qsid)
-                        .is_some_and(|accent| bundle.data.portable_settings.iter()
-                            .any(|entry| entry.qsid == accent && entry.is_macropad_display_setting()));
+                        .is_some_and(|accent| {
+                            bundle.data.portable_settings.iter()
+                            .any(|entry| {
+                                entry.qsid == accent && entry.is_macropad_display_setting()
+                            })
+                        });
                     return !accent_in_file && !self.display_settings.unconfirmed_qsids.contains(&setting.qsid);
                 }
                 !unconfirmed_qsids.contains(&setting.qsid)
@@ -4284,34 +4419,22 @@ impl EntropyApp {
                 else {
                     continue;
                 };
-                for (source_key_idx, keycode) in layer_codes.iter().copied().enumerate() {
+                for (source_key_idx, _keycode) in layer_codes.iter().copied().enumerate() {
                     let Some(target_key_idx) =
                         mapping.key_mapping.get(source_key_idx).copied().flatten()
                     else {
                         continue;
                     };
-                    let binding = match entlayout_native_key_action(
+                    let binding = action_admission::imported_key_binding(
                         bundle,
                         source_layer_idx,
-                        source_key_idx,
-                        target,
-                    )? {
-                        Some(binding) => {
-                            if !supports_rmk_native_key_actions {
-                                bail!("target firmware does not support lossless RMK key actions");
-                            }
-                            binding
-                        }
-                        None => map_entlayout_key_binding(
-                            keycode,
-                            bundle,
                             source_key_idx,
                             &layout,
                             limits,
                             target,
                             supports_rmk_native_key_actions,
-                        ),
-                    };
+                        Some(layout.get_key_binding(target_layer_idx, target_key_idx)),
+                    )?;
                     if !unconfirmed_layers[target_layer_idx] && layout
                         .layers
                         .get(target_layer_idx)
@@ -4350,7 +4473,7 @@ impl EntropyApp {
                 else {
                     continue;
                 };
-                for (source_encoder_idx, keycode) in layer_codes.iter().copied().enumerate() {
+                for (source_encoder_idx, _keycode) in layer_codes.iter().copied().enumerate() {
                     let Some(target_encoder_idx) = mapping
                         .encoder_mapping
                         .get(source_encoder_idx)
@@ -4359,13 +4482,20 @@ impl EntropyApp {
                     else {
                         continue;
                     };
-                    let keycode = map_entlayout_keycode(keycode, bundle, &layout, limits);
-                    let native = native_profile_encoder_binding(bundle, source_layer_idx, source_encoder_idx);
+                    let binding = action_admission::imported_encoder_binding(bundle, source_layer_idx, source_encoder_idx,
+                        &layout,
+                        limits,
+                        Some(layout.get_encoder_binding(target_layer_idx, target_encoder_idx)),
+                    )?;
+                    let keycode = binding.vial_keycode();
+                    let native = (!matches!(binding, crate::keyboard::KeyBinding::Vial(_)))
+                        .then_some(binding);
                     if let (Some(session), Some(binding)) = (hid.as_rynk(), native) {
                         if unconfirmed_layers[target_layer_idx] || layout.get_encoder_binding(target_layer_idx, target_encoder_idx) != binding {
                             let encoder = &layout.encoders[target_encoder_idx];
                             self.deferred_device_load.mark_import_layer_unconfirmed(target_layer_idx);
-                            session.set_encoder_binding(target_layer_idx as u8, encoder.encoder_idx, encoder.direction, binding)?;
+                            session.set_encoder_binding(target_layer_idx as u8, encoder.encoder_idx, encoder.direction, binding,
+                            )?;
                         }
                         continue;
                     }
@@ -4537,7 +4667,7 @@ impl EntropyApp {
             return Ok((failures, portable_settings_report));
         }
 
-        if entmacro_count(&bundle.data.macros) > 0 && self.keycode_picker.macro_count > 0 {
+        if !preserve_opaque_rynk_resources && entmacro_count(&bundle.data.macros) > 0 && self.keycode_picker.macro_count > 0 {
             if let Err(err) = (|| -> Result<()> {
                 let mut macro_texts = entmacro_bytecode(&bundle.data.macros)?;
                 macro_texts.resize(self.keycode_picker.macro_count, Vec::new());
@@ -4586,7 +4716,7 @@ impl EntropyApp {
                 .combos
                 .entries
                 .iter()
-                .take(self.combo_entries.len())
+                .take(if preserve_opaque_rynk_resources { 0 } else { self.combo_entries.len() })
                 .enumerate()
             {
                 let Some(combo) = remap_entcombo_entry(combo, bundle, &layout, limits) else {
@@ -4702,33 +4832,22 @@ impl EntropyApp {
                 let Some(ko) = remap_entkey_override_entry(ko, bundle, &layout, limits) else {
                     continue;
                 };
+                let ko = entkey_override_model(bundle.version, &ko, target)?;
                 let current = &self.key_override_entries[idx];
-                if current.trigger == ko.trigger
-                    && current.replacement == ko.replacement
-                    && current.layers == ko.layers
-                    && current.trigger_mods == ko.trigger_mods
-                    && current.negative_mod_mask == ko.negative_mod_mask
-                    && current.suppressed_mods == ko.suppressed_mods
-                    && current.options.bits() == ko.options
-                {
-                    continue;
-                }
+                let same = if hid.is_rynk() {
+                    crate::rynk::dynamic::identical_fork(&crate::rynk::dynamic::fork(current)?, &crate::rynk::dynamic::fork(&ko)?)
+                } else { current == &ko };
+                if same { continue; }
                 if complete_entlayout_document(&bundle) {
                     self.deferred_device_load.mark_import_section_unconfirmed(DeferredLoadSection::KeyOverrides);
                 }
-                hid.set_key_override(
-                    idx as u8,
-                    ko.trigger,
-                    ko.replacement,
-                    ko.layers,
-                    ko.trigger_mods,
-                    ko.negative_mod_mask,
-                    ko.suppressed_mods,
-                    ko.options,
-                )?;
-                if complete_entlayout_document(&bundle)
-                    && hid.get_key_override(idx as u8)? != (ko.trigger,ko.replacement,ko.layers,ko.trigger_mods,ko.negative_mod_mask,ko.suppressed_mods,ko.options) {
-                    bail!("Key Override readback mismatch");
+                hid.set_key_override(idx as u8, &ko)?;
+                if complete_entlayout_document(&bundle) {
+                    let readback = hid.get_key_override_entry(idx as u8)?;
+                    let same = if hid.is_rynk() {
+                        crate::rynk::dynamic::identical_fork(&crate::rynk::dynamic::fork(&readback)?, &crate::rynk::dynamic::fork(&ko)?)
+                    } else { readback == ko };
+                    anyhow::ensure!(same, "Key Override readback mismatch");
                 }
             }
             Ok(())
@@ -4794,6 +4913,10 @@ impl EntropyApp {
     ) -> Result<()> {
         let limits = self.entlayout_keycode_import_limits();
         let rynk_target = self.entlayout_target_is_rynk();
+        #[cfg(not(target_arch = "wasm32"))]
+        let preserve_opaque_rynk_resources = rynk_target && self.portable_import_active();
+        #[cfg(target_arch = "wasm32")]
+        let preserve_opaque_rynk_resources = false;
         let target = self.entlayout_native_target();
         let supports_rmk_native_key_actions =
             self.keycode_picker.supports_rmk_native_key_actions || rynk_target;
@@ -4804,7 +4927,7 @@ impl EntropyApp {
                 else {
                     continue;
                 };
-                for (source_key_idx, keycode) in layer_codes.iter().copied().enumerate() {
+                for (source_key_idx, _keycode) in layer_codes.iter().copied().enumerate() {
                     let Some(target_key_idx) =
                         mapping.key_mapping.get(source_key_idx).copied().flatten()
                     else {
@@ -4814,28 +4937,16 @@ impl EntropyApp {
                         .get_mut(target_layer_idx)
                         .and_then(|layer| layer.get_mut(target_key_idx))
                     {
-                        match entlayout_native_key_action(
+                        *slot = action_admission::imported_key_binding(
                             bundle,
                             source_layer_idx,
-                            source_key_idx,
-                            target,
-                        )? {
-                            Some(binding) if supports_rmk_native_key_actions => {
-                                *slot = binding;
-                            }
-                            Some(_) => {}
-                            None => {
-                                *slot = map_entlayout_key_binding(
-                                    keycode,
-                                    bundle,
                                     source_key_idx,
                                     layout,
                                     limits,
                                     target,
                                     supports_rmk_native_key_actions,
-                                );
-                            }
-                        }
+                            Some(layout.get_key_binding(target_layer_idx, target_key_idx)),
+                        )?;
                     }
                 }
             }
@@ -4848,7 +4959,7 @@ impl EntropyApp {
                 else {
                     continue;
                 };
-                for (source_encoder_idx, keycode) in layer_codes.iter().copied().enumerate() {
+                for (source_encoder_idx, _keycode) in layer_codes.iter().copied().enumerate() {
                     let Some(target_encoder_idx) = mapping
                         .encoder_mapping
                         .get(source_encoder_idx)
@@ -4861,17 +4972,24 @@ impl EntropyApp {
                         .get_mut(target_layer_idx)
                         .and_then(|layer| layer.get_mut(target_encoder_idx))
                     {
-                        *slot = map_entlayout_keycode(keycode, bundle, layout, limits);
+                        *slot = action_admission::imported_encoder_binding(
+                            bundle,
+                            source_layer_idx,
+                            source_encoder_idx, layout, limits,
+                            Some(layout.get_encoder_binding(target_layer_idx, target_encoder_idx)),
+                        )?
+                        .vial_keycode();
                     }
                 }
             }
             layout.encoder_layers = target_encoder_layers;
             for (source_layer, codes) in bundle.data.encoder_keymap.iter().enumerate() {
                 if let Some(layer) = map_layer_index(source_layer, layout.encoder_layers.len()) {
-                    for (source_index, &code) in codes.iter().enumerate() {
+                    for (source_index, &_code) in codes.iter().enumerate() {
                         if let Some(index) = mapping.encoder_mapping.get(source_index).copied().flatten() {
-                            let binding = native_profile_encoder_binding(bundle, source_layer, source_index)
-                                .unwrap_or_else(|| map_entlayout_keycode(code, bundle, layout, limits).into());
+                            let binding = action_admission::imported_encoder_binding(bundle, source_layer, source_index, layout, limits,
+                                Some(layout.get_encoder_binding(layer, index)),
+                            )?;
                             layout.set_encoder_binding(layer, index, binding);
                         }
                     }
@@ -5046,7 +5164,7 @@ impl EntropyApp {
             return Ok(());
         }
 
-        if apply_macros {
+        if apply_macros && !preserve_opaque_rynk_resources {
             self.keycode_picker.reset_macro_editor();
             self.keycode_picker.macro_texts = entmacro_bytecode(&bundle.data.macros)?;
             self.keycode_picker.macro_texts.resize(
@@ -5176,20 +5294,13 @@ impl EntropyApp {
                 .enumerate()
             {
                 if let Some(entry) = remap_entkey_override_entry(entry, bundle, layout, limits) {
-                    let mut mapped = KeyOverrideEntry {
-                        trigger: entry.trigger,
-                        replacement: entry.replacement,
-                        layers: entry.layers,
-                        trigger_mods: entry.trigger_mods,
-                        negative_mod_mask: entry.negative_mod_mask,
-                        suppressed_mods: entry.suppressed_mods,
-                        options: KeyOverrideOptionsState::from_bits(entry.options),
-                    };
+                    let mut mapped = entkey_override_model(bundle.version, &entry, target)?;
                     Self::normalize_key_override_entry(&mut mapped);
                     key_override_entries[idx] = mapped;
                 }
             }
             self.key_override_entries = key_override_entries;
+            self.key_override_recovery_pending = false;
 
             let mut alt_repeat_entries = self.alt_repeat_entries.clone();
             for (idx, entry) in bundle
@@ -5362,111 +5473,94 @@ fn map_layer_index(source_idx: usize, target_len: usize) -> Option<usize> {
     (source_idx < target_len).then_some(source_idx)
 }
 
+fn entlayout_geometry_matches(bundle: &EntLayoutFile, layout: &KeyboardLayout) -> bool {
+    (bundle.keyboard.layout_hash == entlayout_hash(layout)
+        || entlayout_matches_offset_alternatives(bundle, layout))
+        && bundle_source_key_count(bundle) == layout.keys.len()
+        && bundle_source_encoder_count(bundle) == layout.encoders.len()
+}
+
 fn universal_key_mapping(bundle: &EntLayoutFile, layout: &KeyboardLayout) -> Vec<Option<usize>> {
     let Some(source) = bundle.data.source_layout.as_ref() else {
-        let len = bundle_source_key_count(bundle);
-        return (0..len)
-            .map(|idx| (idx < layout.keys.len()).then_some(idx))
-            .collect();
+        // Historical files without geometry can still be mapped manually. Array
+        // order and electrical matrix coordinates are not physical identities.
+        return vec![None; bundle_source_key_count(bundle)];
     };
-    let source_points: Vec<_> = source.keys.iter().map(source_key_point).collect();
-    let target_points: Vec<_> = layout.keys.iter().map(target_key_point).collect();
-    let (source_bounds, target_bounds) =
-        (points_bounds(&source_points), points_bounds(&target_points));
-    let mut used = vec![false; layout.keys.len()];
-    source
-        .keys
-        .iter()
-        .zip(source_points.iter().copied())
-        .map(|(source_key, source_point)| {
-            let normalized = normalize_point(source_point, source_bounds);
-            let mut best: Option<(usize, f32)> = None;
-            for (target_idx, target_key) in layout.keys.iter().enumerate() {
-                if used[target_idx] {
-                    continue;
-                }
-                let target_normalized = normalize_point(target_points[target_idx], target_bounds);
-                let mut score = point_distance_squared(normalized, target_normalized);
-                let size_penalty = ((source_key.w - target_key.w).abs()
-                    + (source_key.h - target_key.h).abs())
-                    * 0.03;
-                score += size_penalty;
-                if source_key.label == target_key.label {
-                    score *= 0.65;
-                }
-                if source_key.row == target_key.row && source_key.col == target_key.col {
-                    score *= 0.75;
-                }
-                if best
-                    .map(|(_, best_score)| score < best_score)
-                    .unwrap_or(true)
-                {
-                    best = Some((target_idx, score));
-                }
+    // Bound registration work on the GUI thread. Larger definitions remain
+    // available for explicit manual mapping, never an arbitrary partial guess.
+    if source.keys.len() > 256 || layout.keys.len() > 256 {
+        return vec![None; source.keys.len()];
+    }
+    let source_keys: Vec<_> = source.keys.iter().map(|key| {
+        let (x, y) = source_key_point(key);
+        physical_mapping::KeyGeometry { x, y, w: key.w, h: key.h, label: key.label.clone(),
             }
-            let (target_idx, score) = best?;
-            let threshold = if source.keys.len() == layout.keys.len() {
-                0.045
-            } else {
-                0.032
-            };
-            if score <= threshold {
-                used[target_idx] = true;
-                Some(target_idx)
-            } else {
-                None
+    }).collect();
+    let target_keys: Vec<_> = layout.keys.iter().map(|key| {
+        let (x, y) = target_key_point(key);
+        physical_mapping::KeyGeometry { x, y, w: key.w, h: key.h, label: key.label.clone(),
             }
-        })
-        .collect()
+    }).collect();
+    physical_mapping::match_keys(&source_keys, &target_keys)
 }
 
 fn universal_encoder_mapping(
     bundle: &EntLayoutFile,
     layout: &KeyboardLayout,
+    key_mapping: &[Option<usize>],
 ) -> Vec<Option<usize>> {
     let Some(source) = bundle.data.source_layout.as_ref() else {
-        let len = bundle_source_encoder_count(bundle);
-        return (0..len)
-            .map(|idx| (idx < layout.encoders.len()).then_some(idx))
-            .collect();
+        return vec![None; bundle_source_encoder_count(bundle)];
     };
-    let source_points: Vec<_> = source.encoders.iter().map(source_encoder_point).collect();
-    let target_points: Vec<_> = layout.encoders.iter().map(target_encoder_point).collect();
-    let (source_bounds, target_bounds) =
-        (points_bounds(&source_points), points_bounds(&target_points));
-    let mut used = vec![false; layout.encoders.len()];
-    source
-        .encoders
-        .iter()
-        .zip(source_points.iter().copied())
-        .map(|(source_encoder, source_point)| {
-            let normalized = normalize_point(source_point, source_bounds);
-            let mut best: Option<(usize, f32)> = None;
-            for (target_idx, target_encoder) in layout.encoders.iter().enumerate() {
-                if used[target_idx] || source_encoder.direction != target_encoder.direction {
-                    continue;
-                }
-                let target_normalized = normalize_point(target_points[target_idx], target_bounds);
-                let mut score = point_distance_squared(normalized, target_normalized);
-                if source_encoder.encoder_idx == target_encoder.encoder_idx {
-                    score *= 0.8;
-                }
-                if best
-                    .map(|(_, best_score)| score < best_score)
-                    .unwrap_or(true)
-                {
-                    best = Some((target_idx, score));
-                }
-            }
-            let (target_idx, score) = best?;
-            if score <= 0.05 {
-                used[target_idx] = true;
-                Some(target_idx)
-            } else {
-                None
-            }
-        })
-        .collect()
+    // Encoders are matched as physical groups, not as independent CW/CCW
+    // entries. Nearby matched keys anchor them to the same part of the board.
+    let source_groups: Vec<_> = source.encoders.iter().map(|e| e.encoder_idx)
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let target_groups: Vec<_> = layout.encoders.iter().map(|e| e.encoder_idx)
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let mut candidates = Vec::new();
+    for &source_group in &source_groups {
+        let Some(encoder) = source.encoders.iter().find(|e| e.encoder_idx == source_group) else { continue; };
+        let point = source_encoder_point(encoder);
+        let anchor = source.keys.iter().enumerate().filter_map(|(index, key)| {
+            let target = key_mapping.get(index).copied().flatten().and_then(|i| layout.keys.get(i))?;
+            let source_point = source_key_point(key);
+            let pitch = key.w.min(key.h).max(0.01);
+            let distance = point_distance_squared(point, source_point) / (pitch * pitch);
+            Some((distance, source_point, target_key_point(target), target.w.min(target.h) / pitch,
+                ))
+        }).min_by(|a,b| a.0.total_cmp(&b.0));
+        let Some((distance, source_anchor, target_anchor, scale)) = anchor else { continue; };
+        if distance > 9.0 { continue; }
+        let predicted = (target_anchor.0 + (point.0 - source_anchor.0) * scale,
+            target_anchor.1 + (point.1 - source_anchor.1) * scale,
+        );
+        for &target_group in &target_groups {
+            let Some(target) = layout.encoders.iter().find(|e| e.encoder_idx == target_group) else { continue; };
+            let source_directions: std::collections::BTreeSet<_> = source.encoders.iter()
+                .filter(|e| e.encoder_idx == source_group).map(|e| e.direction).collect();
+            let target_directions: std::collections::BTreeSet<_> = layout.encoders.iter()
+                .filter(|e| e.encoder_idx == target_group).map(|e| e.direction).collect();
+            if source_directions != target_directions { continue; }
+            let pitch = target.w.min(target.h).max(0.01);
+            let score = point_distance_squared(predicted, target_encoder_point(target)) / (pitch * pitch);
+            if score <= 0.25 { candidates.push((score, source_group, target_group)); }
+        }
+    }
+    candidates.sort_by(|a,b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let mut result = vec![None; source.encoders.len()];
+    for &(score, source_group, target_group) in &candidates {
+        if candidates.iter().any(|&(other, s, t)| {
+            (s == source_group || t == target_group)
+            && (s,t) != (source_group,target_group) && other <= score + 0.08
+        }) { continue; }
+        for (index, encoder) in source.encoders.iter().enumerate().filter(|(_,e)| e.encoder_idx == source_group) {
+            result[index] = layout.encoders.iter().position(|target| {
+                target.encoder_idx == target_group && target.direction == encoder.direction
+            });
+        }
+    }
+    result
 }
 
 fn source_key_point(key: &EntLayoutSourceKey) -> (f32, f32) {
@@ -5566,6 +5660,28 @@ fn map_entlayout_key_binding(
     target: NativeTarget,
     native_actions: bool,
 ) -> crate::keyboard::KeyBinding {
+    try_map_entlayout_key_binding(
+        keycode,
+        bundle,
+        source_key,
+        layout,
+        limits,
+        target,
+        native_actions,
+    )
+    .unwrap_or_default()
+}
+
+/// Checked conversion for import admission: conversion failure is not KC_NO.
+fn try_map_entlayout_key_binding(
+    keycode: u16,
+    bundle: &EntLayoutFile,
+    source_key: usize,
+    layout: &KeyboardLayout,
+    limits: EntLayoutKeycodeImportLimits,
+    target: NativeTarget,
+    native_actions: bool,
+) -> Option<crate::keyboard::KeyBinding> {
     use rmk_types::action::{Action, KeyAction};
     use rmk_types::keycode::HidKeyCode as Hid;
     use rmk_types::modifier::ModifierCombination as Mod;
@@ -5618,7 +5734,7 @@ fn map_entlayout_key_binding(
             _ => crate::keyboard::KeyBinding::Rmk(action),
         })
     };
-    translate().unwrap_or_else(|| map_entlayout_keycode(keycode, bundle, layout, limits).into())
+    translate().or_else(|| try_map_entlayout_keycode(keycode, bundle, layout, limits).map(Into::into))
 }
 
 fn map_entlayout_keycode(
@@ -5816,21 +5932,68 @@ fn rynk_tap_dance(
     ])
 }
 
+fn entkey_override_snapshot(entry: &KeyOverrideEntry) -> Result<EntKeyOverrideEntry> {
+    Ok(EntKeyOverrideEntry {
+        trigger: entry.trigger.vial_keycode(),
+        native_trigger: encode_native_binding(entry.trigger),
+        rynk_trigger: encode_rynk_key_action(entry.trigger),
+        replacement: entry.replacement.vial_keycode(),
+        native_replacement: encode_native_binding(entry.replacement),
+        rynk_replacement: encode_rynk_key_action(entry.replacement),
+        rynk_fork: entry.native.as_ref().map(|_| crate::rynk::dynamic::fork(entry)).transpose()?.map(EntNativeFork::from),
+        layers: entry.layers, trigger_mods: entry.trigger_mods,
+        negative_mod_mask: entry.negative_mod_mask, suppressed_mods: entry.suppressed_mods,
+        options: entry.options.bits(),
+    })
+}
+
+fn entkey_override_model(version: u16, entry: &EntKeyOverrideEntry, target: NativeTarget) -> Result<KeyOverrideEntry> {
+    // Legacy Override endpoints never carry native payloads, even on Vial-RMK.
+    // Keep the original representation until the lossless u16 check below.
+    let decode_target = if matches!(target, NativeTarget::Vial) { NativeTarget::AsWritten } else { target };
+    let native = entry.rynk_fork.clone().map(Into::into);
+    let mut model = KeyOverrideEntry {
+        trigger: entlayout_dynamic_binding(version, entry.trigger, entry.native_trigger.as_deref(), entry.rynk_trigger, decode_target)?,
+        replacement: entlayout_dynamic_binding(version, entry.replacement, entry.native_replacement.as_deref(), entry.rynk_replacement, decode_target)?,
+        native,
+        layers: entry.layers, trigger_mods: entry.trigger_mods,
+        negative_mod_mask: entry.negative_mod_mask, suppressed_mods: entry.suppressed_mods,
+        options: KeyOverrideOptionsState::from_bits(entry.options),
+    };
+    if matches!(target, NativeTarget::Rynk) && model.native.is_none() {
+        if !model.trigger.is_no() {
+            model.native = Some(crate::rynk::dynamic::fork(&model)?);
+        } else if !model.replacement.is_no() {
+            // A replacement may be picked/imported before its trigger. Native
+            // Forks can retain that disabled draft without discarding output.
+            model.native = Some(rmk_types_rynk::fork::Fork::empty());
+        }
+    }
+    if matches!(target, NativeTarget::Vial) {
+        let (trigger, replacement) = crate::rynk::dynamic::vial_key_override(&model)?;
+        model.trigger = trigger.into(); model.replacement = replacement.into(); model.native = None;
+    }
+    Ok(model)
+}
+
+fn entkey_override_fields(entry: &mut EntKeyOverrideEntry) -> [(&mut u16, &mut Option<String>, &mut Option<rmk_types_rynk::action::KeyAction>); 2] {
+    [(&mut entry.trigger, &mut entry.native_trigger, &mut entry.rynk_trigger),
+     (&mut entry.replacement, &mut entry.native_replacement, &mut entry.rynk_replacement)]
+}
+
 fn remap_entkey_override_entry(
     entry: &EntKeyOverrideEntry,
     bundle: &EntLayoutFile,
     layout: &KeyboardLayout,
     limits: EntLayoutKeycodeImportLimits,
 ) -> Option<EntKeyOverrideEntry> {
-    Some(EntKeyOverrideEntry {
-        trigger: try_map_entlayout_keycode(entry.trigger, bundle, layout, limits)?,
-        replacement: try_map_entlayout_keycode(entry.replacement, bundle, layout, limits)?,
-        layers: entry.layers,
-        trigger_mods: entry.trigger_mods,
-        negative_mod_mask: entry.negative_mod_mask,
-        suppressed_mods: entry.suppressed_mods,
-        options: entry.options,
-    })
+    let mut mapped = entry.clone();
+    for (code, native, rynk) in entkey_override_fields(&mut mapped) {
+        if native.is_none() && rynk.is_none() {
+            *code = try_map_entlayout_keycode(*code, bundle, layout, limits)?;
+        }
+    }
+    Some(mapped)
 }
 
 fn remap_entalt_repeat_entry(
@@ -6778,7 +6941,9 @@ mod tests {
                 .unwrap();
         let definition = &catalog
             .iter()
-            .find(|entry| entry["name"] == "QMK/keyboards/ergohaven/phenom/keymaps/v1/vial.json")
+            .find(|entry| {
+                    entry["name"] == "QMK/keyboards/ergohaven/phenom/keymaps/v1/vial.json"
+                })
             .unwrap()["definition"];
         let mut app = EntropyApp::new_inert_for_test();
         app.layout = Some(KeyboardLayout::from_vial_json(definition).unwrap());
@@ -6842,7 +7007,8 @@ mod tests {
         }]}]})
     }
 
-    fn layer_color_app_from_definition(definition: &serde_json::Value, color: u8) -> EntropyApp {
+    fn layer_color_app_from_definition(definition: &serde_json::Value, color: u8,
+        ) -> EntropyApp {
         let mut app = phenom_app(color);
         app.supported_qmk_settings.push(400);
         let (hid, recorder) = crate::hid::HidDevice::test_device();
@@ -7248,6 +7414,86 @@ mod tests {
         }
     }
 
+    }
+
+    #[test]
+    fn velvet_auto_layer_portable_legacy_roundtrip_and_exact_new_contract_guards() {
+        let old: serde_json::Value = serde_json::from_str(include_str!("ui/test_fixtures/velvet_named_qube_universal_definition.json")).unwrap();
+        let new: serde_json::Value = serde_json::from_str(include_str!("ui/test_fixtures/velvet_final_qube_definition.json")).unwrap();
+        let snapshot = |definition: &serde_json::Value, value: u16| {
+            let ids: Vec<u16> = definition["settings"].as_array().unwrap().iter()
+                .flat_map(|g| g["fields"].as_array().unwrap()).map(|f| f["qsid"].as_u64().unwrap() as u16).collect();
+            let mut app = module_app();
+            app.module_settings = EntropyApp::module_settings_from_definition(definition, &ids);
+            app.module_settings.values = app.module_settings.fields.iter()
+                .map(|field| (field.qsid,(field.min + value).min(field.max))).collect();
+            app.supported_qmk_settings = ids;
+            app.entlayout_portable_settings_snapshot()
+        };
+        let legacy = snapshot(&old,1); let target = snapshot(&new,0);
+        let plan = plan_entlayout_portable_settings_import(&legacy,&target,&[]);
+        assert_eq!(plan.compatible.len(),legacy.len());
+        assert_eq!(plan.report.incompatible,0); assert_eq!(plan.report.unsupported,0);
+        assert!(!plan.compatible.iter().any(|s| matches!(s.qsid,335|339)));
+        let source = snapshot(&new,1);
+        let plan = plan_entlayout_portable_settings_import(&source,&target,&[]);
+        assert_eq!(plan.compatible.len(),source.len());
+        for id in [334,335,339] { assert_eq!(plan.compatible.iter().filter(|s|s.qsid==id).count(),1); }
+        let old_target = snapshot(&old,0);
+        let back = plan_entlayout_portable_settings_import(&source,&old_target,&[]);
+        assert_eq!(back.report.unsupported,2); assert_eq!(back.report.incompatible,0);
+        let mut malformed = new.clone();
+        for g in malformed["settings"].as_array_mut().unwrap() { for f in g["fields"].as_array_mut().unwrap() { if f["qsid"]==339 { f["max"]=99.into(); } } }
+        let malformed = snapshot(&malformed,0);
+        let bad = plan_entlayout_portable_settings_import(&source,&malformed,&[]);
+        assert_eq!(bad.report.incompatible,1);
+        assert!(!bad.compatible.iter().any(|s|s.qsid==339));
+    }
+
+    #[test]
+    fn k03_qube_global_preset_contract_rejects_legacy_slots_and_roundtrips_new_owner() {
+        let old:serde_json::Value=serde_json::from_str(include_str!("ui/test_fixtures/k03_qube_definition.json")).unwrap();
+        let new:serde_json::Value=serde_json::from_str(include_str!("ui/test_fixtures/k03_qube_global_definition.json")).unwrap();
+        let snapshot=|definition:&serde_json::Value,ids:Vec<u16>,value:u16| {
+            let mut app=module_app();app.module_settings=EntropyApp::module_settings_from_definition(definition,&ids);
+            app.module_settings.values=ids.iter().map(|id|(*id,value)).collect();app.supported_qmk_settings=ids;app.entlayout_portable_settings_snapshot()
+        };
+        let legacy=snapshot(&old,(341..352).step_by(2).collect(),3);
+        assert_eq!(legacy.len(),6);
+        let target=snapshot(&new,vec![352],0);assert_eq!(target.len(),1);
+        let old_plan=plan_entlayout_portable_settings_import(&legacy,&target,&[]);
+        assert!(old_plan.compatible.is_empty());assert_eq!(old_plan.report.unsupported,6);
+        let source=snapshot(&new,vec![352],4);
+        let plan=plan_entlayout_portable_settings_import(&source,&target,&[]);
+        assert_eq!(plan.compatible.len(),1);assert_eq!(plan.compatible[0].qsid,352);assert_eq!(plan.compatible[0].value,4);
+        let same=plan_entlayout_portable_settings_import(&source,&source,&[]);assert!(same.compatible.is_empty());assert_eq!(same.report.imported,1);
+        let mut malformed_definition=new.clone();
+        malformed_definition["settings"].as_array_mut().unwrap().iter_mut().find(|g|g["name"]=="Encoders").unwrap()["fields"][0]["variants"].as_array_mut().unwrap().reverse();
+        let malformed=snapshot(&malformed_definition,vec![352],0);
+        let bad=plan_entlayout_portable_settings_import(&source,&malformed,&[]);assert!(bad.compatible.is_empty());assert_eq!(bad.report.incompatible,1);
+    }
+
+    #[test]
+    fn imperial_qube_global_preset_contract_rejects_legacy_slots_and_roundtrips_new_owner() {
+        let old:serde_json::Value=serde_json::from_str(include_str!("ui/test_fixtures/imperial_qube_definition.json")).unwrap();
+        let new:serde_json::Value=serde_json::from_str(include_str!("ui/test_fixtures/imperial_qube_global_definition.json")).unwrap();
+        let snapshot=|definition:&serde_json::Value,ids:Vec<u16>,value:u16| {
+            let mut app=module_app();app.module_settings=EntropyApp::module_settings_from_definition(definition,&ids);
+            app.module_settings.values=ids.iter().map(|id|(*id,value)).collect();app.supported_qmk_settings=ids;app.entlayout_portable_settings_snapshot()
+        };
+        let legacy=snapshot(&old,(341..344).step_by(2).collect(),3);
+        assert_eq!(legacy.len(),2);
+        let target=snapshot(&new,vec![352],0);assert_eq!(target.len(),1);
+        let old_plan=plan_entlayout_portable_settings_import(&legacy,&target,&[]);
+        assert!(old_plan.compatible.is_empty());assert_eq!(old_plan.report.unsupported,2);
+        let source=snapshot(&new,vec![352],4);
+        let plan=plan_entlayout_portable_settings_import(&source,&target,&[]);
+        assert_eq!(plan.compatible.len(),1);assert_eq!(plan.compatible[0].qsid,352);assert_eq!(plan.compatible[0].value,4);
+        let same=plan_entlayout_portable_settings_import(&source,&source,&[]);assert!(same.compatible.is_empty());assert_eq!(same.report.imported,1);
+        let mut malformed_definition=new.clone();
+        malformed_definition["settings"].as_array_mut().unwrap().iter_mut().find(|g|g["name"]=="Encoders").unwrap()["fields"][0]["variants"].as_array_mut().unwrap().reverse();
+        let malformed=snapshot(&malformed_definition,vec![352],0);
+        let bad=plan_entlayout_portable_settings_import(&source,&malformed,&[]);assert!(bad.compatible.is_empty());assert_eq!(bad.report.incompatible,1);
     }
 
     #[test]

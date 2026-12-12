@@ -1,9 +1,10 @@
 //! Macros: the editor keeps each macro in Vial's bytes, a Rynk board takes
 //! `MacroOp`s.
 //!
-//! The two codecs are the firmware's Vial ones (`rmk/src/keyboard/macros.rs`),
-//! so a macro means on a Rynk board what it meant on a Vial RMK board. Where the
-//! firmware drops a byte or an op without a word, these report it.
+//! Ordinary operations retain the firmware Vial byte framing. Named native
+//! Universal User actions use macro-only editor aliases and cross this adapter
+//! losslessly; those aliases do not extend ordinary keymap conversion or imply
+//! support in a Vial firmware codec. Unrepresentable bytes/ops are reported.
 
 use rmk_types_rynk::action::{Action, KeyAction};
 use rmk_types_rynk::keyboard_macros::MacroOp;
@@ -79,9 +80,13 @@ pub(crate) fn vial_macro_ops(bytes: &[u8]) -> (Vec<MacroOp>, Vec<MacroLoss>) {
 }
 
 fn push_key_op(ops: &mut Vec<MacroOp>, losses: &mut Vec<MacroLoss>, kind: u8, keycode: u16) {
-    let action = match vial_keycode_action(keycode) {
-        Some(KeyAction::Single(action) | KeyAction::Tap(action)) if action != Action::No => action,
-        _ => return losses.push(MacroLoss::Keycode(keycode)),
+    let action = if let Some(id) = crate::universal_symbols::macro_alias_user_id(keycode) {
+        Action::User(id)
+    } else {
+        match vial_keycode_action(keycode) {
+            Some(KeyAction::Single(action) | KeyAction::Tap(action)) if action != Action::No => action,
+            _ => return losses.push(MacroLoss::Keycode(keycode)),
+        }
     };
     ops.push(match kind {
         1 => MacroOp::Tap(action),
@@ -130,7 +135,11 @@ fn render_key(
     kind: u8,
     action: Action,
 ) {
-    let Some(keycode) = exact_vial_keycode(KeyAction::Single(action)).filter(|&kc| kc != 0) else {
+    let alias = match action {
+        Action::User(id) => crate::universal_symbols::macro_alias_for_user_id(id),
+        _ => None,
+    };
+    let Some(keycode) = alias.or_else(|| exact_vial_keycode(KeyAction::Single(action))).filter(|&kc| kc != 0) else {
         return losses.push(MacroLoss::Op(op));
     };
     if keycode < 0x100 {
@@ -357,4 +366,25 @@ mod tests {
             macro_slot_size(&step) + 31
         );
     }
+
+    #[test]
+    fn rynk_universal_aliases_decode_to_native_actions() {
+        for id in (0x80u8..=0x84).chain(0x90..=0xB7) {
+            for (kind, expected) in [(5, MacroOp::Tap(Action::User(id))), (6, MacroOp::Press(Action::User(id))), (7, MacroOp::Release(Action::User(id)))] {
+                assert_eq!(vial_macro_ops(&[1, kind, id, 0x7E]), (vec![expected], vec![]), "id={id:#x}, kind={kind}");
+            }
+        }
+        assert_eq!(vial_macro_ops(&[1, 5, 0x85, 0x7E]), (vec![], vec![MacroLoss::Keycode(0x7E85)]));
+        assert!(super::super::keycode::vial_keycode_action(0x7E90).is_none(), "macro aliases must not extend normal keymap conversion");
+    }
+
+    #[test]
+    fn rynk_universal_native_actions_encode_losslessly() {
+        for id in (0x80u8..=0x84).chain(0x90..=0xB7) {
+            for (kind, op) in [(5, MacroOp::Tap(Action::User(id))), (6, MacroOp::Press(Action::User(id))), (7, MacroOp::Release(Action::User(id)))] {
+                assert_eq!(macro_vial_bytes(&[op]), (vec![1, kind, id, 0x7E], vec![]), "id={id:#x}, kind={kind}");
+            }
+        }
+    }
+
 }

@@ -1476,7 +1476,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(recorder.requests().iter().filter(|r|r[0]==0x12).count(),10);
-        app.keycode_picker.open=true;
+        app.keycode_picker.open_full_key_picker(app.keycode_picker.selected_tab);
         app.keycode_picker.selected_tab=crate::keycode_picker::KeycodeTab::Macro;
         while !app.deferred_device_load.section_status(DeferredLoadSection::Macros).ready() {
             assert!(Instant::now() < deadline,"macro picker did not load");
@@ -1912,7 +1912,7 @@ mod tests {
         gate.wait(&mut app, &ctx, started);
 
         // The user edits the Key Override while the export has the keyboard.
-        app.key_override_entries[0].replacement = 0x0006;
+        app.key_override_entries[0].replacement = 0x0006.into();
         app.key_override_dirty = true;
         for _ in 0..5 {
             frame(&mut app, &ctx, started);

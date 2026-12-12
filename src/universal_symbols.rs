@@ -148,6 +148,18 @@ const fn russian_letter(offset: u8, letter: char) -> UniversalRussianLetter {
     }
 }
 
+/// Editor-only macro representation of an existing named native action.
+/// This does not extend ordinary Vial/keymap keycodes.
+pub(crate) fn macro_alias_for_user_id(id: u8) -> Option<u16> {
+    user_id(KeyAction::Single(Action::User(id))).map(|id| 0x7E00 | u16::from(id))
+}
+
+pub(crate) fn macro_alias_user_id(value: u16) -> Option<u8> {
+    if value & 0xFF00 != 0x7E00 { return None; }
+    let id = value as u8;
+    macro_alias_for_user_id(id).map(|_| id)
+}
+
 pub(crate) fn binding(user_id: u8) -> crate::keyboard::KeyBinding {
     KeyAction::Single(Action::User(user_id)).into()
 }
@@ -201,6 +213,65 @@ pub(crate) fn label_for_user_id(user_id: u8) -> Option<String> {
                 .find(|letter| letter.user_id == user_id)
                 .map(|letter| format!("Universal\n{}", letter.letter))
         })
+}
+
+/// Semantic identity of shipped QMK language actions, independent of their
+/// descriptor slot or user-facing label. Unknown LG_ names are not equivalents.
+pub(crate) fn qmk_user_id(name: &str) -> Option<u8> {
+    match name {
+        "LG_TOGGLE" => return Some(USER_TOGGLE),
+        "LG_SYNC" => return Some(USER_SYNC),
+        "LG_SET_EN" => return Some(USER_SET_ENGLISH),
+        "LG_SET_RU" => return Some(USER_SET_RUSSIAN),
+        "LG_TG_MAC" => return Some(USER_TOGGLE_MACOS),
+        _ => {}
+    }
+    let symbol = match name {
+        "LG_DOT" => '.',
+        "LG_COMMA" => ',',
+        "LG_SCLN" => ';',
+        "LG_COLON" => ':',
+        "LG_DQUO" => '"',
+        "LG_QUES" => '?',
+        "LG_SLASH" => '/',
+        "LG_LBR" => '[',
+        "LG_RBR" => ']',
+        "LG_LCBR" => '{',
+        "LG_RCBR" => '}',
+        "LG_LT" => '<',
+        "LG_GT" => '>',
+        "LG_GRAVE" => '`',
+        "LG_TILD" => '~',
+        "LG_AT" => '@',
+        "LG_HASH" => '#',
+        "LG_DLR" => '$',
+        "LG_CIRC" => '^',
+        "LG_AMPR" => '&',
+        "LG_PIPE" => '|',
+        "LG_QUOTE" => '\'',
+        "LG_NUM" => '№',
+        "LG_PERC" => '%',
+        _ => {
+            let letter = match name {
+                "LG_RU_BE" => 'б',
+                "LG_RU_YU" => 'ю',
+                "LG_RU_ZHE" => 'ж',
+                "LG_RU_E" => 'э',
+                "LG_RU_KHA" => 'х',
+                "LG_RU_HRD_SGN" => 'ъ',
+                "LG_RU_YO" => 'ё',
+                _ => return None,
+            };
+            return RUSSIAN_LETTERS
+                .iter()
+                .find(|entry| entry.letter == letter)
+                .map(|entry| entry.user_id);
+        }
+    };
+    SYMBOLS
+        .iter()
+        .find(|entry| entry.symbol == symbol)
+        .map(|entry| entry.user_id)
 }
 
 /// Presentation only: the binding still uses its original QMK descriptor slot.
@@ -316,6 +387,31 @@ pub(crate) fn tooltip(action: KeyAction) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qmk_semantic_identity_is_not_a_slot_or_display_label() {
+        for (name, id) in [
+            ("LG_DOT", 0x90),
+            ("LG_QUOTE", 0x99),
+            ("LG_NUM", 0xb4),
+            ("LG_RU_KHA", 0xb0),
+            ("LG_RU_YO", 0xb7),
+            ("LG_TOGGLE", USER_TOGGLE),
+            ("LG_TG_MAC", USER_TOGGLE_MACOS),
+        ] {
+            assert_eq!(qmk_user_id(name), Some(id));
+            assert!(label_for_user_id(id).is_some());
+        }
+        for name in [
+            "LG_UNKNOWN",
+            "LG_SYMBOL",
+            "LG_WORD",
+            "EH_USR1",
+            "Universal\n.",
+        ] {
+            assert_eq!(qmk_user_id(name), None);
+        }
+    }
 
     #[test]
     fn qmk_universal_labels_match_native_labels_without_changing_other_custom_keys() {

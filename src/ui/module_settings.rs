@@ -205,6 +205,22 @@ pub(super) fn fixed_encoder_field_number(title: &str, side_size: usize) -> Optio
 }
 
 impl EntropyApp {
+    // Presentation references only: descriptor ownership, preset contracts and values stay intact.
+    pub(super) fn qube_display_fields(&self) -> Vec<(usize, usize)> {
+        self.module_settings.groups.iter().enumerate().flat_map(|(group_idx, group)| {
+            group.fields.iter().enumerate().filter_map(move |(field_idx, field)| {
+                let valid = super::qube_display_contract::recognize(&group.title, field).is_some();
+                valid.then_some((group_idx, field_idx))
+            })
+        }).collect()
+    }
+
+    fn qube_display_brightness_field(&self, group_idx: usize, field: &ModuleSettingField) -> bool {
+        self.module_settings.groups.get(group_idx).is_some_and(|group|
+            super::qube_display_contract::recognize(&group.title, field)
+                == Some(super::qube_display_contract::DisplayField::Brightness))
+    }
+
     fn phenom_vial_model(&self) -> bool {
         let Some(layout) = self.layout.as_ref() else {
             return false;
@@ -231,43 +247,64 @@ impl EntropyApp {
         true
     }
 
-    fn module_presentation_model(&self) -> bool {
-        if self.phenom_vial_model() {
-            return true;
+    // Velvet's fixed trackball lives in a dedicated descriptor group (not Left).
+    // Resolve its actual side from the advertised mode/axis/DPI QSIDs; never
+    // rewrite the descriptor or choose a half by the UI's default selection.
+    fn velvet_qube_trackball_group(&self) -> Option<(usize, ModuleSettingsGroupKind)> {
+        if !self.velvet_qube_trackball_page() { return None; }
+        let groups = self.module_settings.groups.iter().enumerate().filter_map(|(idx, group)| {
+            if !group.title.eq_ignore_ascii_case("Trackball") { return None; }
+            let mode = group.mode_selector_field()?;
+            if mode.width != 1 || mode.min != 0 || mode.max != 3
+                || mode.variants != ["Normal", "Sniper", "Scroll", "Text"] { return None; }
+            let (side, axis, dpi) = match mode.qsid {
+                134 => (ModuleSettingsGroupKind::Left, 130, 120),
+                135 => (ModuleSettingsGroupKind::Right, 131, 121),
+                _ => return None,
+            };
+            let has = |title: &str, qsid| group.fields.iter().any(|f| f.title == title
+                && f.qsid == qsid && f.kind == ModuleSettingKind::Select && f.width == 1);
+            (has("Ball axis", axis) && has("Ball DPI", dpi)).then_some((idx, side))
+        }).collect::<Vec<_>>();
+        (groups.len() == 1).then(|| groups[0])
+    }
+
+    fn bound_qube_definition(&self) -> Option<crate::qube_profile::BoundDefinition<'_>> {
+        self.device_about_info.as_ref().map(|info| crate::qube_profile::BoundDefinition {
+            path: &info.path, vendor: info.vendor_id, product: info.product_id,
+            caption: info.definition_product_name,
+        })
+    }
+
+    fn selected_qube_profile(&self) -> Option<&'static crate::qube_profile::QubeProfile> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let device = self.selected_device.and_then(|idx| self.device_manager.devices().get(idx))?;
+            crate::qube_profile::selected_profile(device, self.bound_qube_definition())
         }
-        let Some(layout) = self.layout.as_ref() else {
-            return false;
-        };
-        let name: String = layout
-            .name
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect();
-        layout.firmware == FirmwareProtocol::Rynk
-            && matches!(
-                name.as_str(),
-                "k04"
-                    | "ergohavenk04"
-                    | "k04mini"
-                    | "ergohavenk04mini"
-                    | "k04micro"
-                    | "ergohavenk04micro"
-                    | "k04qube"
-                    | "ergohavenk04qube"
-                    | "k04miniqube"
-                    | "ergohavenk04miniqube"
-                    | "k04microqube"
-                    | "ergohavenk04microqube"
-                    | "k04qubemini"
-                    | "ergohavenk04qubemini"
-                    | "k04qubemicro"
-                    | "ergohavenk04qubemicro"
-            )
+        #[cfg(target_arch = "wasm32")]
+        { None }
+    }
+
+    pub(super) fn velvet_qube_trackball_page(&self) -> bool {
+        use crate::qube_profile::{layout_profile, ModulesPage};
+        let definition = self.layout.as_ref().and_then(|layout| layout_profile(&layout.name, layout.firmware))
+            .is_some_and(|(profile, explicit)| profile.modules == ModulesPage::Trackball
+                && (explicit || !self.qube_display_fields().is_empty()));
+        definition || self.selected_qube_profile().is_some_and(|p| p.modules == ModulesPage::Trackball)
+    }
+
+    fn module_presentation_model(&self) -> bool {
+        self.phenom_vial_model() || self.velvet_qube_trackball_page()
+            || self.layout.as_ref().and_then(|layout| crate::qube_profile::layout_profile(&layout.name, layout.firmware))
+                .is_some_and(|(p, _)| p.modules == crate::qube_profile::ModulesPage::Modular)
     }
 
     // Presentation parity does not opt RMK into Phenom wire/value projections.
     fn module_presentation_pointing_group(&self, kind: ModuleSettingsGroupKind) -> bool {
+        if kind == ModuleSettingsGroupKind::Other && self.velvet_qube_trackball_group().is_some() {
+            return true;
+        }
         if !self.module_presentation_model() {
             return false;
         }
@@ -446,8 +483,11 @@ impl EntropyApp {
         kind: ModuleSettingsGroupKind,
         field: &ModuleSettingField,
     ) -> bool {
+        let side = if kind == ModuleSettingsGroupKind::Other {
+            self.velvet_qube_trackball_group().map(|(_, side)| side).unwrap_or(kind)
+        } else { kind };
         let expected = match (
-            kind,
+            side,
             kind.field_base_title(&field.title)
                 .to_ascii_lowercase()
                 .as_str(),
@@ -479,6 +519,30 @@ impl EntropyApp {
             .groups
             .iter()
             .position(ModuleSettingsGroup::is_global_encoder_settings)
+    }
+
+    // Navigation only: Qube's display/global encoder rows retain the shared
+    // Modules storage and deferred reader. Legacy USB products need the exact
+    // connected-definition qualification; the shared K03 PID is insufficient.
+    pub(super) fn encoder_qube_module_route_retired(&self) -> bool {
+        self.selected_qube_profile().is_some_and(|p| p.modules == crate::qube_profile::ModulesPage::GlobalEncoders)
+    }
+
+    // OP36 has no interchangeable modules, including its standalone profile.
+    // Do not infer this from PID alone: other products can share USB IDs.
+    pub(super) fn selected_op36_without_modules(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.selected_device.and_then(|idx| self.device_manager.devices().get(idx))
+                .is_some_and(|device| crate::qube_profile::selected_without_modules(device, self.bound_qube_definition()))
+        }
+        #[cfg(target_arch = "wasm32")]
+        { false }
+    }
+
+    pub(super) fn module_settings_route_available(&self, layout: &KeyboardLayout) -> bool {
+        !self.selected_op36_without_modules()
+            && !self.encoder_qube_module_route_retired() && !self.encoder_only_module_settings(layout)
     }
 
     // Never move a real module selector (K:04) or a mixed module page.
@@ -544,7 +608,7 @@ impl EntropyApp {
     }
 
     pub(super) fn module_settings_title_key(&self) -> &'static str {
-        if self.module_settings.is_trackball_page() {
+        if self.velvet_qube_trackball_page() || self.module_settings.is_trackball_page() {
             "modules_settings.trackball_title"
         } else if self.module_settings.is_touchpad_page() {
             "modules_settings.touchpad_title"
@@ -554,7 +618,9 @@ impl EntropyApp {
     }
 
     fn module_settings_description_key(&self) -> &'static str {
-        if self.module_settings.is_trackball_page() {
+        if self.velvet_qube_trackball_page() {
+            "modules_settings.velvet_trackball_description"
+        } else if self.module_settings.is_trackball_page() {
             "modules_settings.trackball_description"
         } else if self.module_settings.is_touchpad_page() {
             "modules_settings.touchpad_description"
@@ -622,7 +688,7 @@ impl EntropyApp {
         self.module_presentation_model()
             && !self.phenom_vial_model()
             && kind == ModuleSettingsGroupKind::AutoLayer
-            && field.qsid == 334
+            && (if self.velvet_qube_trackball_page() { field.qsid == 339 } else { field.qsid == 334 })
             && field.title.eq_ignore_ascii_case("Auto layer threshold")
             && field.kind == ModuleSettingKind::Integer
             && field.width == 1
@@ -644,16 +710,30 @@ impl EntropyApp {
             && field.min == 0
             && usize::from(field.max) + 1 == field.variants.len()
             && field.variants.len() >= 2
-            && field
-                .variants
-                .iter()
-                .map(|v| v.strip_suffix(" ms").and_then(|s| s.parse::<u16>().ok()))
+            && (field.variants.iter().map(|v| v.strip_suffix(" ms").and_then(|s| s.parse::<u16>().ok()))
                 .collect::<Option<Vec<_>>>()
                 .is_some_and(|values| values[0] > 0 && values.windows(2).all(|p| p[0] < p[1]))
+                || (self.velvet_qube_trackball_page() && field.variants ==
+                    [250,500,750,1000,1250,1500,50,100,150,200,300,350,400,450,1750,2000,2250,2500,2750,3000]
+                        .map(|ms| format!("{ms} ms"))))
     }
 
     fn module_setting_label(&self, group_kind: ModuleSettingsGroupKind, title: &str) -> String {
         let lang = self.app_settings.language;
+        if self.velvet_qube_trackball_group().is_some() && group_kind == ModuleSettingsGroupKind::Other {
+            let key = match title {
+                "Mode" => Some("modules_settings.velvet_trackball_mode"),
+                "Sticky mode" => Some("modules_settings.velvet_trackball_sticky"),
+                _ => None,
+            };
+            if let Some(key) = key { return crate::i18n::tr_catalog(lang, key).to_owned(); }
+        }
+        if group_kind == ModuleSettingsGroupKind::Other && title == "Encoder steps"
+            && self.global_encoder_settings_group().is_some_and(|index|
+                self.module_settings.groups[index].is_k03_global_encoder_step())
+        {
+            return crate::i18n::tr_catalog(lang, "modules_settings.global_encoder_step").to_owned();
+        }
         if self
             .module_settings
             .groups
@@ -810,6 +890,7 @@ impl EntropyApp {
         if self.phenom_mode_speed_field(group_kind, field)
             || self.phenom_auto_timeout_field(group_kind, field)
             || self.k04_threshold_field(group_kind, field)
+            || self.qube_display_brightness_field(group_idx, field)
         {
             self.coalesce_pending_module_setting(field.qsid);
         }
@@ -919,6 +1000,51 @@ impl EntropyApp {
                             };
                             self.write_module_setting_value(group_idx, &field, new_value);
                         }
+                    },
+                );
+            }
+            ModuleSettingKind::Integer if self.qube_display_brightness_field(group_idx, &field) => {
+                let mut value = raw_value;
+                let (content_width, control_width, left_width, track_width) =
+                    Self::module_slider_columns(ui, self.app_settings.language, metrics, content_width);
+                // Reserve the entire byte-sized readout, including unknown loaded
+                // values, with the actual font. Never let digit count resize a row.
+                let readout_width = (0..=u8::MAX).map(|v| {
+                    egui::WidgetText::from(format!("{v}%"))
+                        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY,
+                            egui::FontSelection::Default).size().x
+                }).fold(0.0_f32, f32::max);
+                crate::ui_style::settings_list_row_with_tooltip(
+                    ui, content_width, row_height, label.as_str(), true,
+                    tooltip.as_deref(), control_width,
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.allocate_exact_size(egui::vec2(left_width, 0.0), egui::Sense::hover());
+                            let right = ui.clip_rect().right().min(ui.ctx().content_rect().right());
+                            let track_width = track_width.min((right - ui.next_widget_position().x
+                                - readout_width - ui.spacing().item_spacing.x).max(1.0));
+                            ui.spacing_mut().slider_width = track_width;
+                            let response = ui.add(
+                                egui::Slider::new(&mut value, field.min..=field.max)
+                                    .clamping(egui::SliderClamping::Never)
+                                    .step_by(1.0).show_value(false).trailing_fill(true),
+                            );
+                            response.widget_info(|| {
+                                egui::WidgetInfo::slider(ui.is_enabled(), f64::from(value), &label)
+                            });
+                            let height = ui.text_style_height(&egui::TextStyle::Body)
+                                .max(ui.spacing().interact_size.y);
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(readout_width, height), egui::Sense::hover());
+                            let galley = egui::WidgetText::from(format!("{value}%"))
+                                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY,
+                                    egui::FontSelection::Default);
+                            ui.painter().galley(egui::pos2(rect.right() - galley.size().x,
+                                rect.center().y - galley.size().y / 2.0), galley, ui.visuals().text_color());
+                            if response.changed() && value <= field.max && value != raw_value {
+                                self.write_module_setting_value(group_idx, &field, value);
+                            }
+                        });
                     },
                 );
             }
@@ -1095,7 +1221,11 @@ impl EntropyApp {
             ModuleSettingKind::Select if self.phenom_auto_timeout_field(group_kind, &field) => {
                 // Positions are advertised wire indices, not rounded milliseconds.
                 // Keep an unknown loaded index untouched until an explicit edit.
-                let mut index = raw_value;
+                let mut positions: Vec<_> = (0..field.variants.len()).collect();
+                if self.velvet_qube_trackball_page() {
+                    positions.sort_by_key(|i| field.variants[*i].strip_suffix(" ms").and_then(|s|s.parse::<u16>().ok()).unwrap_or(u16::MAX));
+                }
+                let mut index = positions.iter().position(|i| *i == usize::from(raw_value)).map(|i|i as u16).unwrap_or(raw_value);
                 let (content_width, control_width, left_width, track_width) =
                     Self::module_slider_columns(
                         ui,
@@ -1137,8 +1267,10 @@ impl EntropyApp {
                                 .cloned()
                                 .unwrap_or_else(|| format!("? ({raw_value})"));
                             ui.label(shown);
-                            if response.changed() && index <= field.max && index != raw_value {
-                                self.write_module_setting_value(group_idx, &field, index);
+                            if response.changed() && index <= field.max {
+                                if let Some(wire) = positions.get(usize::from(index)).map(|i|*i as u16) {
+                                    if wire != raw_value { self.write_module_setting_value(group_idx, &field, wire); }
+                                }
                             }
                         });
                     },
@@ -1230,13 +1362,16 @@ impl EntropyApp {
 
     fn module_settings_rows(&self) -> Vec<ModuleSettingsRow> {
         let mut rows = Vec::new();
+        let fixed_trackball = self.velvet_qube_trackball_group();
         let side_groups = self.module_settings_side_group_indices();
-        let selected_side_group = self.module_settings.selected_module_group();
+        let selected_side_group = fixed_trackball.map(|(idx, _)| idx)
+            .or_else(|| self.module_settings.selected_module_group());
         let selected_module =
-            selected_side_group.and_then(|group_idx| self.selected_module_kind(group_idx));
+            if fixed_trackball.is_some() { Some(ModuleDeviceKind::Trackball) }
+            else { selected_side_group.and_then(|group_idx| self.selected_module_kind(group_idx)) };
         let selected_mode =
             selected_side_group.and_then(|group_idx| self.selected_pointer_mode(group_idx));
-        if side_groups.len() > 1 {
+        if side_groups.len() > 1 && fixed_trackball.is_none() {
             rows.push(ModuleSettingsRow::SideSelector);
         }
         // Placement only: keep the original side group, field and QSID so the
@@ -1252,7 +1387,7 @@ impl EntropyApp {
                 .then(|| {
                     group.fields.iter().position(|field| {
                         matches!(
-                            (group.kind, field.qsid),
+                            (fixed_trackball.map(|(_, side)| side).unwrap_or(group.kind), field.qsid),
                             (ModuleSettingsGroupKind::Left, 140)
                                 | (ModuleSettingsGroupKind::Right, 141)
                         ) && group
@@ -1276,6 +1411,7 @@ impl EntropyApp {
             );
         }
         for (group_idx, group) in self.module_settings.groups.iter().enumerate() {
+            if fixed_trackball.is_some_and(|(idx, _)| idx == group_idx) { continue; }
             if Some(group_idx) == self.global_encoder_settings_group() {
                 continue;
             }
@@ -1308,6 +1444,8 @@ impl EntropyApp {
                             142 | 144 | 145 | 146 => 0,
                             143 => 1,
                             324 => 2,
+                            339 if self.velvet_qube_trackball_page() => 3,
+                            335 if self.velvet_qube_trackball_page() => 4,
                             375 => 3,
                             _ => 4,
                         }
@@ -1323,6 +1461,13 @@ impl EntropyApp {
             }
             rows.extend(fields);
         }
+        let moved = self.qube_display_fields();
+        rows.retain(|row| match row {
+            ModuleSettingsRow::Field { group_idx, field_idx } => !moved.contains(&(*group_idx, *field_idx)),
+            ModuleSettingsRow::Section(group_idx) => self.module_settings.groups[*group_idx].fields.iter().enumerate()
+                .any(|(field_idx, _)| !moved.contains(&(*group_idx, field_idx))),
+            _ => true,
+        });
         rows
     }
 
@@ -1359,6 +1504,9 @@ impl EntropyApp {
             .enumerate()
             .filter(|(_, field)| {
                 group.field_visible_for_selection(field, selected_module, selected_mode)
+                    && !(self.velvet_qube_trackball_group().is_some_and(|(idx, _)| idx == group_idx)
+                        && (group.module_selector_field().is_some_and(|selector| selector.qsid == field.qsid)
+                            || selected_mode.is_some_and(|mode| !group.field_visible_for_pointer_mode(field, mode))))
                     && !(self.module_presentation_model()
                         && !self.phenom_vial_model()
                         && matches!(field.qsid, 325 | 326)
@@ -1383,6 +1531,7 @@ impl EntropyApp {
                     .to_ascii_lowercase()
                     .as_str()
                 {
+                    "trackball enabled" if self.velvet_qube_trackball_page() => 0,
                     "module" => 0,
                     "ball dpi" | "touch dpi" => 1,
                     "acceleration" => 2,
@@ -1618,30 +1767,19 @@ impl EntropyApp {
         content_rect: egui::Rect,
     ) {
         let lang = self.app_settings.language;
-        let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-        crate::ui_style::allocate_ui_at_rect(ui, content_rect, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr_catalog(
-                        lang,
-                        self.module_settings_title_key(),
-                    ))
-                    .size(18.0)
-                    .strong(),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr_catalog(
-                        lang,
-                        self.module_settings_description_key(),
-                    ))
-                    .size(13.0)
-                    .color(app_muted_text(dark)),
-                );
-                ui.add_space(24.0);
-
+        let title = crate::i18n::tr_catalog(lang, self.module_settings_title_key());
+        let description = if self.velvet_qube_trackball_page() {
+            ""
+        } else {
+            crate::i18n::tr_catalog(lang, self.module_settings_description_key())
+        };
+        settings_page(
+            ui,
+            content_rect,
+            title,
+            description,
+            |ui| {
                 if !self.module_settings.supported {
                     crate::ui_style::modal_empty_state(
                         ui,
@@ -1688,8 +1826,8 @@ impl EntropyApp {
                         list.track_hovered,
                     );
                 }
-            });
-        });
+            },
+        );
     }
 }
 
@@ -1697,6 +1835,9 @@ impl EntropyApp {
 mod tests {
     use super::*;
     include!("module_ui_series_tests.inc");
+    include!("velvet_trackball_tests.inc");
+    include!("velvet_final_tests.inc");
+    include!("velvet_auto_layer_tests.inc");
     include!("k04_sliders_tests.inc");
     include!("module_scope_regression.inc");
     include!("phenom_trackball_speed_tests.inc");
@@ -1707,6 +1848,31 @@ mod tests {
     include!("phenom_rotation_offset_tests.inc");
     include!("phenom_trackball_page_tests.inc");
     include!("module_side_selector_tests.inc");
+    include!("k03_global_encoder_tests.inc");
+    include!("imperial_global_encoder_tests.inc");
+    include!("imperial_display_contract_tests.inc");
+    include!("op36_display_contract_tests.inc");
+
+    #[test]
+    fn qube_profile_bound_velvet_definition_retains_legacy_transport_policy() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = test_app();
+        let dev = crate::device::Device {
+            name: "Velvet".into(), vendor_id: 0xE126, product_id: 0x00BE,
+            manufacturer: String::new(), serial_number: String::new(), bus_type: "Bluetooth".into(),
+            path: "bound-velvet".into(), instance_token: String::new(), firmware: FirmwareProtocol::Rynk,
+        };
+        app.device_about_info = Some(DeviceAboutInfo { path: dev.path.clone(),
+            vendor_id: dev.vendor_id, product_id: dev.product_id,
+            definition_product_name: Some("Velvet (Qube)"), ..Default::default() });
+        app.device_manager.replace_devices(vec![dev]); app.selected_device = Some(0);
+        assert!(app.velvet_qube_trackball_page());
+        app.device_about_info.as_mut().unwrap().path = "other-endpoint".into();
+        assert!(!app.velvet_qube_trackball_page());
+        app.device_about_info = None;
+        assert!(!app.velvet_qube_trackball_page());
+    }
+
 
     #[test]
     fn hpd_touchpad_groups_keep_dynamic_fields_and_own_the_touchpad_route() {
@@ -1810,6 +1976,140 @@ mod tests {
         assert_eq!(app.module_settings_title_key(), "modules_settings.title");
     }
 
+    include!("qube_display_style_tests.inc");
+
+    #[test]
+    fn qube_display_moves_to_display_without_changing_owned_values() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.module_settings = EntropyApp::module_settings_from_definition(
+            &qube_display_definition(), &[336, 337, 338]);
+        app.module_settings.set_value(336, 37);
+        app.module_settings.set_value(337, 1);
+        app.module_settings.set_value(338, 0);
+        let before = app.module_settings.values.clone();
+        assert!(visible_module_qsids(&app).is_empty(), "display rows must leave Modules");
+        for language in [crate::i18n::Language::Russian, crate::i18n::Language::English] {
+            app.app_settings.language = language;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.draw_display_settings_page(ui, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0)));
+            });
+            output.textures_delta.clear();
+            fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                    egui::Shape::Vec(shapes) => for shape in shapes { texts(shape, out); },
+                    _ => {}
+                }
+            }
+            let mut labels = Vec::new();
+            for shape in output.shapes { texts(&shape.shape, &mut labels); }
+            for key in ["modules_settings.display_brightness", "modules_settings.display_background", "modules_settings.display_text_size"] {
+                let expected = crate::i18n::tr_catalog(language, key);
+                assert_eq!(labels.iter().filter(|label| label.as_str() == expected).count(), 1, "{labels:?}");
+            }
+            assert_eq!(app.module_settings.values, before, "painting must not edit settings");
+        }
+    }
+
+    #[test]
+    fn qube_display_real_rynk_write_reload_and_legacy_guards() {
+        use crate::rynk::session::testing::{board, link, Stored};
+        use rmk_types_rynk::protocol::rynk::Cmd;
+        let definition = qube_display_definition();
+        let mut app = test_app();
+        app.module_settings = EntropyApp::module_settings_from_definition(&definition, &[336, 337, 338]);
+        let mut stored = Stored::new(1, 1, 1);
+        for (id, value) in [(336, 37), (337, 1), (338, 0)] {
+            app.module_settings.set_value(id, value);
+            stored.settings.insert(id, vec![value as u8]);
+        }
+        let (board, state) = board(stored);
+        app.hid_device = Some(crate::rynk::session::RynkSession::new(link("qube-display", &board)).into());
+        for (id, value) in [(336, 61), (337, 0), (338, 1)] {
+            let field = app.module_settings.groups[0].fields.iter().find(|f| f.qsid == id).unwrap().clone();
+            app.write_module_setting_value(0, &field, value);
+            drain_hid_writes(&mut app, &egui::Context::default());
+            let session = app.hid_device.as_ref().unwrap().as_rynk().unwrap();
+            let loaded = EntropyApp::read_module_settings(&definition, &[336, 337, 338], session);
+            assert_eq!(loaded.value(id), value);
+            assert_eq!(state.lock().unwrap().settings.get(&id), Some(&vec![value as u8]));
+        }
+        assert_eq!(state.lock().unwrap().writes(), vec![Cmd::SetSetting; 3]);
+        app.module_settings = EntropyApp::module_settings_from_definition(&definition, &[]);
+        assert!(app.qube_display_fields().is_empty(), "old firmware without advertised IDs");
+        app.module_settings = EntropyApp::module_settings_from_definition(&definition, &[336]);
+        assert_eq!(app.qube_display_fields(), vec![(0, 0)]);
+        app.module_settings.groups[0].fields[0].max = 255;
+        assert!(app.qube_display_fields().is_empty(), "unknown contract stays in Modules");
+        assert_eq!(visible_module_qsids(&app), vec![336]);
+    }
+
+    #[test]
+    fn qube_display_painted_edits_reach_real_rynk_owner() {
+        use crate::rynk::session::testing::{board, link, Stored};
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let definition = qube_display_definition();
+        let mut app = test_app();
+        app.app_settings.language = crate::i18n::Language::English;
+        app.module_settings = EntropyApp::module_settings_from_definition(&definition, &[336, 337, 338]);
+        let mut stored = Stored::new(1, 1, 1);
+        for (id, value) in [(336, 37), (337, 1), (338, 0)] {
+            app.module_settings.set_value(id, value);
+            stored.settings.insert(id, vec![value as u8]);
+        }
+        let (board, state) = board(stored);
+        app.hid_device = Some(crate::rynk::session::RynkSession::new(link("qube-ui", &board)).into());
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 800.0))
+            .with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
+                |ui, app: &mut EntropyApp| app.draw_display_settings_page(ui, ui.max_rect()), app);
+        h.run();
+        assert!(state.lock().unwrap().writes().is_empty());
+        assert!(h.query_by_role(Role::TextInput).is_none());
+        for value in [0u16, 9, 10, 99, 100, 61] {
+            h.get_by_role(Role::Slider).set_value_accesskit(f64::from(value));
+            h.run_steps(1);
+            drain_hid_writes(h.state_mut(), &egui::Context::default());
+            let loaded = EntropyApp::read_module_settings(&definition, &[336, 337, 338],
+                h.state().hid_device.as_ref().unwrap().as_rynk().unwrap());
+            assert_eq!(loaded.value(336), value, "percentage must be written without reflection");
+        }
+        let track = h.get_by_role(Role::Slider).rect();
+        for (pos, value) in [(track.left_center(), 0), (track.right_center(), 100)] {
+            h.hover_at(pos); h.run_steps(1);
+            h.drag_at(pos); h.run_steps(1);
+            h.drop_at(pos); h.run_steps(1);
+            drain_hid_writes(h.state_mut(), &egui::Context::default());
+            let loaded = EntropyApp::read_module_settings(&definition, &[336, 337, 338],
+                h.state().hid_device.as_ref().unwrap().as_rynk().unwrap());
+            assert_eq!(loaded.value(336), value);
+        }
+        h.get_by_role(Role::Slider).set_value_accesskit(61.0); h.run_steps(1);
+        drain_hid_writes(h.state_mut(), &egui::Context::default());
+        fn text_position(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Pos2 {
+            fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, label)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|s| find(&s.shape, label)).unwrap_or_else(|| panic!("missing painted {label}"))
+        }
+        for label in ["Blue", "Black", "Compact", "Large"] {
+            let pos = text_position(&h.output().shapes, label);
+            h.hover_at(pos); h.run_steps(1);
+            h.drag_at(pos); h.run_steps(1);
+            h.drop_at(pos); h.run();
+            drain_hid_writes(h.state_mut(), &egui::Context::default());
+        }
+        let session = h.state().hid_device.as_ref().unwrap().as_rynk().unwrap();
+        let loaded = EntropyApp::read_module_settings(&definition, &[336, 337, 338], session);
+        assert_eq!([loaded.value(336), loaded.value(337), loaded.value(338)], [61, 0, 1]);
+        assert_eq!(state.lock().unwrap().writes().len(), 11);
+    }
+
     fn qube_display_definition() -> serde_json::Value {
         serde_json::from_str(include_str!(
             "../../tests/fixtures/qube-display-settings.json"
@@ -1857,7 +2157,7 @@ mod tests {
             app.module_settings.set_value(149, module);
             let qsids = visible_module_qsids(&app);
             for qsid in [336, 337, 338] {
-                assert!(qsids.contains(&qsid));
+                assert!(!qsids.contains(&qsid));
             }
         }
         let (device, recorder) = crate::hid::HidDevice::test_device();

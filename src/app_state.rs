@@ -456,8 +456,9 @@ pub(crate) fn key_binding_label_with_macro_names(
                 return label;
             }
             if let Some(parts) = crate::rmk_native::rmk_mod_tap_parts(action) {
-                let hold =
-                    crate::keycode::modifier_label_from_bits(parts.hold_modifier_bits() as u16);
+                let hold = crate::keycode::mod_tap_hold_label(
+                    &crate::keycode::modifier_label_from_bits(parts.hold_modifier_bits() as u16),
+                );
                 let tap = keycode_label_with_names_and_layout(
                     parts.tap_value(),
                     custom,
@@ -470,7 +471,9 @@ pub(crate) fn key_binding_label_with_macro_names(
                 let hold = if base & 0xF000 == 0x4000 {
                     format!("L{}", (base >> 8) & 0x0F)
                 } else {
-                    crate::keycode::modifier_label_from_bits((base >> 8) & 0x1F)
+                    crate::keycode::mod_tap_hold_label(
+                        &crate::keycode::modifier_label_from_bits((base >> 8) & 0x1F),
+                    )
                 };
                 let tap = keycode_label_with_macro_names(
                     tap,
@@ -639,6 +642,9 @@ use std::sync::mpsc;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct VialFeatureSupport {
+    /// A positive protocol identity. Missing legacy evidence stays Unknown.
+    pub(crate) action_firmware: crate::action_support::FirmwareFamily,
+    pub(crate) action_evidence: crate::firmware_action_evidence::FirmwareActionEvidence,
     pub(crate) universal_macros: bool,
     pub(crate) caps_word: bool,
     pub(crate) layer_lock: bool,
@@ -656,6 +662,9 @@ pub(crate) enum MacroExtKeycodesDisabledReason {
 pub(crate) struct DeviceAboutInfo {
     pub(crate) manufacturer: String,
     pub(crate) product: String,
+    /// Presentation only, qualified by the connected board definition.
+    /// Never replaces the bus product string or name-based storage keys.
+    pub(crate) definition_product_name: Option<&'static str>,
     pub(crate) vendor_id: u16,
     pub(crate) product_id: u16,
     pub(crate) path: String,
@@ -1396,6 +1405,18 @@ pub(crate) struct ConnectResult {
     )>,
 }
 
+impl ConnectResult {
+    /// A partially read snapshot is not a connection after its owner retires.
+    pub(crate) fn require_live_transport(self) -> Result<Self, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.hid_device.as_ref().is_none_or(|hid| !hid.is_transport_available()) {
+            return Err("HID transport retired or unavailable during connection setup; reconnect the device and retry".to_owned());
+        }
+        Ok(self)
+    }
+}
+
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum ConnectTaskMessage {
     Progress(String),
@@ -1715,16 +1736,34 @@ impl KeyOverrideOptionsState {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct KeyOverrideEntry {
-    pub(crate) trigger: u16,
-    pub(crate) replacement: u16,
+    pub(crate) trigger: crate::keyboard::KeyBinding,
+    pub(crate) replacement: crate::keyboard::KeyBinding,
+    /// Original native Fork backing for fields not exposed by the Vial-shaped
+    /// editor. Edits merge into this source; snapshots and backups retain it.
+    pub(crate) native: Option<rmk_types_rynk::fork::Fork>,
     pub(crate) layers: u16,
     pub(crate) trigger_mods: u8,
     pub(crate) negative_mod_mask: u8,
     pub(crate) suppressed_mods: u8,
     pub(crate) options: KeyOverrideOptionsState,
 }
+
+impl PartialEq for KeyOverrideEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.trigger == other.trigger && self.replacement == other.replacement
+            && self.layers == other.layers && self.trigger_mods == other.trigger_mods
+            && self.negative_mod_mask == other.negative_mod_mask
+            && self.suppressed_mods == other.suppressed_mods && self.options == other.options
+            && match (&self.native, &other.native) {
+                (None, None) => true,
+                (Some(a), Some(b)) => crate::rynk::dynamic::identical_fork(a, b),
+                _ => false,
+            }
+    }
+}
+impl Eq for KeyOverrideEntry {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AltRepeatKeyOptionsState {
@@ -2041,6 +2080,7 @@ pub(crate) struct ModuleSettingsGroup {
 
 impl ModuleSettingsGroup {
     pub(crate) fn is_global_encoder_settings(&self) -> bool {
+        if self.is_k03_global_encoder_step() { return true; }
         self.kind == ModuleSettingsGroupKind::Other
             && self.title.eq_ignore_ascii_case("Encoders")
             && self.fields.len() == 2
@@ -2050,6 +2090,14 @@ impl ModuleSettingsGroup {
                         && field.kind == ModuleSettingKind::Select
                 })
             })
+    }
+
+    pub(crate) fn is_k03_global_encoder_step(&self) -> bool {
+        self.kind == ModuleSettingsGroupKind::Other && self.title == "Encoders"
+            && self.fields.len() == 1 && self.fields[0].qsid == 352
+            && self.fields[0].title == "Encoder steps"
+            && self.fields[0].kind == ModuleSettingKind::Select && self.fields[0].width == 1
+            && self.fields[0].variants == ["1", "2", "3", "4", "5", "6", "7", "8"]
     }
 
     pub(crate) fn module_selector_field(&self) -> Option<&ModuleSettingField> {
@@ -5788,6 +5836,8 @@ pub struct EntropyApp {
     /// device B that connected in the meantime.
     pub(crate) pending_entlayout_import_path: Option<(std::path::PathBuf, u64)>,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) cross_keyboard_import: Option<super::entlayout::CrossKeyboardImport>,
+    #[cfg(not(target_arch = "wasm32"))]
     /// An `.entlayout` import a Rynk board would lose part of, waiting for the
     /// user: the path and connection generation as pending, and what goes.
     pub(crate) entlayout_losses_prompt: Option<(std::path::PathBuf, u64, String)>,
@@ -6109,6 +6159,8 @@ pub struct EntropyApp {
     pub(crate) key_override_entries: Vec<KeyOverrideEntry>,
     pub(crate) key_override_names: Vec<String>,
     pub(crate) key_override_dirty: bool,
+    /// Recovery intent belongs to this queued draft, not to action capability.
+    pub(crate) key_override_recovery_pending: bool,
     pub(crate) key_override_visible_count: usize,
     pub(crate) key_override_undo_stack: Vec<(Vec<KeyOverrideEntry>, Vec<String>, usize, usize)>,
     pub(crate) text_expander_deleted_rules: Vec<(usize, crate::text_expander::TextExpansionRule)>,

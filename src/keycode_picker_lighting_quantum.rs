@@ -1,89 +1,116 @@
 use super::*;
 
-// Lighting controls of the RGB tab: caption, keycode, tooltip.
-const BACKLIGHT_KEYS: &[(&str, u16, &str)] = &[
-    ("Toggle", 0x7800, "Toggle backlight on/off"),
-    ("Cycle", 0x7801, "Cycle through backlight brightness levels"),
-    ("Breathing", 0x7802, "Toggle breathing effect on/off"),
-    ("On", 0x7805, "Turn backlight on"),
-    ("Off", 0x7806, "Turn backlight off"),
-    ("Brightness -", 0x7804, "Decrease backlight brightness"),
-    ("Brightness +", 0x7803, "Increase backlight brightness"),
+// Lighting controls of the RGB tab: caption, shared catalog name, tooltip.
+const BACKLIGHT_KEYS: &[(&str, &str, &str)] = &[
+    ("Toggle", "BL_TOGG", "Toggle backlight on/off"),
+    (
+        "Cycle",
+        "BL_STEP",
+        "Cycle through backlight brightness levels",
+    ),
+    ("Breathing", "BL_BRTG", "Toggle breathing effect on/off"),
+    ("On", "BL_ON", "Turn backlight on"),
+    ("Off", "BL_OFF", "Turn backlight off"),
+    ("Brightness -", "BL_DEC", "Decrease backlight brightness"),
+    ("Brightness +", "BL_INC", "Increase backlight brightness"),
 ];
 
 // QMK rgblight.
-const RGB_UNDERGLOW_KEYS: &[(&str, u16, &str)] = &[
-    ("Toggle", 0x7A00, "Toggle RGB lighting on/off"),
-    ("Prev Mode", 0x7A02, "Switch to previous RGB animation mode"),
-    ("Next Mode", 0x7A01, "Switch to next RGB animation mode"),
-    ("Hue -", 0x7A04, "Decrease color hue"),
-    ("Hue +", 0x7A03, "Increase color hue"),
-    ("Saturation -", 0x7A06, "Decrease color saturation"),
-    ("Saturation +", 0x7A05, "Increase color saturation"),
-    ("Brightness -", 0x7A08, "Decrease brightness"),
-    ("Brightness +", 0x7A07, "Increase brightness"),
-    ("Speed -", 0x7A0A, "Decrease animation speed"),
-    ("Speed +", 0x7A09, "Increase animation speed"),
-    ("Effect -", 0x7A0C, "Previous RGB effect"),
-    ("Effect +", 0x7A0B, "Next RGB effect"),
+const RGB_UNDERGLOW_KEYS: &[(&str, &str, &str)] = &[
+    ("Toggle", "RGB_TOG", "Toggle RGB lighting on/off"),
+    (
+        "Prev Mode",
+        "RGB_RMOD",
+        "Switch to previous RGB animation mode",
+    ),
+    ("Next Mode", "RGB_MOD", "Switch to next RGB animation mode"),
+    ("Hue -", "RGB_HUD", "Decrease color hue"),
+    ("Hue +", "RGB_HUI", "Increase color hue"),
+    ("Saturation -", "RGB_SAD", "Decrease color saturation"),
+    ("Saturation +", "RGB_SAI", "Increase color saturation"),
+    ("Brightness -", "RGB_VAD", "Decrease brightness"),
+    ("Brightness +", "RGB_VAI", "Increase brightness"),
+    ("Speed -", "RGB_SPD", "Decrease animation speed"),
+    ("Speed +", "RGB_SPI", "Increase animation speed"),
+    // The existing Effect captions are aliases of mode stepping, not extra wires.
+    ("Effect -", "RGB_RMOD", "Previous RGB effect"),
+    ("Effect +", "RGB_MOD", "Next RGB effect"),
 ];
 
-const RGB_MATRIX_MODE_KEYS: &[(&str, u16, &str)] = &[
-    ("Plain", 0x7A0D, "RGB Matrix: solid color, no animation"),
+// These are RGBLight presets, not RGB Matrix modes. Their catalog requirement
+// remains Unknown until a genuine per-effect availability report exists.
+const RGB_UNDERGLOW_MODE_KEYS: &[(&str, &str, &str)] = &[
+    (
+        "Plain",
+        "RGB_M_P",
+        "RGB underglow: solid color, no animation",
+    ),
     (
         "Breathe",
-        0x7A0E,
-        "RGB Matrix: breathing effect — smooth brightness fade",
+        "RGB_M_B",
+        "RGB underglow: breathing effect — smooth brightness fade",
     ),
     (
         "Rainbow",
-        0x7A0F,
-        "RGB Matrix: rainbow gradient across all keys",
+        "RGB_M_R",
+        "RGB underglow: rainbow gradient across all LEDs",
     ),
-    ("Swirl", 0x7A10, "RGB Matrix: swirling rainbow pattern"),
+    (
+        "Swirl",
+        "RGB_M_SW",
+        "RGB underglow: swirling rainbow pattern",
+    ),
     (
         "Snake",
-        0x7A11,
-        "RGB Matrix: snake animation moving across keys",
+        "RGB_M_SN",
+        "RGB underglow: snake animation moving across LEDs",
     ),
-    ("Knight", 0x7A12, "RGB Matrix: Knight Rider scanning effect"),
+    (
+        "Knight",
+        "RGB_M_K",
+        "RGB underglow: Knight Rider scanning effect",
+    ),
     (
         "Xmas",
-        0x7A13,
-        "RGB Matrix: alternating red and green like Christmas lights",
+        "RGB_M_X",
+        "RGB underglow: alternating red and green like Christmas lights",
     ),
-    ("Gradient", 0x7A14, "RGB Matrix: static gradient effect"),
+    (
+        "Gradient",
+        "RGB_M_G",
+        "RGB underglow: static gradient effect",
+    ),
     (
         "Test",
-        0x7A15,
-        "RGB Matrix: test mode — cycles through R, G, B",
+        "RGB_M_T",
+        "RGB underglow: test mode — cycles through R, G, B",
     ),
 ];
 
-const RGB_MATRIX_CONTROL_KEYS: &[(&str, u16, &str)] = &[
-    ("On", 0x7A16, "Turn RGB Matrix on"),
-    ("Off", 0x7A17, "Turn RGB Matrix off"),
-    ("Toggle", 0x7A18, "Toggle RGB Matrix on/off"),
-    ("Previous", 0x7A1A, "Previous RGB Matrix animation"),
-    ("Next", 0x7A19, "Next RGB Matrix animation"),
-    ("Hue -", 0x7A1C, "Decrease RGB Matrix hue"),
-    ("Hue +", 0x7A1B, "Increase RGB Matrix hue"),
-    ("Saturation -", 0x7A1E, "Decrease RGB Matrix saturation"),
-    ("Saturation +", 0x7A1D, "Increase RGB Matrix saturation"),
-    ("Brightness -", 0x7A20, "Decrease RGB Matrix brightness"),
-    ("Brightness +", 0x7A1F, "Increase RGB Matrix brightness"),
-    ("Speed -", 0x7A22, "Decrease RGB Matrix animation speed"),
-    ("Speed +", 0x7A21, "Increase RGB Matrix animation speed"),
+const RGB_MATRIX_CONTROL_KEYS: &[(&str, &str, &str)] = &[
+    ("On", "RM_ON", "Turn RGB Matrix on"),
+    ("Off", "RM_OFF", "Turn RGB Matrix off"),
+    ("Toggle", "RM_TOGG", "Toggle RGB Matrix on/off"),
+    ("Previous", "RM_PREV", "Previous RGB Matrix animation"),
+    ("Next", "RM_NEXT", "Next RGB Matrix animation"),
+    ("Hue -", "RM_HUED", "Decrease RGB Matrix hue"),
+    ("Hue +", "RM_HUEU", "Increase RGB Matrix hue"),
+    ("Saturation -", "RM_SATD", "Decrease RGB Matrix saturation"),
+    ("Saturation +", "RM_SATU", "Increase RGB Matrix saturation"),
+    ("Brightness -", "RM_VALD", "Decrease RGB Matrix brightness"),
+    ("Brightness +", "RM_VALU", "Increase RGB Matrix brightness"),
+    ("Speed -", "RM_SPDD", "Decrease RGB Matrix animation speed"),
+    ("Speed +", "RM_SPDU", "Increase RGB Matrix animation speed"),
 ];
 
 impl KeycodePicker {
     /// Lighting controls in the order the RGB tab shows them. The long
     /// caption stays searchable as an alias of the compact keycap label.
     pub(super) fn rgb_rows(&self) -> Vec<PickerRow> {
-        let sections: [(&'static str, &[(&str, u16, &str)]); 4] = [
+        let sections: [(&'static str, &[(&str, &str, &str)]); 4] = [
             ("key_picker_text.backlight", BACKLIGHT_KEYS),
             ("key_picker_text.rgb_underglow", RGB_UNDERGLOW_KEYS),
-            ("key_picker_text.rgb_matrix_modes", RGB_MATRIX_MODE_KEYS),
+            ("key_picker_text.rgb_underglow", RGB_UNDERGLOW_MODE_KEYS),
             (
                 "key_picker_text.rgb_matrix_controls",
                 RGB_MATRIX_CONTROL_KEYS,
@@ -92,12 +119,21 @@ impl KeycodePicker {
         let mut rows = Vec::new();
         for (heading_key, keys) in sections {
             let heading = crate::i18n::tr_catalog(self.language, heading_key);
-            for (label, value, tip) in keys {
+            for (label, name, tip) in keys {
+                let Some(key) = crate::keycode::KEYCODES
+                    .iter()
+                    .find(|key| key.name == *name)
+                else {
+                    continue;
+                };
+                if !self.picker_value_supported(key.value) {
+                    continue;
+                }
                 rows.push(
                     self.vial_row(
                         KeycodeTab::Rgb,
                         heading,
-                        *value,
+                        key.value,
                         picker_action_label(label),
                         crate::i18n::tr_catalog(self.language, tip),
                     )
@@ -106,5 +142,65 @@ impl KeycodePicker {
             }
         }
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action_support::LightingBackend;
+
+    fn row_values(picker: &KeycodePicker) -> Vec<u16> {
+        picker
+            .rgb_rows()
+            .iter()
+            .map(|row| match row.action {
+                PickerAction::Assign(crate::keyboard::KeyBinding::Vial(value)) => value,
+                _ => panic!("lighting rows must assign catalog Vial keycodes"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lighting_rows_keep_control_order_with_correct_backend_wires() {
+        let underglow = vec![
+            0x7820, 0x7822, 0x7821, 0x7824, 0x7823, 0x7826, 0x7825, 0x7828, 0x7827, 0x782A, 0x7829,
+            0x7822, 0x7821,
+        ];
+        let mut combined = vec![0x7802, 0x7805, 0x7806, 0x7800, 0x7801, 0x7803, 0x7804];
+        combined.extend_from_slice(&underglow);
+        let matrix = vec![
+            0x7840, 0x7841, 0x7842, 0x7844, 0x7843, 0x7846, 0x7845, 0x7848, 0x7847, 0x784A, 0x7849,
+            0x784C, 0x784B,
+        ];
+        for (lighting_backend, expected) in [
+            (LightingBackend::Unknown, vec![]),
+            (LightingBackend::RgbLight, underglow),
+            (LightingBackend::BacklightRgbLight, combined),
+            (LightingBackend::RgbMatrix, matrix),
+        ] {
+            let mut picker = KeycodePicker {
+                supports_rgb: true,
+                lighting_backend,
+                ..Default::default()
+            };
+            assert_eq!(row_values(&picker), expected, "{lighting_backend:?}");
+            // Compiled presets are not proven by a lighting backend declaration.
+            assert!(row_values(&picker)
+                .iter()
+                .all(|value| !(0x782B..=0x7834).contains(value)));
+            picker.supports_rgb = false;
+            assert!(picker.rgb_rows().is_empty());
+        }
+    }
+
+    #[test]
+    fn lighting_rows_require_backend_evidence_not_just_rgb() {
+        let picker = KeycodePicker {
+            supports_rgb: true,
+            lighting_backend: LightingBackend::Unknown,
+            ..Default::default()
+        };
+        assert!(picker.rgb_rows().is_empty());
     }
 }

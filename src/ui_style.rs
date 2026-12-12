@@ -1,4 +1,4 @@
-use egui::{Color32, FontId, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, FontId, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const DEFAULT_ACCENT_RGB: u32 = (196 << 16) | (132 << 8) | 144;
@@ -236,6 +236,14 @@ impl ResponsiveMetrics {
         self.value(452.0)
     }
 
+    pub fn settings_page_content_width(self, window_width: f32) -> f32 {
+        (window_width * 0.64).clamp(self.settings_content_width(), self.value(720.0))
+    }
+
+    pub fn settings_row_content_width_for(self, viewport_width: f32) -> f32 {
+        (viewport_width - (self.settings_content_width() - self.settings_row_content_width())).max(0.0)
+    }
+
     pub fn settings_row_height(self) -> f32 {
         self.value(54.0)
     }
@@ -251,6 +259,17 @@ impl ResponsiveMetrics {
     pub fn settings_control_font_size(self) -> f32 {
         self.value(12.5)
     }
+}
+
+/// Width of a full settings-page list. Keep the compact metrics available for
+/// dialogs/previews; only the gap between the label and fixed-size action grows.
+/// Derive the target once from the logical window width so nested page wrappers
+/// cannot apply the proportion repeatedly, then clamp to the real parent column.
+pub fn settings_page_list_width(ui: &Ui) -> f32 {
+    let metrics = ResponsiveMetrics::from_ctx(ui.ctx());
+    metrics.settings_page_content_width(ui.ctx().content_rect().width())
+        .min(ui.available_width())
+        .max(0.0)
 }
 
 pub fn modern_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool) -> egui::Response {
@@ -462,7 +481,15 @@ pub fn modern_progress_button(
     enabled: bool,
     progress: Option<f32>,
 ) -> egui::Response {
-    modern_button_impl(ui, label, size, 12.5, enabled, progress)
+    modern_button_impl(
+        ui,
+        label,
+        size,
+        12.5,
+        enabled,
+        progress,
+        ModernButtonStyle::Filled,
+    )
 }
 
 pub fn modern_button_with_font(
@@ -472,7 +499,98 @@ pub fn modern_button_with_font(
     font_size: f32,
     enabled: bool,
 ) -> egui::Response {
-    modern_button_impl(ui, label, size, font_size, enabled, None)
+    modern_button_impl(
+        ui,
+        label,
+        size,
+        font_size,
+        enabled,
+        None,
+        ModernButtonStyle::Filled,
+    )
+}
+
+/// Content-sized controls never expand merely because the parent row is wide.
+/// Measure the displayed (possibly multiline) caption with the actual font.
+pub fn modern_content_button_size(
+    ui: &Ui,
+    label: &str,
+    height: f32,
+    font_size: f32,
+    min_width: f32,
+    max_width: f32,
+) -> Vec2 {
+    let metrics = ResponsiveMetrics::from_ctx(ui.ctx());
+    let caption = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(font_size),
+        ui.visuals().text_color(),
+    );
+    egui::vec2(
+        (caption.size().x + metrics.value(20.0))
+            .max(min_width)
+            .min(max_width.max(0.0)),
+        height,
+    )
+}
+
+/// Match a left-aligned horizontal_wrapped toolbar without shrinking fonts.
+/// Use this height when reserving its fixed footer before rendering the list.
+pub fn modern_button_row_height(sizes: &[Vec2], width: f32, gap: Vec2) -> f32 {
+    let mut height = 0.0_f32;
+    let mut line_width = 0.0_f32;
+    let mut line_height = 0.0_f32;
+    for size in sizes {
+        if line_height > 0.0 && line_width + gap.x + size.x > width {
+            height += line_height + gap.y;
+            line_width = 0.0;
+            line_height = 0.0;
+        }
+        if line_height > 0.0 {
+            line_width += gap.x;
+        }
+        line_width += size.x;
+        line_height = line_height.max(size.y);
+    }
+    height + line_height
+}
+
+/// Quiet secondary action: keep the full hit target and a permanently visible
+/// caption; show the surface only on hover, press or keyboard focus.
+pub fn modern_quiet_button_with_font(
+    ui: &mut Ui,
+    label: &str,
+    size: Vec2,
+    font_size: f32,
+    enabled: bool,
+) -> egui::Response {
+    modern_button_impl(
+        ui,
+        label,
+        size,
+        font_size,
+        enabled,
+        None,
+        ModernButtonStyle::Quiet,
+    )
+}
+
+/// Shared reorder/remove action styling for list rows. Keep the existing hit
+/// target; only show a surface on interaction, as in the macro sequence.
+pub fn modern_row_action_button(
+    ui: &mut Ui,
+    label: &str,
+    size: Vec2,
+    enabled: bool,
+) -> egui::Response {
+    let font_size = ResponsiveMetrics::from_ctx(ui.ctx()).settings_control_font_size();
+    modern_quiet_button_with_font(ui, label, size, font_size, enabled)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModernButtonStyle {
+    Filled,
+    Quiet,
 }
 
 fn modern_button_impl(
@@ -482,6 +600,7 @@ fn modern_button_impl(
     font_size: f32,
     enabled: bool,
     progress: Option<f32>,
+    style: ModernButtonStyle,
 ) -> egui::Response {
     let enabled = enabled && ui.is_enabled() && progress.is_none();
     let dark = ui.visuals().dark_mode;
@@ -493,14 +612,18 @@ fn modern_button_impl(
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let active = enabled && resp.is_pointer_button_down_on();
     let hovered = enabled && resp.hovered();
+    let quiet = style == ModernButtonStyle::Quiet;
+    let focused = enabled && resp.has_focus();
     let fill = if active {
         if dark {
             Color32::from_rgb(56, 56, 59)
         } else {
             Color32::from_rgb(232, 232, 235)
         }
-    } else if hovered {
+    } else if hovered || (quiet && focused) {
         hover_fill(dark)
+    } else if quiet {
+        Color32::TRANSPARENT
     } else {
         surface_fill(dark)
     };
@@ -508,7 +631,11 @@ fn modern_button_impl(
         rect,
         9.0,
         fill,
-        modal_outline_stroke(dark),
+        if quiet && !focused {
+            Stroke::NONE
+        } else {
+            modal_outline_stroke(dark)
+        },
         egui::StrokeKind::Inside,
     );
     if let Some(progress) = progress {
@@ -590,23 +717,29 @@ pub fn modern_text_preview_field_sized(
     height: f32,
     hint: &str,
 ) -> egui::Response {
-    let mut display = text.replace(['\r', '\n'], " ");
-    let field_rect = paint_modern_text_field_frame(ui, id, width, height, true);
-    let inner_rect = field_rect.shrink2(Vec2::new(10.0, 0.0));
-    allocate_ui_at_rect(ui, inner_rect, |ui| {
-        ui.set_clip_rect(ui.clip_rect().intersect(inner_rect));
-        ui.add_sized(
-            inner_rect.size(),
-            egui::TextEdit::singleline(&mut display)
-                .id(id)
-                .hint_text(hint)
-                .font(FontId::proportional(12.5 * (height / 32.0).clamp(1.0, 1.3)))
-                .frame(egui::Frame::NONE)
-                .interactive(false)
-                .align(egui::Align2::LEFT_CENTER),
-        );
+    let field = paint_modern_text_field_frame(ui, id, width, height, true);
+    let inner = field.shrink2(Vec2::new(10.0, 0.0));
+    let display = if text.is_empty() { hint } else { text }.replace(['\r', '\n'], " ");
+    let font_size = 12.5 * (height / 32.0).clamp(1.0, 1.3);
+    let color = if text.is_empty() {
+        muted_text(ui.visuals().dark_mode)
+    } else {
+        ui.visuals().text_color()
+    };
+    allocate_ui_at_rect(ui, inner, |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(inner));
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add_sized(
+                inner.size(),
+                egui::Label::new(RichText::new(display).size(font_size).color(color))
+                    .truncate()
+                    .halign(egui::Align::Min)
+                    .selectable(false),
+            );
+        });
     });
-    let response = ui.interact(field_rect, id.with("preview_click"), Sense::click());
+    ui.advance_cursor_after_rect(field);
+    let response = ui.interact(field, id.with("preview_click"), Sense::click());
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -621,41 +754,60 @@ pub fn modern_multiline_text_field_sized(
     hint: &str,
     char_limit: usize,
 ) -> egui::Response {
-    // Let the modal surface show through; the large editor needs an outline,
-    // not a second gray panel behind the text.
+    modern_multiline_text_field_impl(ui, id, text, size, hint, char_limit, None).response.response
+}
+
+pub fn modern_multiline_text_field_sized_with_layouter(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    size: Vec2,
+    hint: &str,
+    char_limit: usize,
+    layouter: &mut dyn FnMut(&Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley>,
+) -> egui::widgets::text_edit::TextEditOutput {
+    modern_multiline_text_field_impl(ui, id, text, size, hint, char_limit, Some(layouter))
+}
+
+fn modern_multiline_text_field_impl(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    size: Vec2,
+    hint: &str,
+    char_limit: usize,
+    layouter: Option<&mut dyn FnMut(&Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley>>,
+) -> egui::widgets::text_edit::TextEditOutput {
+    // One frame, padding and scrolling owner for plain and rich multiline text.
     let rect = paint_modern_text_field_frame_with_fill(
-        ui,
-        id,
-        size.x,
-        size.y,
-        true,
-        Some(Color32::TRANSPARENT),
+        ui, id, size.x, size.y, true, Some(Color32::TRANSPARENT),
     );
     let inner_size = (size - Vec2::new(20.0, 20.0)).max(Vec2::new(1.0, 1.0));
-    let response = allocate_ui_at_rect(ui, rect.shrink2(Vec2::splat(10.0)), |ui| {
+    let inner_rect = rect.shrink2(Vec2::splat(10.0));
+    let output = allocate_ui_at_rect(ui, inner_rect, |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(inner_rect));
         egui::ScrollArea::vertical()
             .id_salt(id.with("scroll"))
             .max_height(inner_size.y)
             .show(ui, |ui| {
-                ui.add_sized(
-                    inner_size,
-                    egui::TextEdit::multiline(text)
-                        .id(id)
-                        .desired_width(inner_size.x)
-                        .min_size(inner_size)
-                        .hint_text(hint)
-                        .font(FontId::proportional(13.0))
-                        .char_limit(char_limit)
-                        .frame(egui::Frame::NONE),
-                )
-            })
-            .inner
-    })
-    .inner;
-    if response.hovered() {
+                let mut editor = egui::TextEdit::multiline(text)
+                    .id(id)
+                    .desired_width(inner_size.x)
+                    .min_size(inner_size)
+                    .hint_text(hint)
+                    .font(FontId::proportional(13.0))
+                    .char_limit(char_limit)
+                    .frame(egui::Frame::NONE);
+                if let Some(layouter) = layouter {
+                    editor = editor.layouter(layouter);
+                }
+                editor.show(ui)
+            }).inner
+    }).inner;
+    if output.response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
     }
-    response
+    output
 }
 
 pub fn modern_text_field_interactive(
@@ -711,6 +863,9 @@ fn modern_text_field_impl(
         )
     })
     .inner;
+    // The inner text UI must not retreat the parent's cursor inside the
+    // painted frame: adjacent suffixes/actions start after the outer border.
+    ui.advance_cursor_after_rect(field_rect);
     if resp.hovered() && interactive {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
     }
@@ -1353,6 +1508,179 @@ pub fn paint_floating_scrollbar_handle(
     ui.painter().rect_filled(handle_rect, 3.0, handle_fill);
 }
 
+/// Sentence-case headings without altering the remaining words or any values.
+pub fn import_summary_heading(text: &str) -> String {
+    if let Some((index, first)) = text.char_indices().find(|(_, ch)| ch.is_alphabetic()) {
+        format!("{}{}{}", &text[..index], first.to_uppercase(), &text[index + first.len_utf8()..])
+    } else {
+        text.to_owned()
+    }
+}
+
+#[derive(Default)]
+struct ImportSummaryLine<'a> {
+    text: &'a str,
+    details_title: Option<&'a str>,
+    details: Vec<&'a str>,
+}
+
+/// Shared readable import summary for confirmation and result dialogs.
+/// Indented details attach to the preceding line, not to an entire section.
+/// Section boundaries are presentation only; compatibility is decided by owners.
+pub fn import_summary_text(ui: &mut Ui, body: &str) {
+    let dark = ui.visuals().dark_mode;
+    let mut intro = Vec::new();
+    let mut sections: Vec<(&str, Vec<ImportSummaryLine<'_>>)> = Vec::new();
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.is_empty() { continue; }
+        if raw.starts_with('\t') {
+            if let Some(item) = sections.last_mut().and_then(|(_, lines)| lines.last_mut()) {
+                if item.details_title.is_none() {
+                    item.details_title = Some(line.trim_end_matches(':'));
+                } else {
+                    item.details.push(line);
+                }
+            }
+        } else if let Some(title) = line.strip_suffix(':') {
+            sections.push((title, Vec::new()));
+        } else if let Some((_, lines)) = sections.last_mut() {
+            lines.push(ImportSummaryLine { text: line.strip_prefix("• ").unwrap_or(line), ..Default::default() });
+        } else {
+            intro.push(line);
+        }
+    }
+    if !intro.is_empty() {
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            for (index, line) in intro.into_iter().enumerate() {
+                let rich = if index == 0 {
+                    RichText::new(line).size(22.0).line_height(Some(28.0)).strong()
+                } else {
+                    RichText::new(line).size(13.0).line_height(Some(20.0)).color(muted_text(dark))
+                };
+                ui.add(egui::Label::new(rich).wrap());
+            }
+        });
+        ui.add_space(28.0);
+    }
+    for (section_index, (title, lines)) in sections.into_iter()
+        .filter(|(_, lines)| !lines.is_empty()).enumerate() {
+        let width = ui.available_width();
+        // Open editorial sections: hierarchy comes from type and whitespace,
+        // never from outlined cards or a separate surface in either theme.
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(16, 0))
+            .show(ui, |ui| {
+                ui.set_width((width - 32.0).max(1.0));
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.add(egui::Label::new(RichText::new(import_summary_heading(title))
+                    .size(14.5).line_height(Some(20.0)).strong()
+                    .extra_letter_spacing(0.3)).wrap());
+                ui.add_space(5.0);
+                for (line_index, item) in lines.into_iter().enumerate() {
+                    ui.add(egui::Label::new(RichText::new(item.text)
+                        .size(13.0).line_height(Some(20.0))).wrap());
+                    if let Some(title) = item.details_title.filter(|_| !item.details.is_empty()) {
+                        egui::CollapsingHeader::new(RichText::new(import_summary_heading(title))
+                            .size(12.0).color(muted_text(dark)))
+                            .id_salt(("import_item_details", section_index, line_index))
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                for detail in item.details {
+                                    ui.add(egui::Label::new(RichText::new(detail)
+                                        .size(12.0).line_height(Some(18.0))
+                                        .color(muted_text(dark))).wrap());
+                                }
+                            });
+                    }
+                }
+            });
+        ui.add_space(22.0);
+    }
+}
+
+/// Scrollable paragraphs with a stable gutter and the shared floating handle.
+/// Actions belong outside `rect`, not inside this content.
+pub fn import_summary_content(ui: &mut Ui, rect: Rect, body: &str) {
+    modal_scroll_content(ui, rect, "import_summary_scroll", |ui| {
+        import_summary_text(ui, body);
+    });
+}
+
+/// Shared bounded modal body for natural paragraphs, instructions and disclosures.
+/// The caller owns a stationary footer outside this rectangle.
+pub fn modal_scroll_content<R>(
+    ui: &mut Ui,
+    rect: Rect,
+    id_salt: &'static str,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let pending_id = ui.id().with((id_salt, "pending_offset"));
+    let pending = ui.data_mut(|data| data.remove_temp::<f32>(pending_id));
+    let viewport = Rect::from_min_max(rect.min, egui::pos2(rect.right() - 18.0, rect.bottom()));
+    let output = allocate_ui_at_rect(ui, viewport, |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(viewport));
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt(id_salt)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .max_height(viewport.height())
+            .auto_shrink([false, false]);
+        let scroll = if let Some(offset) = pending { scroll.vertical_scroll_offset(offset) } else { scroll };
+        scroll.show(ui, |ui| {
+            ui.set_width(viewport.width());
+            add_contents(ui)
+        })
+    }).inner;
+    let max_offset = (output.content_size.y - output.inner_rect.height()).max(0.0);
+    if max_offset > 0.5 {
+        let track = Rect::from_min_max(egui::pos2(rect.right() - 6.0, rect.top()), rect.max);
+        let height = (track.height() * output.inner_rect.height() / output.content_size.y)
+            .clamp(24.0_f32.min(track.height()), track.height());
+        let response = ui.interact(track.expand2(Vec2::new(4.0, 0.0)),
+            output.id.with("floating_track"), Sense::click_and_drag());
+        let mut offset = output.state.clamped_offset().y;
+        if response.clicked() || response.dragged() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                offset = ((pos.y - track.top() - height / 2.0) / (track.height() - height).max(1.0))
+                    .clamp(0.0, 1.0) * max_offset;
+                ui.data_mut(|data| data.insert_temp(pending_id, offset));
+                ui.ctx().request_repaint();
+            }
+        } else if response.hovered() {
+            let delta = ui.input(|input| input.smooth_scroll_delta.y);
+            if delta != 0.0 {
+                offset = (offset - delta).clamp(0.0, max_offset);
+                ui.data_mut(|data| data.insert_temp(pending_id, offset));
+                ui.ctx().request_repaint();
+            }
+        }
+        paint_floating_scrollbar_handle(ui, track, height, offset / max_offset,
+            response.hovered() || response.dragged());
+    }
+    output.inner
+}
+
+/// A numbered instruction with a short heading and a naturally wrapped body.
+pub fn modal_instruction_step(ui: &mut Ui, number: usize, title: &str, body: &str) {
+    let metrics = ResponsiveMetrics::from_ctx(ui.ctx());
+    let muted = muted_text(ui.visuals().dark_mode);
+    ui.horizontal_top(|ui| {
+        ui.add_sized(
+            egui::vec2(metrics.value(24.0), metrics.value(20.0)),
+            egui::Label::new(RichText::new(format!("{number}.")).size(metrics.value(12.5)).color(muted)),
+        );
+        ui.vertical(|ui| {
+            ui.add(egui::Label::new(RichText::new(title)
+                .size(metrics.value(14.0)).line_height(Some(metrics.value(20.0))).strong()).wrap());
+            ui.add_space(metrics.value(3.0));
+            ui.add(egui::Label::new(RichText::new(body)
+                .size(metrics.value(12.5)).line_height(Some(metrics.value(19.0)))).wrap());
+        });
+    });
+    ui.add_space(metrics.value(16.0));
+}
+
 pub fn modal_action_button_size() -> Vec2 {
     Vec2::new(104.0, 32.0)
 }
@@ -1485,17 +1813,53 @@ pub fn settings_page_content_top(navigation_top: f32, navigation_height: f32) ->
     navigation_top + navigation_height + NAVIGATION_CONTENT_GAP
 }
 
-/// Standard Settings/Advanced title and muted description. The caller owns
-/// column alignment and the gap before the controls, as on the existing pages.
+/// Standard Settings/Advanced title and muted description. Page-level placement
+/// belongs to settings_viewport::settings_page; section callers own alignment.
 pub fn settings_section_header(ui: &mut Ui, title: &str, description: &str) -> egui::Response {
-    let title_response = ui.label(RichText::new(title.trim_end_matches('.')).size(18.0).strong());
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new(description.trim_end_matches('.'))
-            .size(13.0)
-            .color(muted_text(ui.visuals().dark_mode)),
+    let metrics = ResponsiveMetrics::from_ctx(ui.ctx());
+    let title_response = ui.label(
+        RichText::new(title.trim_end_matches('.'))
+            .size(metrics.value(18.0))
+            .strong(),
     );
+    if !description.is_empty() {
+        ui.add_space(metrics.value(6.0));
+        ui.label(
+            RichText::new(description.trim_end_matches('.'))
+                .size(metrics.value(13.0))
+                .color(muted_text(ui.visuals().dark_mode)),
+        );
+    }
     title_response
+}
+
+/// Quiet, borderless group heading inside a settings list. Allocate the same
+/// slot as the list viewport so virtualized groups retain their scroll geometry.
+pub fn settings_list_group_heading(
+    ui: &mut Ui,
+    content_width: f32,
+    row_height: f32,
+    title: &str,
+) -> egui::Response {
+    let metrics = ResponsiveMetrics::from_ctx(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(content_width, row_height),
+        egui::Sense::hover(),
+    );
+    let text_rect = egui::Rect::from_min_max(
+        rect.min + egui::vec2(metrics.value(2.0), metrics.value(16.0)),
+        rect.max - egui::vec2(0.0, metrics.value(8.0)),
+    );
+    allocate_ui_at_rect(ui, text_rect, |ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(
+                RichText::new(title.trim_end_matches('.'))
+                    .size(metrics.value(12.0))
+                    .strong()
+                    .color(muted_text(ui.visuals().dark_mode)),
+            ).truncate())
+        }).inner
+    }).inner
 }
 
 pub fn settings_list_row(
@@ -1538,7 +1902,7 @@ pub fn settings_list_row_with_tooltip(
         Stroke::new(1.0_f32, separator),
     );
 
-    let label_scale = (content_width / 452.0).clamp(1.0, 1.12);
+    let label_scale = ResponsiveMetrics::from_ctx(ui.ctx()).scale;
     let label_color = if label_enabled {
         ui.visuals().text_color()
     } else {
@@ -1594,6 +1958,105 @@ pub fn settings_list_row_with_tooltip(
             add_control,
         );
     });
+}
+
+/// Value-column width for an ordered settings sequence. Keep a readable type
+/// label while letting text/key values use the rest of the accepted page width.
+pub fn settings_sequence_control_width(metrics: ResponsiveMetrics, row_width: f32) -> f32 {
+    (row_width - metrics.value(132.0) - metrics.value(20.0)).max(0.0)
+}
+
+/// Compose the normal settings row with a numbered type, a flexible value and
+/// a fixed right-hand toolbar. A short value (e.g. a duration) cannot move the
+/// reorder/delete controls; all controls keep the shared modern styling.
+pub fn settings_sequence_row_with_tooltip(
+    ui: &mut Ui,
+    content_width: f32,
+    row_height: f32,
+    number: usize,
+    label: &str,
+    tooltip: Option<&str>,
+    add_value: impl FnOnce(&mut Ui, f32),
+    add_actions: impl FnOnce(&mut Ui, Vec2),
+) {
+    let metrics = ResponsiveMetrics::from_ctx(ui.ctx());
+    let control_width = settings_sequence_control_width(metrics, content_width);
+    settings_list_row_with_tooltip(
+        ui,
+        content_width,
+        row_height,
+        &format!("{number}. {label}"),
+        true,
+        tooltip,
+        control_width,
+        |ui| {
+            let small_size = metrics.size(26.0, 32.0);
+            let toolbar_width = small_size.x * 3.0 + metrics.value(4.0) * 2.0;
+            let available = ui.available_rect_before_wrap();
+            let controls = egui::Rect::from_center_size(
+                available.center(),
+                egui::vec2(
+                    control_width,
+                    (row_height - metrics.value(8.0)).max(small_size.y),
+                ),
+            );
+            let toolbar = egui::Rect::from_min_max(
+                egui::pos2(
+                    (controls.right() - toolbar_width).max(controls.left()),
+                    controls.center().y - small_size.y / 2.0,
+                ),
+                egui::pos2(controls.right(), controls.center().y + small_size.y / 2.0),
+            );
+            let value = egui::Rect::from_min_max(
+                controls.min,
+                egui::pos2(
+                    (toolbar.left() - metrics.value(8.0)).max(controls.left()),
+                    controls.bottom(),
+                ),
+            );
+            allocate_ui_at_rect(ui, value, |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(value));
+                ui.spacing_mut().item_spacing.x = metrics.value(8.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    add_value(ui, value.width());
+                });
+            });
+            allocate_ui_at_rect(ui, toolbar, |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(toolbar));
+                ui.spacing_mut().item_spacing.x = metrics.value(4.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    add_actions(ui, small_size);
+                });
+            });
+        },
+    );
+}
+
+/// Right-align a compact control or an ordered group inside its existing value
+/// slot. Keep left-to-right content order (e.g. number then unit) and never move
+/// the slot's neighboring toolbar or change the control's intrinsic size.
+pub fn settings_value_control<R>(
+    ui: &mut Ui,
+    width: f32,
+    add_control: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let available = ui.available_rect_before_wrap();
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(
+            (available.right() - width.max(0.0)).max(available.left()),
+            available.top(),
+        ),
+        available.max,
+    );
+    allocate_ui_at_rect(ui, rect, |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(rect));
+        ui.with_layout(
+            egui::Layout::left_to_right(egui::Align::Center),
+            add_control,
+        )
+        .inner
+    })
+    .inner
 }
 
 /// Place a read-only settings value against the right edge of its control slot.
@@ -1774,6 +2237,118 @@ fn settings_switch_impl(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_preview_has_a_visible_ellipsis_and_a_full_field_click_target() {
+        for (text, width) in [("hello".to_owned(), 168.0), ("long text ".repeat(80), 90.0)] {
+            for dark in [false, true] {
+                let ctx = egui::Context::default();
+                ctx.set_visuals(if dark {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                });
+                let mut fonts = egui::FontDefinitions::default();
+                fonts.font_data.insert(
+                    "roboto".into(),
+                    egui::FontData::from_static(include_bytes!("../assets/Roboto-Regular.ttf"))
+                        .into(),
+                );
+                fonts
+                    .families
+                    .get_mut(&egui::FontFamily::Proportional)
+                    .unwrap()
+                    .insert(0, "roboto".into());
+                ctx.set_fonts(fonts);
+                let original = text.clone();
+                let field = std::cell::Cell::new(egui::Rect::NOTHING);
+                let clicked = std::cell::Cell::new(false);
+                let frame = |events| {
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(500.0, 150.0),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let response = modern_text_preview_field_sized(
+                                ui,
+                                egui::Id::unique("text_preview"),
+                                &text,
+                                width,
+                                32.0,
+                                "Type text",
+                            );
+                            field.set(response.rect);
+                            clicked.set(response.clicked());
+                        },
+                    )
+                };
+                let output = frame(vec![]);
+                let (clip, painted) = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(text) => Some((s.clip_rect, text)),
+                        _ => None,
+                    })
+                    .expect("visible preview");
+                assert_eq!(painted.galley.rows.len(), 1);
+                assert_eq!(
+                    painted.galley.job.text, text,
+                    "preview must not append a synthetic suffix"
+                );
+                let last_glyph = painted.galley.rows[0].glyphs.last().unwrap().chr;
+                if text.len() > 100 {
+                    assert_eq!(last_glyph, '…');
+                } else {
+                    assert!(
+                        !painted.galley.elided,
+                        "short text fits without an ellipsis"
+                    );
+                    assert_eq!(last_glyph, text.chars().last().unwrap());
+                }
+                assert!(
+                    clip.expand(0.1)
+                        .contains_rect(painted.galley.rect.translate(painted.pos.to_vec2()))
+                );
+                if text.len() > 100 {
+                    assert!(
+                        painted.galley.elided,
+                        "long previews must elide rather than clip the ink"
+                    );
+                }
+                assert_eq!(text, original);
+                output.drop_without_applying_deltas();
+                let pos = field.get().right_center() - egui::vec2(2.0, 0.0);
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                ])
+                .drop_without_applying_deltas();
+                frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }])
+                .drop_without_applying_deltas();
+                assert!(
+                    clicked.get(),
+                    "clicking even the padded end opens the full editor"
+                );
+                assert_eq!(text, original);
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

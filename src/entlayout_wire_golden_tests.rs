@@ -62,8 +62,9 @@ fn import_into_rmk_keyboard_sends_the_same_vial_requests() {
         tapping_term: 200,
     };
     source.key_override_entries[0] = KeyOverrideEntry {
-        trigger: 0x04,
-        replacement: 0x05,
+        native: None,
+        trigger: 0x04.into(),
+        replacement: 0x05.into(),
         layers: 0xffff,
         trigger_mods: 0x02,
         negative_mod_mask: 0,

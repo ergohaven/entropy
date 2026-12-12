@@ -127,6 +127,107 @@ pub(super) fn show_text_expander_emoji_popup(
     result
 }
 
+/// Reusable emoji-aware multiline editing, used by expander rules and macro Text.
+/// Selection is in Unicode scalar positions; the popup never owns saved content.
+pub(crate) struct EmojiEditorConfig<'a> {
+    pub id: egui::Id,
+    pub popup_id: egui::Id,
+    pub context: usize,
+    pub label: &'a str,
+    pub hint: &'a str,
+    pub size: egui::Vec2,
+    pub char_limit: usize,
+    pub focus: bool,
+    pub language: crate::i18n::Language,
+}
+
+pub(crate) fn emoji_multiline_editor(
+    ui: &mut egui::Ui,
+    config: EmojiEditorConfig<'_>,
+    text: &mut String,
+    search: &mut String,
+    group: &mut usize,
+    target: &mut Option<(usize, usize, usize)>,
+) -> egui::Response {
+    let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+    let emoji_response = ui
+        .horizontal(|ui| {
+            ui.label(config.label);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                monochrome_emoji_picker_button(
+                    ui,
+                    egui::vec2(metrics.value(30.0), metrics.settings_control_height()),
+                )
+                .on_hover_text(crate::i18n::tr_catalog(
+                    config.language,
+                    "text_expander.emoji_button_tooltip",
+                ))
+            })
+            .inner
+        })
+        .inner;
+    ui.add_space(metrics.value(4.0));
+    let mut replacement = color_emoji_multiline_text_field(
+        ui,
+        config.id,
+        text,
+        config.size,
+        config.hint,
+        config.char_limit,
+    );
+    if config.focus {
+        replacement.request_focus();
+    }
+    if emoji_response.clicked() {
+        let (start, end) = egui::TextEdit::load_state(ui.ctx(), replacement.id)
+            .and_then(|state| state.cursor.char_range())
+            .map(|range| {
+                let a: usize = range.primary.index.into();
+                let b: usize = range.secondary.index.into();
+                (a.min(b), a.max(b))
+            })
+            .unwrap_or_else(|| {
+                let end = text.chars().count();
+                (end, end)
+            });
+        *target = Some((config.context, start, end));
+        if !egui::Popup::is_id_open(ui.ctx(), config.popup_id) {
+            search.clear();
+        }
+        egui::Popup::toggle_id(ui.ctx(), config.popup_id);
+    }
+    if let Some(emoji) = show_text_expander_emoji_popup(
+        ui,
+        config.popup_id,
+        &emoji_response,
+        search,
+        group,
+        config.language,
+        metrics.scale,
+    ) {
+        let (start, end) = (*target)
+            .filter(|(rule_idx, _, _)| *rule_idx == config.context)
+            .map(|(_, start, end)| (start, end))
+            .unwrap_or_else(|| {
+                let end = text.chars().count();
+                (end, end)
+            });
+        let cursor = insert_emoji_at_char_range(text, start, end, emoji);
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), replacement.id) {
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(cursor),
+                )));
+            egui::TextEdit::store_state(ui.ctx(), replacement.id, state);
+        }
+        replacement.request_focus();
+        *target = None;
+        replacement.mark_changed();
+    }
+    replacement
+}
+
 fn emoji_group(index: usize) -> Option<emojis::Group> {
     match index {
         0 => None,
@@ -224,7 +325,7 @@ pub(super) fn color_emoji_text_field(
     color_emoji_field(ui, id, text, width, height, hint, char_limit, true)
 }
 
-pub(super) fn color_emoji_preview_field(
+pub(crate) fn color_emoji_preview_field(
     ui: &mut egui::Ui,
     id: egui::Id,
     text: &str,
@@ -248,46 +349,9 @@ fn color_emoji_field(
 ) -> egui::Response {
     let field_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, height));
     let font_size = 12.5 * (height / 32.0).clamp(1.0, 1.3);
-    let text_color = ui.visuals().text_color();
     let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
-        let mut job = egui::text::LayoutJob::default();
-        job.wrap.max_width = if interactive {
-            wrap_width
-        } else {
-            f32::INFINITY
-        };
-        job.break_on_newline = false;
-        job.halign = egui::Align::Min;
-
-        for grapheme in buffer.as_str().graphemes(true) {
-            if emoji_has_twemoji(grapheme) {
-                for (idx, character) in grapheme.chars().enumerate() {
-                    let format = if idx == 0 {
-                        emoji_reservation_format(ui, character, font_size)
-                    } else {
-                        egui::TextFormat {
-                            font_id: egui::FontId::proportional(0.1),
-                            line_height: Some(font_size),
-                            color: egui::Color32::TRANSPARENT,
-                            ..Default::default()
-                        }
-                    };
-                    job.append(&character.to_string(), 0.0, format);
-                }
-            } else {
-                job.append(
-                    grapheme,
-                    0.0,
-                    egui::TextFormat {
-                        font_id: egui::FontId::proportional(font_size),
-                        color: text_color,
-                        ..Default::default()
-                    },
-                );
-            }
-        }
-
-        ui.fonts_mut(|fonts| fonts.layout_job(job))
+        color_emoji_layout(ui, buffer,
+            if interactive { wrap_width } else { f32::INFINITY }, font_size, false)
     };
     let output = crate::ui_style::modern_text_field_sized_with_layouter(
         ui,
@@ -302,6 +366,82 @@ fn color_emoji_field(
         &mut layouter,
     );
 
+    paint_color_emoji_spans(ui, &output, field_rect, height);
+
+    if interactive {
+        output.response.response
+    } else {
+        let response = ui.interact(field_rect, id.with("preview_click"), egui::Sense::click());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        response
+    }
+}
+
+fn color_emoji_layout(
+    ui: &egui::Ui,
+    buffer: &dyn egui::TextBuffer,
+    wrap_width: f32,
+    font_size: f32,
+    break_on_newline: bool,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    job.break_on_newline = break_on_newline;
+    job.halign = egui::Align::Min;
+    let text_color = ui.visuals().text_color();
+    for grapheme in buffer.as_str().graphemes(true) {
+        if emoji_has_twemoji(grapheme) {
+            for (idx, character) in grapheme.chars().enumerate() {
+                let format = if idx == 0 {
+                    emoji_reservation_format(ui, character, font_size)
+                } else {
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(0.1),
+                        line_height: Some(font_size),
+                        color: egui::Color32::TRANSPARENT,
+                        ..Default::default()
+                    }
+                };
+                job.append(&character.to_string(), 0.0, format);
+            }
+        } else {
+            job.append(grapheme, 0.0, egui::TextFormat {
+                font_id: egui::FontId::proportional(font_size),
+                color: text_color,
+                ..Default::default()
+            });
+        }
+    }
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+pub(super) fn color_emoji_multiline_text_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    text: &mut String,
+    size: egui::Vec2,
+    hint: &str,
+    char_limit: usize,
+) -> egui::Response {
+    let field_rect = egui::Rect::from_min_size(ui.cursor().min, size);
+    let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
+        color_emoji_layout(ui, buffer, wrap_width, 13.0, true)
+    };
+    let output = crate::ui_style::modern_multiline_text_field_sized_with_layouter(
+        ui, id, text, size, hint, char_limit, &mut layouter,
+    );
+    paint_color_emoji_spans(ui, &output, field_rect, size.y);
+    output.response.response
+}
+
+fn paint_color_emoji_spans(
+    ui: &egui::Ui,
+    output: &egui::widgets::text_edit::TextEditOutput,
+    field_rect: egui::Rect,
+    height: f32,
+) {
     let painter = ui
         .painter()
         .with_clip_rect(output.text_clip_rect.intersect(field_rect));
@@ -322,15 +462,6 @@ fn color_emoji_field(
         );
     }
 
-    if interactive {
-        output.response.response
-    } else {
-        let response = ui.interact(field_rect, id.with("preview_click"), egui::Sense::click());
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        response
-    }
 }
 
 fn emoji_render_spans(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
@@ -481,6 +612,41 @@ mod tests {
         assert_eq!(spans[0].0, 1..3);
         assert_eq!(spans[0].1, "☺️");
         assert_eq!(spans[1].1, "👨‍👩‍👧‍👦");
+    }
+
+    #[test]
+    fn rule_editor_draws_color_emoji_without_changing_multiline_text() {
+        for (dark, width) in [(false, 100.0), (true, 100.0), (false, 260.0), (true, 260.0)] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(if dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert("roboto".into(), egui::FontData::from_static(include_bytes!("../../assets/Roboto-Regular.ttf")).into());
+            fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap().insert(0, "roboto".into());
+            ctx.set_fonts(fonts);
+            let original = "Text 🐱\nSecond ☺️ 👨‍👩‍👧‍👦";
+            let mut text = original.to_owned();
+            let id = egui::Id::unique("actual-rule-replacement-renderer");
+            let size = egui::vec2(width, 130.0);
+            let mut response = None;
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                response = Some(color_emoji_multiline_text_field(ui, id, &mut text, size, "", 480));
+            });
+            let images = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some((s.clip_rect, mesh)),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(images.len(), 3, "replacement editor must draw the same color assets as preview, not font glyphs");
+            let row_ys = images.iter().map(|(_,m)| m.vertices[0].pos.y).collect::<Vec<_>>();
+            assert!(row_ys[1] > row_ys[0] + 8.0, "newlines must keep color emoji on their own text rows");
+            let field = response.unwrap().rect;
+            for (clip, mesh) in &images {
+                assert!(field.expand(1.0).contains_rect(*clip), "emoji clip must remain inside the editor");
+                let rect = egui::Rect::from_points(&mesh.vertices.iter().map(|v| v.pos).collect::<Vec<_>>());
+                assert!((rect.width()-rect.height()).abs()<0.1, "emoji slots must stay square");
+            }
+            assert_eq!(text, original, "rendering must not rewrite Unicode/newlines");
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]
