@@ -879,11 +879,22 @@ impl EntropyApp {
 
         let title = about_title(
             lang,
-            crate::device::product_display_name(info.vendor_id, info.product_id,
-                info.definition_product_name.unwrap_or(&info.product)),
+            crate::device::product_display_name(
+                info.vendor_id,
+                info.product_id,
+                info.definition_product_name.unwrap_or(&info.product),
+            ),
         );
         let rows = device_about_rows(lang, &info, &self.firmware_update_check);
         let firmware_update_supported = info.firmware_update_target.is_some();
+        let firmware_ready = match &self.firmware_update_check {
+            FirmwareUpdateCheckState::Ready { target, result }
+                if info.firmware_update_target.as_ref() == Some(target) =>
+            {
+                Some((target.clone(), result.clone()))
+            }
+            _ => None,
+        };
 
         settings_page(
             ui,
@@ -891,6 +902,49 @@ impl EntropyApp {
             &title,
             device_about_description(lang),
             |ui| {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(device) = self
+                    .selected_device
+                    .and_then(|i| self.device_manager.devices().get(i))
+                {
+                    if device.vendor_id == 0xe126
+                        && crate::firmware_flash::runtime_product(device.product_id)
+                    {
+                        ui.label(match lang {
+                            crate::i18n::Language::English => "Entropy can flash compatible QMK or RMK updates over USB. To switch firmware families, export your layout and follow the manual guide.",
+                            crate::i18n::Language::Russian => "Entropy может устанавливать совместимые обновления QMK и RMK по USB. Для перехода между QMK и RMK экспортируйте раскладку и следуйте инструкции по ручной прошивке.",
+                        });
+                        ui.hyperlink_to(
+                            match lang {
+                                crate::i18n::Language::English => "Manual firmware guide",
+                                crate::i18n::Language::Russian => "Инструкция по ручной прошивке",
+                            },
+                            "https://docs.eh.works/firmware/",
+                        );
+                    }
+                    if let Some((_, result)) = firmware_ready.as_ref().filter(|(target, result)| {
+                        super::firmware_flash_ui::update_profile(device, target, result).is_some()
+                    }) {
+                        let label = match lang {
+                            crate::i18n::Language::English => "Update firmware…",
+                            crate::i18n::Language::Russian => "Обновить прошивку…",
+                        };
+                        ui.add_space(metrics.value(12.0));
+                        let response = crate::ui_style::modern_button(
+                            ui,
+                            label,
+                            metrics.size(220.0, 32.0),
+                            true,
+                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+                        });
+                        if response.clicked() {
+                            self.open_firmware_flash(result.clone());
+                        }
+                        ui.add_space(metrics.value(12.0));
+                    }
+                }
                 let bottom_reserve = if firmware_update_supported {
                     settings_action_bar_reserve(metrics, metrics.size(132.0, 32.0))
                 } else {
@@ -905,14 +959,6 @@ impl EntropyApp {
                     self.firmware_update_check,
                     FirmwareUpdateCheckState::Checking { .. }
                 );
-                let firmware_ready = match &self.firmware_update_check {
-                    FirmwareUpdateCheckState::Ready { target, result }
-                        if info.firmware_update_target.as_ref() == Some(target) =>
-                    {
-                        Some(result.clone())
-                    }
-                    _ => None,
-                };
                 let button_size = egui::vec2(metrics.value(132.0), metrics.value(32.0));
                 let button_gap = metrics.value(8.0);
                 let button_count = 1 + 2 * usize::from(firmware_ready.is_some());
@@ -936,7 +982,7 @@ impl EntropyApp {
                             );
                         }
 
-                        if let Some(result) = firmware_ready {
+                        if let Some((_, result)) = firmware_ready {
                             if crate::ui_style::modern_button(
                                 ui,
                                 download_update_label(lang),
@@ -1247,6 +1293,7 @@ mod tests {
             target: target.clone(),
             result: crate::app::FirmwareUpdateCheckResult {
                 latest_version: "1.3.0".to_owned(),
+                qmk_release_order: None,
                 release_url: "https://github.com/ergohaven/rmk/releases/tag/1.3.0".to_owned(),
                 asset: crate::app::UpdateAsset {
                     name: "k04.zip".to_owned(),
@@ -1431,6 +1478,7 @@ mod tests {
             target,
             result: FirmwareUpdateCheckResult {
                 latest_version: "v0.1.6".to_owned(),
+                qmk_release_order: None,
                 release_url: "https://github.com/ergohaven/rmk/releases/tag/v0.1.6".to_owned(),
                 asset: UpdateAsset {
                     name: "k04-v0.1.6.zip".to_owned(),
