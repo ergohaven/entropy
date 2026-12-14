@@ -59,7 +59,8 @@ fn artifact_name(os: &str, arch: &str) -> Option<&'static str> {
         ("macos", "x86_64") => Some("entropy-macos-x86_64"),
         ("windows", "x86_64") => Some("entropy-windows"),
         ("linux", "x86_64") => Some("entropy-linux-packages"),
-        ("linux", "aarch64") => Some("entropy-linux-packages-aarch64"),
+        // build.yml uploads the aarch64 AppImage under its matrix artifact name.
+        ("linux", "aarch64") => Some("entropy-linux-aarch64"),
         _ => None,
     }
 }
@@ -208,11 +209,50 @@ mod tests {
             artifact_name("macos", "aarch64"),
             Some("entropy-macos-arm64")
         );
-        assert_eq!(
-            artifact_name("linux", "aarch64"),
-            Some("entropy-linux-packages-aarch64")
-        );
         assert_eq!(artifact_name("windows", "aarch64"), None);
+    }
+
+    #[test]
+    fn linux_aarch64_selects_the_artifact_build_yml_uploads() {
+        // The name must match the Build workflow's matrix upload, not release validation.
+        let expected = artifact_name("linux", "aarch64").unwrap();
+        assert!(include_str!("../.github/scripts/build_matrix.py")
+            .contains(&format!("artifact='{expected}'")));
+        let builds: Builds = serde_json::from_value(serde_json::json!({
+            "workflow_runs": [build(1)]
+        }))
+        .unwrap();
+        let uploaded = [
+            "entropy-linux",
+            "entropy-linux-aarch64",
+            "entropy-windows",
+            "entropy-macos-arm64",
+            "entropy-macos-x86_64",
+        ];
+        let result = select_build(
+            builds,
+            expected,
+            |_| {
+                Ok(Artifacts {
+                    artifacts: (1..)
+                        .zip(uploaded)
+                        .map(|(id, name)| Artifact {
+                            id,
+                            name: name.into(),
+                            expired: false,
+                        })
+                        .collect(),
+                })
+            },
+            |_| VersionRelation::Unknown,
+        )
+        .unwrap();
+        let asset = result.downloadable_asset().unwrap();
+        assert_eq!(asset.name, "entropy-linux-aarch64.zip");
+        assert_eq!(
+            asset.url,
+            "https://github.com/ergohaven/entropy/actions/runs/1/artifacts/2"
+        );
     }
 
     #[test]
