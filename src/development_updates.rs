@@ -66,12 +66,10 @@ fn artifact_name(os: &str, arch: &str) -> Option<&'static str> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn fetch_latest_build() -> Result<UpdateCheckResult, String> {
-    let builds: Builds = fetch_github_json(BUILDS_API)?;
-    let expected = artifact_name(std::env::consts::OS, std::env::consts::ARCH)
-        .ok_or_else(|| "Development builds are not available for this platform".to_owned())?;
-    select_build(
-        builds,
-        expected,
+    latest_build(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        || fetch_github_json(BUILDS_API),
         |id| {
             fetch_github_json(&format!(
             "https://api.github.com/repos/ergohaven/entropy/actions/runs/{id}/artifacts?per_page=100"
@@ -84,6 +82,20 @@ pub(super) fn fetch_latest_build() -> Result<UpdateCheckResult, String> {
                 .unwrap_or(VersionRelation::Unknown)
         },
     )
+}
+
+fn latest_build(
+    os: &str,
+    arch: &str,
+    builds: impl FnOnce() -> Result<Builds, String>,
+    artifacts: impl FnMut(u64) -> Result<Artifacts, String>,
+    relation: impl FnOnce(&str) -> VersionRelation,
+) -> Result<UpdateCheckResult, String> {
+    // Check support first: an offline or rate-limited check on an unsupported
+    // platform must still explain that the channel is unavailable.
+    let expected = artifact_name(os, arch)
+        .ok_or_else(|| "Development builds are not available for this platform".to_owned())?;
+    select_build(builds()?, expected, artifacts, relation)
 }
 
 fn select_build(
@@ -210,6 +222,44 @@ mod tests {
         );
         assert_eq!(artifact_name("windows", "aarch64"), None);
         assert_eq!(artifact_name("linux", "aarch64"), None);
+    }
+
+    #[test]
+    fn unsupported_platform_reports_unavailable_without_a_request() {
+        for (os, arch) in [("linux", "aarch64"), ("windows", "aarch64")] {
+            let error = latest_build(
+                os,
+                arch,
+                || panic!("no run list request on {os} {arch}"),
+                |_| panic!("no artifact request on {os} {arch}"),
+                |_| panic!("no commit comparison on {os} {arch}"),
+            )
+            .err();
+            assert_eq!(
+                error.as_deref(),
+                Some("Development builds are not available for this platform")
+            );
+        }
+    }
+
+    #[test]
+    fn supported_platform_still_fetches_the_run_list() {
+        let mut fetched = false;
+        let result = latest_build(
+            "macos",
+            "aarch64",
+            || {
+                fetched = true;
+                Err("GitHub request failed: offline".to_owned())
+            },
+            |_| panic!("run list failed"),
+            |_| panic!("run list failed"),
+        );
+        assert!(fetched);
+        assert_eq!(
+            result.err().as_deref(),
+            Some("GitHub request failed: offline")
+        );
     }
 
     #[test]
