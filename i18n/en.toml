@@ -316,6 +316,7 @@ import_reconnect_required = "Disconnect and reconnect the keyboard, then select 
 loading_all_layers_for_export = "Loading all layers before export…"
 loading_current_layout_for_import = "Reading the current layout before import…"
 reconnecting = "{device} — reconnecting…"
+reconnecting_keyboard = "Reconnecting keyboard…"
 choose_another_device = "Choose device"
 
 [navigation]

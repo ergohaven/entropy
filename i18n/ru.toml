@@ -316,6 +316,7 @@ import_reconnect_required = "Отключите и снова подключит
 loading_all_layers_for_export = "Загрузка всех слоёв перед экспортом…"
 loading_current_layout_for_import = "Чтение текущей раскладки перед импортом…"
 reconnecting = "{device} — переподключение…"
+reconnecting_keyboard = "Переподключение клавиатуры…"
 choose_another_device = "Выбрать устройство"
 
 [navigation]
