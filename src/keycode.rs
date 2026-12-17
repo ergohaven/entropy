@@ -26,6 +26,8 @@ pub fn gui_mod_name() -> &'static str {
 
 pub use crate::key_legends::KeyLegendLayout;
 
+pub(crate) const QK_ALT_REPEAT_KEY: u16 = 0x7C7A;
+
 /// New assignments only: retain all descriptor slots for labels and backups.
 pub(crate) fn custom_keycode_assignable(
     name: &str,
@@ -2120,7 +2122,7 @@ pub const KEYCODES: &[Keycode] = &[
         requirement: crate::action_support::Requirement::RepeatKey,
     },
     Keycode {
-        value: 0x7C7A,
+        value: QK_ALT_REPEAT_KEY,
         name: "QK_ALT_REPEAT_KEY",
         label: "Alt\nRepeat",
         category: KeycodeCategory::Special,

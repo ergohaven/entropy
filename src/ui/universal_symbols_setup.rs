@@ -56,7 +56,7 @@ fn start_linux_setup_task(
 }
 
 #[cfg(target_os = "macos")]
-const MACOS_UNIVERSAL_SYMBOLS_SETUP_ROWS: usize = 11;
+const MACOS_UNIVERSAL_SYMBOLS_SETUP_ROWS: usize = 14;
 
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
@@ -314,7 +314,21 @@ impl EntropyApp {
                         suppress_tooltips: list.suppress_tooltips,
                     };
                     for row_idx in list.first_visible_row..list.last_visible_row {
-                        self.draw_macos_universal_symbols_setup_row(ui, row_idx, row);
+                        let (section, control) = match row_idx {
+                            0 => (Some("app_sections.symbols_status"), 0),
+                            5 => (Some("app_sections.symbols_setup"), 0),
+                            10 => (Some("app_sections.symbols_recovery"), 0),
+                            1..=4 => (None, row_idx - 1),
+                            6..=9 => (None, row_idx - 2),
+                            _ => (None, row_idx - 3),
+                        };
+                        if let Some(section) = section {
+                            crate::ui_style::settings_list_group_heading(
+                                ui, row.content_width, row.height, crate::i18n::tr_catalog(row.lang, section),
+                            );
+                        } else {
+                            self.draw_macos_universal_symbols_setup_row(ui, control, row);
+                        }
                     }
                 });
 

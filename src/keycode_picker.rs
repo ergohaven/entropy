@@ -30,6 +30,7 @@ mod keycode_picker_rows;
 use keycode_picker_rows::*;
 #[path = "keycode_picker_ui.rs"]
 mod keycode_picker_ui;
+pub(crate) use keycode_picker_ui::PickerKeyboard;
 use keycode_picker_ui::*;
 #[path = "keycode_picker_popups.rs"]
 mod keycode_picker_popups;
@@ -44,7 +45,7 @@ mod keycode_picker_lighting_quantum;
 #[path = "keycode_picker_macro.rs"]
 mod keycode_picker_macro;
 pub(crate) use keycode_picker_macro::{decode_macro_actions, macro_storage_used};
-use keycode_picker_macro::{MacroSnapshot, MacroUndoEntry};
+use keycode_picker_macro::{MacroClipboard, MacroUndoEntry};
 #[path = "keycode_picker_special.rs"]
 mod keycode_picker_special;
 #[path = "keycode_picker_tabs.rs"]
@@ -124,8 +125,8 @@ pub enum MacroAction {
 pub(crate) const MACRO_NAME_CHAR_LIMIT: usize = 7;
 pub(crate) const MACRO_DESCRIPTION_CHAR_LIMIT: usize = 120;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MacroKeyPickKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MacroKeyPickKind {
     Tap,
     Down,
     Up,
@@ -199,6 +200,8 @@ pub struct KeycodePicker {
     pub macro_count: usize,
     pub tap_dance_entries: Vec<TapDanceEntry>,
     pub tap_dance_names: Vec<String>,
+    pub(crate) tap_dance_descriptions: Vec<String>,
+    pub(crate) tap_dance_metadata_dirty: bool,
     pub tap_dance_undo_stack: Vec<(usize, TapDanceEntry, String)>,
     pub tap_dance_editor_open: Option<u8>,
     pub tap_dance_dirty: bool,
@@ -214,6 +217,8 @@ pub struct KeycodePicker {
     pub macro_metadata_dirty: bool,
     /// Macro actions for editor UI
     pub macro_actions: Vec<Vec<MacroAction>>,
+    // One-shot presentation intent handed back to the editor after a pick.
+    macro_append_reveal: Option<(usize, usize)>,
     /// Flag: macro texts changed, need to write to device
     pub macros_dirty: bool,
     /// Revision of the macro snapshot currently represented by `macro_texts`.
@@ -223,8 +228,8 @@ pub struct KeycodePicker {
     pub macro_attempted_revision: Option<u64>,
     /// Action edits preserve metadata; Paste and Clear restore the whole slot.
     macro_undo_stack: Vec<MacroUndoEntry>,
-    /// In-app clipboard, scoped to the connected keyboard.
-    macro_clipboard: Option<MacroSnapshot>,
+    /// In-app clipboard survives keyboard changes, unlike slot-local Undo.
+    macro_clipboard: Option<MacroClipboard>,
     /// Typographic characters replaced with ASCII while editing Text steps of
     /// this macro: (macro_idx, count). Shown so the rewrite is never silent.
     macro_text_ascii_replaced: Option<(usize, usize)>,
@@ -1429,6 +1434,8 @@ impl Default for KeycodePicker {
             macro_count: 0,
             tap_dance_entries: vec![],
             tap_dance_names: vec![],
+            tap_dance_descriptions: vec![],
+            tap_dance_metadata_dirty: false,
             tap_dance_undo_stack: vec![],
             tap_dance_editor_open: None,
             tap_dance_dirty: false,
@@ -1438,6 +1445,7 @@ impl Default for KeycodePicker {
             macro_descriptions: vec![String::new(); 16],
             macro_metadata_dirty: false,
             macro_actions: vec![vec![]; 16],
+            macro_append_reveal: None,
             macro_undo_stack: Vec::new(),
             macro_clipboard: None,
             macro_text_ascii_replaced: None,
@@ -1528,6 +1536,10 @@ impl KeycodePicker {
                 let KeyBinding::Vial(value) = final_binding else { return false; };
                 if self.macro_key_pick_kind(slot, action).is_none() { return false; }
                 self.set_macro_key_pick_value(slot, action, value);
+            }
+            PickerDestination::MacroAppend { slot, at, kind } => {
+                let KeyBinding::Vial(value) = final_binding else { return false; };
+                self.append_macro_key_step(slot, at, kind, value);
             }
             PickerDestination::TapDanceField { slot, field } => {
                 if slot >= self.tap_dance_entries.len() { return false; }
@@ -1741,20 +1753,35 @@ impl KeycodePicker {
         }
     }
 
-    pub fn show(
+    #[cfg(test)]
+    pub(crate) fn show(
         &mut self,
         ctx: &egui::Context,
         macro_data_state: DeferredPickerDataState,
         tap_dance_data_state: DeferredPickerDataState,
     ) {
+        self.show_with_keyboard(ctx, macro_data_state, tap_dance_data_state, None);
+    }
+
+    pub(crate) fn show_with_keyboard(
+        &mut self,
+        ctx: &egui::Context,
+        macro_data_state: DeferredPickerDataState,
+        tap_dance_data_state: DeferredPickerDataState,
+        keyboard: Option<PickerKeyboard<'_>>,
+    ) {
         let active = self.is_open();
-        let key_selection = matches!(self.picker_destination(), Some(PickerDestination::MacroStep { .. } | PickerDestination::TapDanceField { .. }));
+        let prior_window = self.popup_state.id(PopupKey::PickerWindow);
+        let key_selection = self.macro_step_destination().is_some()
+            || self.tap_dance_destination().is_some();
         self.popup_state.begin_frame(PopupKey::PickerWindow, active);
         self.popup_state.begin_frame(PopupKey::PickLayerWindow, self.layer_picker_base().is_some());
         self.popup_state.begin_frame(PopupKey::AdvancedSlotWindow, self.advanced_slot_kind().is_some());
         if !active { return; }
         let invalid = match self.picker_destination() {
-            Some(PickerDestination::MacroStep { slot, action }) => self.macro_key_pick_kind(slot, action).is_none(),
+            Some(PickerDestination::MacroStep { .. } | PickerDestination::MacroAppend { .. }) => {
+                self.macro_destination_kind().is_none()
+            }
             Some(PickerDestination::TapDanceField { slot, .. }) => slot >= self.tap_dance_entries.len(),
             _ => false,
         };
@@ -1764,11 +1791,24 @@ impl KeycodePicker {
         let advanced_escape_consumed = self.close_advanced_slot_picker_on_escape(
             self.advanced_slot_kind().is_some() && ctx.input(|input| input.key_pressed(Key::Escape)),
         );
+        let keyboard = keyboard
+            .as_ref()
+            .filter(|_| self.picker_phase() == Some(PickerPhase::Action));
+        let just_opened = self.popup_state.id(PopupKey::PickerWindow) != prior_window;
+        if keyboard.is_some() && just_opened {
+            self.selected_tab = KeycodeTab::CurrentKeyboard;
+        }
+        // Enter/Space can activate the Add button itself. Don't also treat
+        // that opening keystroke as the new step's key.
+        let allow_physical_pick = !(just_opened
+            && matches!(self.picker_destination(), Some(PickerDestination::MacroAppend { .. })));
         self.show_vial(
             ctx,
             macro_data_state,
             tap_dance_data_state,
             !advanced_escape_consumed,
+            allow_physical_pick,
+            keyboard,
         );
         if !key_selection {
             self.show_advanced_slot_picker(ctx);
@@ -1783,6 +1823,8 @@ impl KeycodePicker {
         macro_data_state: DeferredPickerDataState,
         tap_dance_data_state: DeferredPickerDataState,
         allow_escape_close: bool,
+        allow_physical_pick: bool,
+        keyboard: Option<&PickerKeyboard<'_>>,
     ) {
         if self.selected_tab == KeycodeTab::Layers {
             self.selected_tab = KeycodeTab::Modifiers;
@@ -1791,7 +1833,12 @@ impl KeycodePicker {
             self.selected_tab = KeycodeTab::Special;
         }
 
-        if !self.vial_tab_supported(self.selected_tab) {
+        let selected_supported = if self.selected_tab == KeycodeTab::CurrentKeyboard {
+            keyboard.is_some()
+        } else {
+            self.vial_tab_supported(self.selected_tab)
+        };
+        if !selected_supported {
             self.selected_tab = self
                 .visible_vial_tabs()
                 .first()
@@ -1808,8 +1855,9 @@ impl KeycodePicker {
 
         // The same admission/commit path serves physical keys and clicked rows.
         // Never capture typing in the shared search field or behind a slot modal.
-        let nested = matches!(self.picker_destination(), Some(PickerDestination::MacroStep { .. } | PickerDestination::TapDanceField { .. }));
-        if (!matches!(self.selected_tab, KeycodeTab::Macro | KeycodeTab::TapDance) || nested)
+        let nested = self.macro_step_destination().is_some() || self.tap_dance_destination().is_some();
+        if allow_physical_pick
+            && (!matches!(self.selected_tab, KeycodeTab::Macro | KeycodeTab::TapDance) || nested)
             && self.advanced_slot_kind().is_none()
             && !ctx.egui_wants_keyboard_input()
         {
@@ -1899,7 +1947,10 @@ impl KeycodePicker {
             ui.add_space(12.0);
 
             // Tab bar
-            let visible_tabs = self.visible_vial_tabs();
+            let mut visible_tabs = self.visible_vial_tabs();
+            if keyboard.is_some() {
+                visible_tabs.insert(0, KeycodeTab::CurrentKeyboard);
+            }
             let panel_id = ui.scope_id().with("picker_tab_panel");
             let mut selected_tab_id = None;
             let tab_spacing = 6.0;
@@ -1908,7 +1959,7 @@ impl KeycodePicker {
                 .map(|tab| picker_tab_width(picker_tab_label(self.language, *tab)))
                 .sum::<f32>()
                 + tab_spacing * visible_tabs.len().saturating_sub(1) as f32;
-            ui.horizontal(|ui| {
+            let draw_tabs = |ui: &mut egui::Ui| {
                 ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                     node.set_role(egui::accesskit::Role::TabList);
                 });
@@ -1938,7 +1989,14 @@ impl KeycodePicker {
                         self.search.reset();
                     }
                 }
-            });
+            };
+            if keyboard.is_some() && tab_bar_width + tab_spacing > ui.available_width() {
+                egui::ScrollArea::horizontal()
+                    .id_salt("picker_tabs")
+                    .show(ui, |ui| ui.horizontal(draw_tabs));
+            } else {
+                ui.horizontal(draw_tabs);
+            }
             ui.add_space(crate::ui_style::modal_space_sm());
 
             self.refresh_vial_search_results();
@@ -1980,6 +2038,14 @@ impl KeycodePicker {
                                                 |ui| self.show_vial_search_results(ui, slot_states),
                                             );
                                         });
+                                    } else if self.selected_tab == KeycodeTab::CurrentKeyboard {
+                                        if let Some(keyboard) = keyboard {
+                                            self.show_current_keyboard(
+                                                ui,
+                                                keyboard,
+                                                content_height,
+                                            );
+                                        }
                                     } else if self.selected_tab == KeycodeTab::Basic {
                                         ui.add_space(28.0);
                                         self.show_vial_tab_content(

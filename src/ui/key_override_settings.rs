@@ -1,25 +1,343 @@
+use super::combo_settings_ui::{GuidedEditorControlRow, rule_metadata_field};
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyOverrideRow {
+    MetadataHeading,
+    RuleHeading,
+    Slot,
+    Name,
+    Description,
+    KeyPair,
+    OriginalKey,
+    ReplacementKey,
+    ConditionsHeading,
+    Layers,
+    RequiredMods,
+    MatchAnyMod,
+    BlockedMods,
+    BehaviorHeading,
+    SuppressedMods,
+    Advanced,
+    TriggerPress,
+    RequiredModPress,
+    BlockedModRelease,
+    StayActive,
+    NoResend,
+}
+
+const KEY_OVERRIDE_LIST: &str = "key_override_settings";
+const KEY_OVERRIDE_PRIMARY_ROWS: &[KeyOverrideRow] = &[
+    KeyOverrideRow::MetadataHeading,
+    KeyOverrideRow::Slot,
+    KeyOverrideRow::Name,
+    KeyOverrideRow::Description,
+    KeyOverrideRow::RuleHeading,
+    KeyOverrideRow::KeyPair,
+    KeyOverrideRow::ConditionsHeading,
+    KeyOverrideRow::Layers,
+    KeyOverrideRow::RequiredMods,
+    KeyOverrideRow::MatchAnyMod,
+    KeyOverrideRow::BlockedMods,
+    KeyOverrideRow::BehaviorHeading,
+    KeyOverrideRow::SuppressedMods,
+    KeyOverrideRow::Advanced,
+];
+const KEY_OVERRIDE_ADVANCED_ROWS: &[KeyOverrideRow] = &[
+    KeyOverrideRow::TriggerPress,
+    KeyOverrideRow::RequiredModPress,
+    KeyOverrideRow::BlockedModRelease,
+    KeyOverrideRow::StayActive,
+    KeyOverrideRow::NoResend,
+];
+
+fn key_override_rows(advanced_open: bool) -> Vec<KeyOverrideRow> {
+    let mut rows = KEY_OVERRIDE_PRIMARY_ROWS.to_vec();
+    if advanced_open {
+        rows.extend_from_slice(KEY_OVERRIDE_ADVANCED_ROWS);
+    }
+    rows
+}
+
+struct KeyOverrideGuideStep {
+    title: &'static str,
+    description: &'static str,
+    rows: &'static [KeyOverrideRow],
+}
+
+const KEY_OVERRIDE_GUIDE_STEPS: &[KeyOverrideGuideStep] = &[
+    KeyOverrideGuideStep {
+        title: "guided_settings.slot_title",
+        description: "guided_settings.slot_description",
+        rows: &[KeyOverrideRow::Slot],
+    },
+    KeyOverrideGuideStep {
+        title: "guided_settings.original_title",
+        description: "guided_settings.original_description",
+        rows: &[KeyOverrideRow::OriginalKey],
+    },
+    KeyOverrideGuideStep {
+        title: "guided_settings.replacement_title",
+        description: "guided_settings.replacement_description",
+        rows: &[KeyOverrideRow::ReplacementKey],
+    },
+    KeyOverrideGuideStep {
+        title: "guided_settings.layers_title",
+        description: "guided_settings.layers_description",
+        rows: &[KeyOverrideRow::Layers],
+    },
+    KeyOverrideGuideStep {
+        title: "guided_settings.required_title",
+        description: "guided_settings.required_description",
+        rows: &[KeyOverrideRow::RequiredMods],
+    },
+    KeyOverrideGuideStep {
+        title: "guided_settings.match_title",
+        description: "guided_settings.match_description",
+        rows: &[KeyOverrideRow::MatchAnyMod],
+    },
+    KeyOverrideGuideStep {
+        title: "guided_settings.blocked_title",
+        description: "guided_settings.blocked_description",
+        rows: &[KeyOverrideRow::BlockedMods],
+    },
+    KeyOverrideGuideStep {
+        title: "guided_settings.behavior_title",
+        description: "guided_settings.behavior_description",
+        rows: &[KeyOverrideRow::SuppressedMods],
+    },
+    KeyOverrideGuideStep {
+        title: "guided_settings.advanced_title",
+        description: "guided_settings.advanced_description",
+        rows: KEY_OVERRIDE_ADVANCED_ROWS,
+    },
+    KeyOverrideGuideStep {
+        title: "rule_editor_metadata.guide_title",
+        description: "rule_editor_metadata.guide_description",
+        rows: &[KeyOverrideRow::Name, KeyOverrideRow::Description],
+    },
+];
+
+fn key_override_guide_id() -> egui::Id {
+    super::feature_editor_guide::feature_editor_guide_id(TutorialFeature::KeyOverride)
+}
+
+fn draw_key_override_rule_preview(
+    ui: &mut egui::Ui,
+    language: crate::i18n::Language,
+    rows: &[KeyOverrideRow],
+    trigger: &str,
+    replacement: &str,
+) {
+    if rows != [KeyOverrideRow::ReplacementKey]
+        || trigger.trim().is_empty()
+        || replacement.trim().is_empty()
+    {
+        return;
+    }
+    let m = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+    let font = egui::FontId::proportional(m.value(13.0));
+    let line_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    let gap = m.value(8.0);
+    if ui.available_height() < gap + line_height {
+        return;
+    }
+    let single_line = |label: &str| label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let preview = crate::i18n::tr_catalog_format(
+        language,
+        "guided_settings.rule_preview",
+        &[("trigger", &single_line(trigger)), ("replacement", &single_line(replacement))],
+    );
+    ui.add_space(gap);
+    ui.vertical_centered(|ui| {
+        let text = egui::RichText::new(&preview)
+            .font(font)
+            .color(crate::ui_style::muted_text(ui.visuals().dark_mode));
+        ui.add(egui::Label::new(text).truncate()).on_hover_text(preview);
+    });
+}
+
+const KEY_OVERRIDE_PAIR_GAP: f32 = 6.0;
+const KEY_OVERRIDE_PAIR_ARROW_WIDTH: f32 = 20.0;
+
+fn key_override_key_pair(
+    ui: &mut egui::Ui,
+    legends: [&str; 2],
+    field_names: [&str; 2],
+) -> [egui::Response; 2] {
+    let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+    ui.spacing_mut().item_spacing.x = metrics.value(KEY_OVERRIDE_PAIR_GAP);
+    let trigger = key_override_keycap(ui, legends[0], field_names[0]);
+    ui.add_sized(
+        egui::vec2(
+            metrics.value(KEY_OVERRIDE_PAIR_ARROW_WIDTH),
+            metrics.settings_keycap_size().y,
+        ),
+        egui::Label::new(
+            egui::RichText::new("→")
+                .size(metrics.value(16.0))
+                .color(crate::ui_style::muted_text(ui.visuals().dark_mode)),
+        )
+        .halign(egui::Align::Center),
+    );
+    [trigger, key_override_keycap(ui, legends[1], field_names[1])]
+}
+
+fn key_override_keycap(ui: &mut egui::Ui, legend: &str, field_name: &str) -> egui::Response {
+    let response = crate::ui_style::modern_keycap_button(ui, legend, true);
+    response.widget_info(|| {
+        let caption = if legend.is_empty() {
+            field_name.to_owned()
+        } else {
+            format!("{}: {}", field_name, legend.replace('\n', " "))
+        };
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), caption)
+    });
+    response
+}
+
+fn key_override_editor_value_row(
+    focus_width: Option<f32>,
+    ui: &mut egui::Ui,
+    list_width: f32,
+    row_height: f32,
+    label: &str,
+    label_enabled: bool,
+    tooltip: Option<&str>,
+    control_width: f32,
+    add_control: impl FnOnce(&mut egui::Ui),
+) {
+    if let Some(width) = focus_width {
+        let height =
+            crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx()).settings_control_height();
+        settings_guided_value_row(
+            ui,
+            width,
+            row_height,
+            egui::vec2(control_width, height),
+            add_control,
+        );
+    } else {
+        crate::ui_style::settings_list_row_with_tooltip(
+            ui,
+            list_width,
+            row_height,
+            label,
+            label_enabled,
+            tooltip,
+            control_width,
+            add_control,
+        );
+    }
+}
+
 impl EntropyApp {
+    pub(super) fn reset_key_override_guide(ctx: &egui::Context) {
+        ctx.data_mut(|data| {
+            data.remove_temp::<GuidedSettingsView>(key_override_guide_id());
+            data.remove::<GuidedSelection<usize>>(
+                key_override_guide_id().with("selection"),
+            );
+        });
+    }
+
     pub(super) fn draw_key_override_settings_page(
         &mut self,
         ui: &mut egui::Ui,
         content_rect: egui::Rect,
     ) {
         let lang = self.app_settings.language;
-        settings_page(
-            ui,
-            content_rect,
-            crate::i18n::tr(lang, crate::i18n::Key::KeyOverridesTitle),
-            crate::i18n::tr(lang, crate::i18n::Key::KeyOverridesDescription),
-            |ui| self.draw_key_override_editor_content(ui, true),
-        );
+        let title = crate::i18n::tr(lang, crate::i18n::Key::KeyOverridesTitle);
+        let mut guide = ui.ctx().data_mut(|data| {
+            data.get_temp::<GuidedSettingsView>(key_override_guide_id())
+                .unwrap_or_default()
+        });
+        let guide_available = self.app_settings.guided_settings_enabled
+            && matches!(
+                self.firmware,
+                FirmwareProtocol::Vial | FirmwareProtocol::Rynk
+            )
+            && !self.key_override_entries.is_empty();
+        if guide_available && !guide.show_all {
+            let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+            let step = &KEY_OVERRIDE_GUIDE_STEPS[guide.step];
+            let (body, footer) = GuidedStepLayout::Rows(step.rows.len()).page_rects(content_rect, metrics);
+            let stage = step_page_stage(body, metrics);
+            let reduced = self.app_settings.reduce_guided_motion || ui.style().animation_time <= 0.0;
+            let motion = guide.motion(ui.ctx(), reduced);
+            let tr = |key| crate::i18n::tr_catalog(lang, key);
+            let outgoing = motion
+                .outgoing_step()
+                .and_then(|index| KEY_OVERRIDE_GUIDE_STEPS.get(index))
+                .map(|step| (tr(step.title), tr(step.description)));
+            settings_guided_header(
+                ui,
+                stage.intro,
+                lang,
+                title,
+                guide.step,
+                KEY_OVERRIDE_GUIDE_STEPS.len(),
+                tr(step.title),
+                tr(step.description),
+                motion,
+                outgoing,
+            );
+            settings_guided_page(ui, body, stage, |ui| {
+                self.draw_key_override_editor_content(ui, &guide, Some(stage.control_center_y))
+            });
+            let current = &self.key_override_entries[self.selected_key_override];
+            let rows = KEY_OVERRIDE_GUIDE_STEPS[guide.step].rows;
+            let can_advance = rows != [KeyOverrideRow::OriginalKey]
+                || Self::key_override_entry_exists(current);
+            let caption = if guide.step + 1 == KEY_OVERRIDE_GUIDE_STEPS.len() {
+                "guided_settings.done"
+            } else {
+                "guided_settings.next"
+            };
+            let navigation_enabled = !self.keycode_picker.is_open()
+                && !egui::Popup::is_any_open(ui.ctx());
+            if let Some(action) = settings_guided_actions(
+                ui,
+                lang,
+                crate::i18n::tr_catalog(lang, caption),
+                guide.step > 0,
+                can_advance,
+                navigation_enabled,
+                footer,
+            ) {
+                if matches!(action, GuidedSettingsAction::ShowTutorial) {
+                    self.replay_feature_tutorial(ui.ctx());
+                } else {
+                    guide.apply(action, KEY_OVERRIDE_GUIDE_STEPS.len(), can_advance, ui.input(|i| i.time));
+                    ui.ctx().request_repaint();
+                }
+            }
+        } else {
+            let description = crate::i18n::tr(lang, crate::i18n::Key::KeyOverridesDescription);
+            if guide_available {
+                let (_, links) = full_feature_editor_page(ui, content_rect, title, description, |ui| {
+                    self.draw_key_override_editor_content(ui, &guide, None)
+                });
+                self.draw_full_feature_editor_links(ui, links, &mut guide);
+            } else {
+                settings_page(ui, content_rect, title, description, |ui| {
+                    self.draw_key_override_editor_content(ui, &guide, None)
+                });
+            }
+        }
+        if self.app_settings.guided_settings_enabled {
+            ui.ctx().data_mut(|data| data.insert_temp(key_override_guide_id(), guide));
+        }
     }
 
     pub(super) fn push_key_override_undo(&mut self) {
+        self.push_key_override_undo_with_metadata(None);
+    }
+
+    fn push_key_override_undo_with_metadata(&mut self, metadata: Option<RuleMetadataUndo>) {
         self.key_override_undo_stack.push((
             self.key_override_entries.clone(),
-            self.key_override_names.clone(),
+            metadata,
             self.selected_key_override,
             self.key_override_visible_count,
         ));
@@ -28,40 +346,92 @@ impl EntropyApp {
         }
     }
 
-    fn write_all_key_overrides(&mut self) -> bool {
-        self.write_all_key_overrides_with_recovery(self.key_override_recovery_pending)
+    #[cfg(test)]
+    fn write_all_key_overrides_with_recovery(&mut self, recovery: bool) -> bool {
+        self.write_changed_key_overrides(0..self.key_override_entries.len(), recovery)
     }
 
-    fn write_all_key_overrides_with_recovery(&mut self, recovery: bool) -> bool {
-        self.key_override_recovery_pending = recovery;
-        if self.hid_write_task_active() {
-            self.key_override_dirty = true;
-            return false;
-        }
-        for (index, entry) in self.key_override_entries.iter().enumerate() {
-            if let Some(device) = self.hid_device.as_ref() {
-                if let Err(error) = device.preflight_key_override(index as u8, entry) {
-                    self.status_msg = error.to_string();
-                    self.key_override_dirty = false;
-                    self.key_override_recovery_pending = false;
-                    return true;
-                }
-            }
-        }
+    fn write_changed_key_overrides(
+        &mut self,
+        changed: impl IntoIterator<Item = usize>,
+        recovery: bool,
+    ) -> bool {
+        // A later authored edit revokes recovery intent. Conversely an Undo
+        // only grants recovery to the slots it actually restored.
         if !recovery {
-            if let Err(reason) = self.check_key_override_assignments(0..self.key_override_entries.len()) {
-                self.status_msg = reason;
-                self.key_override_dirty = false;
-                self.key_override_recovery_pending = false;
-                return true; // consumed refusal, draft remains intact
+            self.key_override_pending_slots.values_mut().for_each(|recovery| *recovery = false);
+        }
+        self.key_override_pending_slots.extend(changed.into_iter().map(|slot| (slot, recovery)));
+        self.flush_key_override_batch()
+    }
+
+    fn flush_key_override_batch(&mut self) -> bool {
+        if self.hid_write_task_active() {
+            self.key_override_dirty = !self.key_override_pending_slots.is_empty();
+            return !self.key_override_dirty;
+        }
+        // Preflight the complete pending batch before the first SET. Only
+        // exact Undo payloads skip authorship admission, not codec admission.
+        let slots = std::mem::take(&mut self.key_override_pending_slots);
+        let preflight = slots.iter().try_for_each(|(&slot, &recovery)| {
+            if recovery {
+                if let (Some(device), Some(entry)) = (&self.hid_device, self.key_override_entries.get(slot)) {
+                    device.preflight_key_override(slot as u8, entry).map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            } else {
+                self.check_key_override_assignments(std::iter::once(slot))
+            }
+        });
+        if let Err(reason) = preflight {
+            self.status_msg = reason;
+            self.key_override_dirty = false;
+            return true; // consumed refusal, draft remains intact
+        }
+        for (slot, recovery) in slots {
+            if !self.write_key_override_admitted(slot, recovery) {
+                self.key_override_pending_slots.insert(slot, recovery);
             }
         }
-        let mut saved = true;
-        for idx in 0..self.key_override_entries.len() {
-            saved &= self.write_key_override_admitted(idx);
+        self.key_override_dirty = !self.key_override_pending_slots.is_empty();
+        !self.key_override_dirty
+    }
+
+    fn key_override_clear_enabled(&self, slot: usize) -> bool {
+        self.key_override_entries.get(slot).is_some_and(|entry| {
+            *entry != KeyOverrideEntry::default()
+                || self.rule_metadata_present(RuleMetadataFeature::KeyOverride, slot)
+        })
+    }
+
+    fn clear_key_override_slot(&mut self, slot: usize) {
+        if !self.key_override_clear_enabled(slot) {
+            return;
         }
-        if saved { self.key_override_recovery_pending = false; }
-        saved
+        let feature = RuleMetadataFeature::KeyOverride;
+        let undo = self.rule_metadata_undo(feature, slot, true);
+        self.push_key_override_undo_with_metadata(Some(undo));
+        if self.key_override_entries[slot] != KeyOverrideEntry::default() {
+            self.key_override_entries[slot] = KeyOverrideEntry::default();
+            self.write_key_override(slot);
+        }
+        self.clear_rule_metadata(feature, slot);
+    }
+
+    fn undo_key_override_edit(&mut self) {
+        let Some((entries, metadata, selected, visible_count)) = self.key_override_undo_stack.pop() else {
+            return;
+        };
+        let changed: Vec<_> = entries.iter().enumerate()
+            .filter_map(|(slot, entry)| (self.key_override_entries.get(slot) != Some(entry)).then_some(slot))
+            .collect();
+        self.key_override_entries = entries;
+        self.key_override_visible_count = visible_count.clamp(1, self.key_override_entries.len().max(1));
+        self.selected_key_override = selected.min(self.key_override_visible_count.saturating_sub(1));
+        self.restore_rule_metadata(RuleMetadataFeature::KeyOverride, metadata);
+        if !changed.is_empty() {
+            self.write_changed_key_overrides(changed, true);
+        }
     }
 
     fn check_key_override_assignments(&self, indices: impl IntoIterator<Item = usize>) -> Result<(), String> {
@@ -132,24 +502,16 @@ impl EntropyApp {
     }
 
     pub(super) fn write_key_override(&mut self, idx: usize) -> bool {
-        // A later authored edit replaces the queued recovery intent.
-        self.key_override_recovery_pending = false;
-        if self.hid_write_task_active() {
-            self.key_override_dirty = true;
-            return false;
-        }
-        if let Err(reason) = self.check_key_override_assignments(std::iter::once(idx)) {
-            self.status_msg = reason;
-            return true;
-        }
-        self.write_key_override_admitted(idx)
+        self.write_changed_key_overrides(std::iter::once(idx), false)
     }
 
-    fn write_key_override_admitted(&mut self, idx: usize) -> bool {
+    fn write_key_override_admitted(&mut self, idx: usize, recovery: bool) -> bool {
         let Some(entry) = self.key_override_entries.get_mut(idx) else {
             return true;
         };
-        Self::normalize_key_override_entry(entry);
+        if !recovery {
+            Self::normalize_key_override_entry(entry);
+        }
         let entry = entry.clone();
         if self.hid_write_task_active() {
             self.key_override_dirty = true;
@@ -178,11 +540,8 @@ impl EntropyApp {
     }
 
     pub(super) fn flush_pending_key_override_writes(&mut self) {
-        if self.key_override_dirty
-            && !self.hid_write_task_active()
-            && self.write_all_key_overrides()
-        {
-            self.key_override_dirty = false;
+        if self.key_override_dirty && !self.hid_write_task_active() {
+            self.flush_key_override_batch();
         }
     }
 
@@ -224,14 +583,69 @@ impl EntropyApp {
     }
 
     fn key_override_mod_mask_summary(language: crate::i18n::Language, mask: u8) -> String {
-        match mask.count_ones() {
-            0 => crate::i18n::tr_catalog(language, "key_override_editor.none").to_string(),
-            8 => crate::i18n::tr_catalog(language, "key_override_editor.all_mods").to_string(),
-            count if matches!(language, crate::i18n::Language::Russian) => {
-                format!("{} модиф.", count)
-            }
-            count => format!("{} mods", count),
+        match mask {
+            0 => crate::i18n::tr_catalog(language, "key_override_editor.none").to_owned(),
+            u8::MAX => crate::i18n::tr_catalog(language, "key_override_editor.all_mods").to_owned(),
+            _ => (0..8)
+                .filter(|&bit| mask & (1 << bit) != 0)
+                .map(|bit| {
+                    let side = if bit < 4 { 'L' } else { 'R' };
+                    let name = crate::keycode::modifier_label_from_bits(1 << (bit % 4));
+                    format!("{side}{name}")
+                })
+                .collect::<Vec<_>>()
+                .join(" + "),
         }
+    }
+
+    fn draw_key_override_mod_control(
+        ui: &mut egui::Ui,
+        popup_id: egui::Id,
+        mask: &mut u8,
+        language: crate::i18n::Language,
+    ) {
+        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+        let dark = ui.visuals().dark_mode;
+        let summary = Self::key_override_mod_mask_summary(language, *mask);
+        let font = FontId::proportional(metrics.settings_control_font_size());
+        // Leave the shared dropdown's text insets and chevron unobstructed.
+        let budget = metrics.settings_control_width() - metrics.value(38.0);
+        let mut prefix = summary.as_str();
+        let mut caption = summary.clone();
+        while ui
+            .painter()
+            .layout_no_wrap(caption.clone(), font.clone(), ui.visuals().text_color())
+            .size()
+            .x
+            > budget
+        {
+            let Some((head, _)) = prefix.rsplit_once(" + ") else {
+                break;
+            };
+            prefix = head;
+            caption = format!("{head} + …");
+        }
+        let resp = crate::ui_style::modern_dropdown_button_sized(
+            ui,
+            popup_id,
+            &caption,
+            ui.visuals().text_color(),
+            metrics.settings_control_width(),
+            metrics.settings_control_height(),
+            metrics.settings_control_font_size(),
+        );
+        let resp = resp.on_hover_text(summary);
+        ui.style_mut().visuals.window_stroke = crate::ui_style::modal_outline_stroke(dark);
+        ui.style_mut().visuals.window_fill = app_surface_fill(dark);
+        crate::ui_style::popup_below_widget(
+            ui,
+            popup_id,
+            &resp,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                Self::draw_key_override_mod_mask_modern(ui, mask, language);
+            },
+        );
     }
 
     fn key_override_layers_summary(language: crate::i18n::Language, layers: u16) -> String {
@@ -379,29 +793,9 @@ impl EntropyApp {
         language: crate::i18n::Language,
     ) -> bool {
         let mut changed = false;
-        let gui = crate::keycode::gui_mod_name();
-        let labels = if matches!(language, crate::i18n::Language::Russian) {
-            [
-                "Левый Ctrl".to_string(),
-                "Левый Shift".to_string(),
-                "Левый Alt".to_string(),
-                format!("Левый {}", gui),
-                "Правый Ctrl".to_string(),
-                "Правый Shift".to_string(),
-                "Правый Alt".to_string(),
-                format!("Правый {}", gui),
-            ]
-        } else {
-            [
-                "Left Ctrl".to_string(),
-                "Left Shift".to_string(),
-                "Left Alt".to_string(),
-                format!("Left {}", gui),
-                "Right Ctrl".to_string(),
-                "Right Shift".to_string(),
-                "Right Alt".to_string(),
-                format!("Right {}", gui),
-            ]
+        let sides = match language {
+            crate::i18n::Language::Russian => ["Левый", "Правый"],
+            _ => ["Left", "Right"],
         };
 
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
@@ -411,7 +805,10 @@ impl EntropyApp {
         let switch_size = metrics.size(46.0, 24.0);
         ui.set_min_width(popup_width);
         ui.spacing_mut().item_spacing.y = 0.0;
-        for (idx, label) in labels.iter().enumerate() {
+        for idx in 0..8 {
+            let side = sides[idx / 4];
+            let name = crate::keycode::modifier_label_from_bits(1 << (idx % 4));
+            let label = format!("{side} {name}");
             let bit = 1u8 << idx;
             let mut checked = (*mask & bit) != 0;
             crate::ui_style::settings_list_row_with_tooltip(
@@ -439,7 +836,9 @@ impl EntropyApp {
         changed
     }
 
-    fn draw_key_override_editor_content(&mut self, ui: &mut egui::Ui, _two_column: bool) {
+    fn draw_key_override_editor_content(
+        &mut self, ui: &mut egui::Ui, guide: &GuidedSettingsView, guide_center_y: Option<f32>,
+    ) {
         let dark = ui.visuals().dark_mode;
         if !matches!(
             self.firmware,
@@ -465,8 +864,6 @@ impl EntropyApp {
         self.selected_key_override = self
             .selected_key_override
             .min(self.key_override_entries.len().saturating_sub(1));
-        self.key_override_names
-            .resize(self.key_override_entries.len(), String::new());
         self.key_override_visible_count = self.key_override_entries.len().max(1);
 
         let idx = self.selected_key_override;
@@ -475,14 +872,51 @@ impl EntropyApp {
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let scale = metrics.scale;
         let content_width = crate::ui_style::settings_page_list_width(ui);
-        let row_content_width = metrics.settings_row_content_width_for(content_width);
-        let row_height = metrics.settings_row_height();
+        let row_height = metrics.settings_keycap_row_height();
+        let pair_width = metrics.settings_keycap_size().x * 2.0
+            + metrics.value(KEY_OVERRIDE_PAIR_ARROW_WIDTH + 2.0 * KEY_OVERRIDE_PAIR_GAP);
         let control_width = metrics.settings_control_width();
         let control_height = metrics.settings_control_height();
         let control_font_size = metrics.settings_control_font_size();
         let switch_width = metrics.value(46.0);
         let switch_size = metrics.size(46.0, 24.0);
-        const ROW_COUNT: usize = 14;
+        let language = self.app_settings.language;
+        let tr = |key| crate::i18n::tr_catalog(language, key);
+        let advanced_id = ui.scope_id().with((KEY_OVERRIDE_LIST, "advanced_open"));
+        let advanced_open = ui
+            .ctx()
+            .data_mut(|data| data.get_temp::<bool>(advanced_id))
+            .unwrap_or(false);
+        let guided_step = guide_center_y.map(|_| &KEY_OVERRIDE_GUIDE_STEPS[guide.step]);
+        let focused_control = guided_step.is_some_and(|step| step.rows.len() == 1);
+        let reduced = self.app_settings.reduce_guided_motion || ui.style().animation_time <= 0.0;
+        let selection_id = key_override_guide_id().with("selection");
+        let slot_feedback = if guided_step.is_some_and(|step| step.rows == [KeyOverrideRow::Slot]) {
+            settings_guided_selection_feedback(
+                ui.ctx(),
+                selection_id,
+                (guide.step, 0),
+                idx,
+                reduced,
+            )
+        } else {
+            ui.ctx().data_mut(|data| data.remove::<GuidedSelection<usize>>(selection_id));
+            GuidedControlFeedback::default()
+        };
+        let clear_label = tr("key_override_editor.clear_rule");
+        let undo_label = tr("key_override_editor.undo_rule_edit");
+        let actions = FeatureEditorActionBar::new(ui, metrics);
+        let action_font_size = actions.font_size();
+        let base_action_size = actions.size(crate::ui_style::modal_action_button_size() * scale);
+        let footer_labels = [clear_label, undo_label];
+        let action_width = footer_labels.into_iter()
+            .map(|label| {
+                crate::ui_style::modern_content_button_size(
+                    ui, label, base_action_size.y, action_font_size, base_action_size.x, f32::INFINITY,
+                ).x
+            })
+            .fold(base_action_size.x, f32::max);
+        let action_size = Vec2::new(action_width, base_action_size.y);
 
         let custom = self
             .layout
@@ -499,21 +933,21 @@ impl EntropyApp {
                 .get(idx)
                 .map(|name| name.trim().is_empty())
                 .unwrap_or(true);
-        let selected_override_text = match self.key_override_names.get(idx) {
+        let mut selected_override_text = match self.key_override_names.get(idx) {
             Some(name) if !name.trim().is_empty() => format!("KO{}: {}", idx, name.trim()),
             _ => format!("KO{}", idx),
         };
-        let selected_override_text_color = if selected_override_empty {
+        if focused_control && selected_override_empty {
+            selected_override_text.push_str(" · ");
+            selected_override_text.push_str(tr("guided_settings.empty_slot"));
+        }
+        let selected_override_text_color = if selected_override_empty && !focused_control {
             app_inactive_entry_text(dark)
         } else {
             ui.visuals().text_color()
         };
         let trigger_label = if edited.trigger.is_no() {
-            crate::i18n::tr_catalog(
-                self.app_settings.language,
-                "key_override_editor.pick_trigger",
-            )
-            .to_string()
+            String::new()
         } else {
             key_binding_label_with_macro_names(
                 edited.trigger,
@@ -523,14 +957,9 @@ impl EntropyApp {
                 &self.keycode_picker.tap_dance_names,
                 self.app_settings.key_legend_layout,
             )
-            .replace('\n', " ")
         };
         let replacement_label = if edited.replacement.is_no() {
-            crate::i18n::tr_catalog(
-                self.app_settings.language,
-                "key_override_editor.pick_replacement",
-            )
-            .to_string()
+            String::new()
         } else {
             key_binding_label_with_macro_names(
                 edited.replacement,
@@ -540,51 +969,172 @@ impl EntropyApp {
                 &self.keycode_picker.tap_dance_names,
                 self.app_settings.key_legend_layout,
             )
-            .replace('\n', " ")
         };
-        let trigger_tip = key_binding_tooltip_with_macro_names(
-            edited.trigger,
-            custom,
-            &self.layer_names,
-            &self.keycode_picker.macro_names,
-            &self.keycode_picker.macro_descriptions,
-            &self.keycode_picker.tap_dance_names,
-        );
-        let replacement_tip = key_binding_tooltip_with_macro_names(
-            edited.replacement,
-            custom,
-            &self.layer_names,
-            &self.keycode_picker.macro_names,
-            &self.keycode_picker.macro_descriptions,
-            &self.keycode_picker.tap_dance_names,
-        );
+        let trigger_tip = if edited.trigger.is_no() {
+            crate::i18n::tr_catalog(
+                self.app_settings.language,
+                "key_override_editor.pick_trigger",
+            )
+            .to_owned()
+        } else {
+            let tip = key_binding_tooltip_with_macro_names(
+                edited.trigger,
+                custom,
+                &self.layer_names,
+                &self.keycode_picker.macro_names,
+                &self.keycode_picker.macro_descriptions,
+                &self.keycode_picker.tap_dance_names,
+            );
+            crate::i18n::tr_text(self.app_settings.language, &tip)
+        };
+        let replacement_tip = if edited.replacement.is_no() {
+            crate::i18n::tr_catalog(
+                self.app_settings.language,
+                "key_override_editor.pick_replacement",
+            )
+            .to_owned()
+        } else {
+            let tip = key_binding_tooltip_with_macro_names(
+                edited.replacement,
+                custom,
+                &self.layer_names,
+                &self.keycode_picker.macro_names,
+                &self.keycode_picker.macro_descriptions,
+                &self.keycode_picker.tap_dance_names,
+            );
+            crate::i18n::tr_text(self.app_settings.language, &tip)
+        };
 
         crate::ui_style::modal_content(
             ui,
             crate::ui_style::ModalLayout::new(content_width).with_top_padding(4.0 * scale),
             |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let list = allocate_adaptive_settings_list_viewport(
-                    ui,
-                    "key_override_settings",
-                    metrics,
-                    ROW_COUNT,
-                    settings_action_bar_reserve(metrics, crate::ui_style::modal_action_button_size() * scale),
-                );
+                if let Some(center_y) = guide_center_y.filter(|_| focused_control) {
+                    align_guided_control_row(ui, center_y, row_height);
+                }
+                let full_rows;
+                let (rows, list_id) = if let Some(step) = guided_step {
+                    (step.rows, Some((KEY_OVERRIDE_LIST, guide.step)))
+                } else {
+                    full_rows = key_override_rows(advanced_open);
+                    (full_rows.as_slice(), None)
+                };
+                let footer_reserve = if guided_step.is_some() {
+                    0.0
+                } else {
+                    actions.reserve(action_size)
+                };
+                // The old salt preserves the full list's own scroll position.
+                let list = if let Some(id) = list_id {
+                    allocate_adaptive_settings_list_viewport_with_row_height(
+                        ui, id, metrics, rows.len(), footer_reserve, row_height,
+                    )
+                } else {
+                    allocate_adaptive_settings_list_viewport_with_row_height(
+                        ui, KEY_OVERRIDE_LIST, metrics, rows.len(), footer_reserve, row_height,
+                    )
+                };
+                let row_content_width = list.row_content_width;
+                let mut toggle_advanced = false;
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
                     ui.set_clip_rect(list.viewport);
                     ui.set_min_size(list.content_rect.size());
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for row_idx in list.first_visible_row..list.last_visible_row {
-                        match row_idx {
-                            0 => {
+                    for &row in &rows[list.first_visible_row..list.last_visible_row] {
+                        match row {
+                            KeyOverrideRow::MetadataHeading | KeyOverrideRow::RuleHeading | KeyOverrideRow::ConditionsHeading | KeyOverrideRow::BehaviorHeading => {
+                                let heading = match row {
+                                    KeyOverrideRow::MetadataHeading => "rule_editor_metadata.group",
+                                    KeyOverrideRow::RuleHeading => "key_override_editor.rule_group",
+                                    KeyOverrideRow::ConditionsHeading => "key_override_editor.conditions_group",
+                                    _ => "key_override_editor.behavior_group",
+                                };
+                                crate::ui_style::settings_list_group_heading(ui, row_content_width, row_height, tr(heading));
+                            }
+                            KeyOverrideRow::OriginalKey | KeyOverrideRow::ReplacementKey => {
+                                let (field, legend, label, tip) = if row == KeyOverrideRow::OriginalKey {
+                                    (KeyOverridePickField::Trigger, &trigger_label, tr("key_override_editor.trigger"), &trigger_tip)
+                                } else {
+                                    (KeyOverridePickField::Replacement, &replacement_label, tr("key_override_editor.replacement"), &replacement_tip)
+                                };
+                                settings_guided_value_row(
+                                    ui, list.viewport.width(), row_height, metrics.settings_keycap_size(),
+                                    |ui| {
+                                        let response = key_override_keycap(ui, legend, label)
+                                            .on_hover_text(tip);
+                                        if response.clicked() {
+                                            self.open_key_override_picker(field);
+                                        }
+                                    },
+                                );
+                            }
+                            KeyOverrideRow::KeyPair => {
                                 crate::ui_style::settings_list_row_with_tooltip(
+                                    ui,
+                                    row_content_width,
+                                    row_height,
+                                    tr("key_override_editor.key_pair"),
+                                    true,
+                                    Some(tr("key_override_editor.key_pair_tip")),
+                                    pair_width,
+                                    |ui| {
+                                        let [trigger, replacement] = key_override_key_pair(
+                                            ui,
+                                            [&trigger_label, &replacement_label],
+                                            [tr("key_override_editor.trigger"), tr("key_override_editor.replacement")],
+                                        );
+                                        if trigger.on_hover_text(&trigger_tip).clicked() {
+                                            self.open_key_override_picker(KeyOverridePickField::Trigger);
+                                        } else if replacement.on_hover_text(&replacement_tip).clicked() {
+                                            self.open_key_override_picker(KeyOverridePickField::Replacement);
+                                        }
+                                    },
+                                );
+                            }
+                            KeyOverrideRow::Advanced => {
+                                crate::ui_style::settings_list_row_with_tooltip(
+                                    ui,
+                                    row_content_width,
+                                    row_height,
+                                    tr("key_override_editor.advanced_group"),
+                                    true,
+                                    Some(tr("key_override_editor.advanced_tip")),
+                                    control_width,
+                                    |ui| {
+                                        let caption = if advanced_open {
+                                            tr("key_override_editor.hide_advanced")
+                                        } else {
+                                            tr("key_override_editor.show_advanced")
+                                        };
+                                        let size = crate::ui_style::modern_content_button_size(
+                                            ui, caption, control_height, control_font_size, metrics.value(64.0), control_width,
+                                        );
+                                        toggle_advanced = crate::ui_style::settings_value_control(ui, size.x, |ui| {
+                                            let response = crate::ui_style::modern_quiet_button_with_font(ui, caption, size, control_font_size, true);
+                                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), caption));
+                                            response.clicked()
+                                        });
+                                    },
+                                );
+                            }
+                            KeyOverrideRow::Slot => {
+                                let (control_width, control_font_size) = if focused_control {
+                                    (
+                                        metrics.value(216.0).min(row_content_width),
+                                        metrics.value(14.0),
+                                    )
+                                } else {
+                                    (control_width, control_font_size)
+                                };
+                                key_override_editor_value_row(
+                                    focused_control.then_some(list.viewport.width()),
                                     ui,
                                     row_content_width,
                                     row_height,
                                     crate::i18n::tr_catalog(
                                         self.app_settings.language,
-                                        "alt_repeat_editor.entry",
+                                        "key_override_editor.slot",
                                     ),
                                     true,
                                     Some(crate::i18n::tr_catalog(
@@ -605,6 +1155,21 @@ impl EntropyApp {
                                                 control_height,
                                                 control_font_size,
                                             );
+
+                                        if focused_control {
+                                            settings_guided_feedback_outline(
+                                                ui,
+                                                dropdown_resp.rect,
+                                                slot_feedback,
+                                            );
+                                            dropdown_resp.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::Role::Button,
+                                                    ui.is_enabled(),
+                                                    &selected_override_text,
+                                                )
+                                            });
+                                        }
                                         ui.style_mut().visuals.window_stroke =
                                             crate::ui_style::modal_outline_stroke(dark);
                                         ui.style_mut().visuals.window_fill = app_surface_fill(dark);
@@ -672,124 +1237,25 @@ impl EntropyApp {
                                     },
                                 );
                             }
-                            1 => {
-                                let mut name_changed = false;
-                                crate::ui_style::settings_list_row_with_tooltip(
-                                    ui,
-                                    row_content_width,
-                                    row_height,
-                                    crate::i18n::tr_catalog(
-                                        self.app_settings.language,
-                                        "alt_repeat_editor.name",
-                                    ),
-                                    true,
-                                    Some(crate::i18n::tr_catalog(
-                                        self.app_settings.language,
-                                        "key_override_editor.local_name_for_this_key_override_slot",
-                                    )),
-                                    control_width,
-                                    |ui| {
-                                        if let Some(name) = self.key_override_names.get_mut(idx) {
-                                            let resp = crate::ui_style::modern_text_field_sized(
-                                                ui,
-                                                egui::Id::unique(("key_override_name", idx)),
-                                                name,
-                                                control_width,
-                                                32.0 * scale,
-                                                crate::i18n::tr_catalog(
-                                                    self.app_settings.language,
-                                                    "alt_repeat_editor.name",
-                                                ),
-                                                12,
-                                                egui::Align::Center,
-                                            );
-                                            name_changed = resp.changed();
-                                            resp.clone().on_hover_text(crate::i18n::tr_catalog(
-                                                self.app_settings.language,
-                                                "alt_repeat_editor.stored_locally_in_entropy",
-                                            ));
-                                        }
-                                    },
-                                );
-                                if name_changed {
-                                    save_key_override_names(
-                                        &self.key_override_names,
-                                        &self.current_device_name,
-                                    );
+                            KeyOverrideRow::Name | KeyOverrideRow::Description => {
+                                let feature = RuleMetadataFeature::KeyOverride;
+                                let description = row == KeyOverrideRow::Description;
+                                let row_layout = GuidedEditorControlRow {
+                                    focused: focused_control,
+                                    width: if focused_control { list.viewport.width() } else { row_content_width },
+                                    height: row_height,
+                                };
+                                if let Some(value) = rule_metadata_field(
+                                    ui, row_layout, language, feature, idx, description,
+                                    Vec2::new(control_width, control_height),
+                                    self.rule_metadata_value(feature, idx, description),
+                                ) {
+                                    self.set_rule_metadata(feature, idx, description, value);
                                 }
                             }
-                            2 => {
-                                crate::ui_style::settings_list_row_with_tooltip(
-                                    ui,
-                                    row_content_width,
-                                    row_height,
-                                    crate::i18n::tr_catalog(
-                                        self.app_settings.language,
-                                        "key_override_editor.trigger",
-                                    ),
-                                    true,
-                                    Some(crate::i18n::tr_catalog(
-                                        self.app_settings.language,
-                                        "key_override_editor.original_key_that_can_be_overridden",
-                                    )),
-                                    control_width,
-                                    |ui| {
-                                        let resp = crate::ui_style::modern_button_with_font(
-                                            ui,
-                                            trigger_label.as_str(),
-                                            Vec2::new(control_width, control_height),
-                                            control_font_size,
-                                            true,
-                                        );
-                                        if resp.clicked() {
-                                            self.open_key_override_picker(
-                                                KeyOverridePickField::Trigger,
-                                            );
-                                        }
-                                        resp.on_hover_text(crate::i18n::tr_text(
-                                            self.app_settings.language,
-                                            &trigger_tip,
-                                        ));
-                                    },
-                                );
-                            }
-                            3 => {
-                                crate::ui_style::settings_list_row_with_tooltip(
-                                    ui,
-                                    row_content_width,
-                                    row_height,
-                                    crate::i18n::tr_catalog(
-                                        self.app_settings.language,
-                                        "key_override_editor.replacement",
-                                    ),
-                                    true,
-                                    Some(crate::i18n::tr_catalog(
-                                        self.app_settings.language,
-                                        "key_override_editor.keycode_sent_while_override_conditions_match",
-                                    )),
-                                    control_width,
-                                    |ui| {
-                                        let resp = crate::ui_style::modern_button_with_font(
-                                            ui,
-                                            replacement_label.as_str(),
-                                            Vec2::new(control_width, control_height),
-                                            control_font_size,
-                                            true,
-                                        );
-                                        if resp.clicked() {
-                                            self.open_key_override_picker(
-                                                KeyOverridePickField::Replacement,
-                                            );
-                                        }
-                                        resp.on_hover_text(crate::i18n::tr_text(
-                                            self.app_settings.language,
-                                            &replacement_tip,
-                                        ));
-                                    },
-                                );
-                            }
-                            4 => {
-                                crate::ui_style::settings_list_row_with_tooltip(
+                            KeyOverrideRow::SuppressedMods => {
+                                key_override_editor_value_row(
+                                    focused_control.then_some(list.viewport.width()),
                                     ui,
                                     row_content_width,
                                     row_height,
@@ -804,43 +1270,14 @@ impl EntropyApp {
                                     )),
                                     control_width,
                                     |ui| {
-                                        let popup_id = ui
-                                            .make_persistent_id(("ko_suppressed_mods_popup", idx));
-                                        let summary = Self::key_override_mod_mask_summary(
-                                            self.app_settings.language,
-                                            edited.suppressed_mods,
-                                        );
-                                        let resp = crate::ui_style::modern_button_with_font(
-                                            ui,
-                                            summary.as_str(),
-                                            Vec2::new(control_width, control_height),
-                                            control_font_size,
-                                            true,
-                                        );
-                                        if resp.clicked() {
-                                            egui::Popup::toggle_id(ui.ctx(), popup_id);
-                                        }
-                                        ui.style_mut().visuals.window_stroke =
-                                            crate::ui_style::modal_outline_stroke(dark);
-                                        ui.style_mut().visuals.window_fill = app_surface_fill(dark);
-                                        crate::ui_style::popup_below_widget(
-                                            ui,
-                                            popup_id,
-                                            &resp,
-                                            egui::PopupCloseBehavior::CloseOnClickOutside,
-                                            |ui| {
-                                                Self::draw_key_override_mod_mask_modern(
-                                                    ui,
-                                                    &mut edited.suppressed_mods,
-                                                    self.app_settings.language,
-                                                );
-                                            },
-                                        );
+                                        let popup_id = ui.make_persistent_id(("ko_suppressed_mods_popup", idx));
+                                        Self::draw_key_override_mod_control(ui, popup_id, &mut edited.suppressed_mods, language);
                                     },
                                 );
                             }
-                            5 => {
-                                crate::ui_style::settings_list_row_with_tooltip(
+                            KeyOverrideRow::RequiredMods => {
+                                key_override_editor_value_row(
+                                    focused_control.then_some(list.viewport.width()),
                                     ui,
                                     row_content_width,
                                     row_height,
@@ -855,43 +1292,14 @@ impl EntropyApp {
                                     )),
                                     control_width,
                                     |ui| {
-                                        let popup_id =
-                                            ui.make_persistent_id(("ko_trigger_mods_popup", idx));
-                                        let summary = Self::key_override_mod_mask_summary(
-                                            self.app_settings.language,
-                                            edited.trigger_mods,
-                                        );
-                                        let resp = crate::ui_style::modern_button_with_font(
-                                            ui,
-                                            summary.as_str(),
-                                            Vec2::new(control_width, control_height),
-                                            control_font_size,
-                                            true,
-                                        );
-                                        if resp.clicked() {
-                                            egui::Popup::toggle_id(ui.ctx(), popup_id);
-                                        }
-                                        ui.style_mut().visuals.window_stroke =
-                                            crate::ui_style::modal_outline_stroke(dark);
-                                        ui.style_mut().visuals.window_fill = app_surface_fill(dark);
-                                        crate::ui_style::popup_below_widget(
-                                            ui,
-                                            popup_id,
-                                            &resp,
-                                            egui::PopupCloseBehavior::CloseOnClickOutside,
-                                            |ui| {
-                                                Self::draw_key_override_mod_mask_modern(
-                                                    ui,
-                                                    &mut edited.trigger_mods,
-                                                    self.app_settings.language,
-                                                );
-                                            },
-                                        );
+                                        let popup_id = ui.make_persistent_id(("ko_trigger_mods_popup", idx));
+                                        Self::draw_key_override_mod_control(ui, popup_id, &mut edited.trigger_mods, language);
                                     },
                                 );
                             }
-                            6 => {
-                                crate::ui_style::settings_list_row_with_tooltip(
+                            KeyOverrideRow::BlockedMods => {
+                                key_override_editor_value_row(
+                                    focused_control.then_some(list.viewport.width()),
                                     ui,
                                     row_content_width,
                                     row_height,
@@ -906,43 +1314,14 @@ impl EntropyApp {
                                     )),
                                     control_width,
                                     |ui| {
-                                        let popup_id =
-                                            ui.make_persistent_id(("ko_negative_mods_popup", idx));
-                                        let summary = Self::key_override_mod_mask_summary(
-                                            self.app_settings.language,
-                                            edited.negative_mod_mask,
-                                        );
-                                        let resp = crate::ui_style::modern_button_with_font(
-                                            ui,
-                                            summary.as_str(),
-                                            Vec2::new(control_width, control_height),
-                                            control_font_size,
-                                            true,
-                                        );
-                                        if resp.clicked() {
-                                            egui::Popup::toggle_id(ui.ctx(), popup_id);
-                                        }
-                                        ui.style_mut().visuals.window_stroke =
-                                            crate::ui_style::modal_outline_stroke(dark);
-                                        ui.style_mut().visuals.window_fill = app_surface_fill(dark);
-                                        crate::ui_style::popup_below_widget(
-                                            ui,
-                                            popup_id,
-                                            &resp,
-                                            egui::PopupCloseBehavior::CloseOnClickOutside,
-                                            |ui| {
-                                                Self::draw_key_override_mod_mask_modern(
-                                                    ui,
-                                                    &mut edited.negative_mod_mask,
-                                                    self.app_settings.language,
-                                                );
-                                            },
-                                        );
+                                        let popup_id = ui.make_persistent_id(("ko_negative_mods_popup", idx));
+                                        Self::draw_key_override_mod_control(ui, popup_id, &mut edited.negative_mod_mask, language);
                                     },
                                 );
                             }
-                            7 => {
-                                crate::ui_style::settings_list_row_with_tooltip(
+                            KeyOverrideRow::Layers => {
+                                key_override_editor_value_row(
+                                    focused_control.then_some(list.viewport.width()),
                                     ui,
                                     row_content_width,
                                     row_height,
@@ -992,7 +1371,7 @@ impl EntropyApp {
                                     },
                                 );
                             }
-                            8 => crate::ui_style::settings_list_row_with_tooltip(
+                            KeyOverrideRow::TriggerPress => crate::ui_style::settings_list_row_with_tooltip(
                                 ui,
                                 row_content_width,
                                 row_height,
@@ -1015,7 +1394,7 @@ impl EntropyApp {
                                     );
                                 },
                             ),
-                            9 => crate::ui_style::settings_list_row_with_tooltip(
+                            KeyOverrideRow::RequiredModPress => crate::ui_style::settings_list_row_with_tooltip(
                                 ui,
                                 row_content_width,
                                 row_height,
@@ -1038,7 +1417,7 @@ impl EntropyApp {
                                     );
                                 },
                             ),
-                            10 => crate::ui_style::settings_list_row_with_tooltip(
+                            KeyOverrideRow::BlockedModRelease => crate::ui_style::settings_list_row_with_tooltip(
                                 ui,
                                 row_content_width,
                                 row_height,
@@ -1061,7 +1440,8 @@ impl EntropyApp {
                                     );
                                 },
                             ),
-                            11 => crate::ui_style::settings_list_row_with_tooltip(
+                            KeyOverrideRow::MatchAnyMod => key_override_editor_value_row(
+                                focused_control.then_some(list.viewport.width()),
                                 ui,
                                 row_content_width,
                                 row_height,
@@ -1084,7 +1464,7 @@ impl EntropyApp {
                                     );
                                 },
                             ),
-                            12 => crate::ui_style::settings_list_row_with_tooltip(
+                            KeyOverrideRow::NoResend => crate::ui_style::settings_list_row_with_tooltip(
                                 ui,
                                 row_content_width,
                                 row_height,
@@ -1107,7 +1487,7 @@ impl EntropyApp {
                                     );
                                 },
                             ),
-                            13 => crate::ui_style::settings_list_row_with_tooltip(
+                            KeyOverrideRow::StayActive => crate::ui_style::settings_list_row_with_tooltip(
                                 ui,
                                 row_content_width,
                                 row_height,
@@ -1130,10 +1510,21 @@ impl EntropyApp {
                                     );
                                 },
                             ),
-                            _ => {}
                         }
                     }
                 });
+                if toggle_advanced {
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(advanced_id, !advanced_open));
+                    if !advanced_open {
+                        request_settings_list_row_visible(
+                            ui, KEY_OVERRIDE_LIST, KEY_OVERRIDE_PRIMARY_ROWS.len(),
+                        );
+                    }
+                    ui.ctx().request_repaint();
+                }
+
+                draw_key_override_rule_preview(ui, language, rows, &trigger_label, &replacement_label);
 
                 if list.has_scrollbar {
                     crate::ui_style::paint_floating_scrollbar_handle(
@@ -1145,81 +1536,46 @@ impl EntropyApp {
                     );
                 }
 
-                let action_size = crate::ui_style::modal_action_button_size() * scale;
-                let action_rect = fixed_settings_action_bar_rect(
-                    list.viewport, metrics, action_size, 2, metrics.value(8.0),
-                );
-                crate::ui_style::allocate_ui_at_rect(ui, action_rect, |ui| {
-                    ui.set_min_size(action_rect.size());
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0 * scale;
-                        let clear_enabled =
-                            Self::key_override_entry_exists(&self.key_override_entries[idx])
-                                || self
-                                    .key_override_names
-                                    .get(idx)
-                                    .map(|s| !s.trim().is_empty())
-                                    .unwrap_or(false);
-                        let clear_resp = crate::ui_style::modern_button_with_font(
-                            ui,
-                            crate::i18n::tr_catalog(
-                                self.app_settings.language,
-                                "alt_repeat_editor.clear",
-                            ),
-                            action_size,
-                            control_font_size,
-                            clear_enabled,
-                        );
-                        if clear_resp.clicked() && clear_enabled {
-                            self.push_key_override_undo();
-                            self.key_override_entries[idx] = KeyOverrideEntry::default();
-                            if let Some(name) = self.key_override_names.get_mut(idx) {
-                                name.clear();
+                if guided_step.is_none() {
+                    let action_rect = actions.rect(list.viewport, action_size, 2, metrics.value(8.0), 0.0);
+                    crate::ui_style::allocate_ui_at_rect(ui, action_rect, |ui| {
+                        ui.set_min_size(action_rect.size());
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0 * scale;
+                            let clear_enabled = self.key_override_clear_enabled(idx);
+                            let clear_resp = crate::ui_style::modern_button_with_font(
+                                ui,
+                                clear_label,
+                                action_size,
+                                action_font_size,
+                                clear_enabled,
+                            ).on_hover_text(tr("key_override_editor.clear_rule_tip"));
+                            if clear_resp.clicked() && clear_enabled {
+                                self.clear_key_override_slot(idx);
                             }
-                            save_key_override_names(
-                                &self.key_override_names,
-                                &self.current_device_name,
-                            );
-                            self.write_key_override(idx);
-                        }
 
-                        let undo_enabled = !self.key_override_undo_stack.is_empty();
-                        let undo_resp = crate::ui_style::modern_button_with_font(
-                            ui,
-                            crate::i18n::tr_catalog(
-                                self.app_settings.language,
-                                "alt_repeat_editor.undo",
-                            ),
-                            action_size,
-                            control_font_size,
-                            undo_enabled,
-                        );
-                        if undo_resp.clicked() && undo_enabled {
-                            if let Some((entries, names, selected, visible_count)) =
-                                self.key_override_undo_stack.pop()
-                            {
-                                self.key_override_entries = entries;
-                                self.key_override_names = names;
-                                self.key_override_visible_count =
-                                    visible_count.clamp(1, self.key_override_entries.len().max(1));
-                                self.selected_key_override =
-                                    selected.min(self.key_override_visible_count.saturating_sub(1));
-                                save_key_override_names(
-                                    &self.key_override_names,
-                                    &self.current_device_name,
-                                );
-                                self.write_all_key_overrides_with_recovery(true);
+                            let undo_enabled = !self.key_override_undo_stack.is_empty();
+                            let undo_resp = crate::ui_style::modern_button_with_font(
+                                ui,
+                                undo_label,
+                                action_size,
+                                action_font_size,
+                                undo_enabled,
+                            ).on_hover_text(tr("key_override_editor.undo_rule_tip"));
+                            if undo_resp.clicked() && undo_enabled {
+                                self.undo_key_override_edit();
                             }
-                        }
+                        });
                     });
-                });
-                let reserve_bottom = action_rect.bottom() - list.viewport.bottom();
-                ui.allocate_space(Vec2::new(1.0, reserve_bottom.max(action_size.y)));
+                    let reserve_bottom = (action_rect.bottom() - list.viewport.bottom()).max(action_size.y);
+                    ui.allocate_space(Vec2::new(1.0, reserve_bottom));
+                }
             },
         );
 
-        Self::normalize_key_override_entry(&mut edited);
+        // Disclosure, step navigation and opening a picker are read-only.
         if edited != current {
+            Self::normalize_key_override_entry(&mut edited);
             self.push_key_override_undo();
             self.key_override_entries[idx] = edited;
             self.write_key_override(idx);
@@ -1231,6 +1587,174 @@ impl EntropyApp {
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn override_metadata_clear_and_undo_do_not_write_hid() {
+        let _storage = ScopedTempConfig::new();
+        let mut app = EntropyApp::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        app.hid_device = Some(hid.into());
+        app.current_device_name = "Override metadata".into();
+        app.key_override_entries = vec![KeyOverrideEntry::default(); 2];
+        let feature = RuleMetadataFeature::KeyOverride;
+        app.set_rule_metadata(feature, 0, false, "A rule".into());
+        app.set_rule_metadata(feature, 0, true, "Override note".into());
+        app.clear_key_override_slot(0);
+        assert_eq!(load_key_override_names(&app.current_device_name), [""]);
+        assert_eq!(load_rule_descriptions(feature, &app.current_device_name), [""]);
+        app.set_rule_metadata(feature, 1, true, "Other rule".into());
+        app.undo_key_override_edit();
+        assert_eq!(load_key_override_names(&app.current_device_name), ["A rule"]);
+        assert_eq!(load_rule_descriptions(feature, &app.current_device_name), ["Override note", "Other rule"]);
+        assert!(recorder.requests().is_empty());
+        assert!(app.key_override_pending_slots.is_empty());
+    }
+
+    #[test]
+    fn override_guide_covers_the_same_controls_in_beginner_order() {
+        use KeyOverrideRow::*;
+        let sequence: Vec<_> = KEY_OVERRIDE_GUIDE_STEPS
+            .iter()
+            .flat_map(|step| step.rows)
+            .copied()
+            .collect();
+        assert_eq!(
+            &sequence[..8],
+            [
+                Slot,
+                OriginalKey,
+                ReplacementKey,
+                Layers,
+                RequiredMods,
+                MatchAnyMod,
+                BlockedMods,
+                SuppressedMods
+            ]
+        );
+        assert_eq!(&sequence[8..sequence.len() - 2], KEY_OVERRIDE_ADVANCED_ROWS);
+        assert_eq!(&sequence[sequence.len() - 2..], &[Name, Description]);
+        assert_eq!(KEY_OVERRIDE_GUIDE_STEPS[2].description, "guided_settings.replacement_description");
+        assert_eq!(KEY_OVERRIDE_GUIDE_STEPS.last().unwrap().description, "rule_editor_metadata.guide_description");
+    }
+
+    #[test]
+    fn override_guide_navigation_preserves_step_on_view_change() {
+        use GuidedSettingsAction::*;
+        let count = KEY_OVERRIDE_GUIDE_STEPS.len();
+        let mut view = GuidedSettingsView::default();
+        view.apply(Back, count, true, 0.0);
+        assert_eq!(view.step, 0);
+        view.apply(Next, count, true, 0.0);
+        view.apply(Next, count, false, 0.0);
+        assert_eq!(view.step, 1);
+        view.apply(ShowAll, count, false, 0.0);
+        assert!(view.show_all);
+        assert_eq!(view.step, 1);
+        view.show_all = false;
+        for _ in 1..count {
+            view.apply(Next, count, true, 0.0);
+        }
+        assert!(view.show_all);
+        assert_eq!(view.step, count - 1);
+    }
+
+    #[test]
+    fn override_editor_keeps_conditions_visible_when_advanced_is_collapsed() {
+        use KeyOverrideRow::*;
+        let main = key_override_rows(false);
+        assert_eq!(
+            main,
+            [
+                MetadataHeading,
+                Slot,
+                Name,
+                Description,
+                RuleHeading,
+                KeyPair,
+                ConditionsHeading,
+                Layers,
+                RequiredMods,
+                MatchAnyMod,
+                BlockedMods,
+                BehaviorHeading,
+                SuppressedMods,
+                Advanced
+            ]
+        );
+        let expanded = key_override_rows(true);
+        assert_eq!(&expanded[..main.len()], main.as_slice());
+        assert_eq!(
+            &expanded[main.len()..],
+            [
+                TriggerPress,
+                RequiredModPress,
+                BlockedModRelease,
+                StayActive,
+                NoResend
+            ]
+        );
+    }
+
+    #[test]
+    fn override_pair_uses_two_independent_standard_keycaps() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "Roboto".into(),
+            std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+                "../../assets/Roboto-Regular.ttf"
+            ))),
+        );
+        fonts
+            .families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "Roboto".into());
+        ctx.set_fonts(fonts);
+        let frame = |events| {
+            let mut observed = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(460.0, 360.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.horizontal(|ui| {
+                        let [trigger, replacement] =
+                            key_override_key_pair(ui, ["Hold\nA", ""], ["Original", "Replacement"]);
+                        observed = Some((
+                            [trigger.rect, replacement.rect],
+                            [trigger.clicked(), replacement.clicked()],
+                        ));
+                    });
+                },
+            );
+            output.drop_without_applying_deltas();
+            observed.unwrap()
+        };
+        let (rects, clicks) = frame(vec![]);
+        assert_eq!(clicks, [false, false]);
+        assert_eq!(rects[0].size(), egui::vec2(54.0, 54.0));
+        assert_eq!(rects[0].size(), rects[1].size());
+        assert_eq!(rects[0].center().y, rects[1].center().y);
+        assert!((rects[1].left() - rects[0].right() - 32.0).abs() < 0.1);
+        for (i, rect) in rects.into_iter().enumerate() {
+            let pos = rect.center();
+            let mouse = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), mouse(true)]);
+            let (_, clicks) = frame(vec![mouse(false)]);
+            assert_eq!(clicks, [i == 0, i == 1]);
+        }
+    }
 
     #[test]
     fn rynk_fork_replacement_picker_saves_a_momentary_layer() {
@@ -1438,7 +1962,7 @@ mod tests {
         app.key_override_entries[1].replacement = crate::keyboard::KeyBinding::Rynk(
             rmk_types_rynk::action::KeyAction::Single(rmk_types_rynk::action::Action::User(180)));
         let before = app.key_override_entries.clone();
-        assert!(app.write_all_key_overrides()); // consumed refusal, not busy/retry
+        assert!(app.write_all_key_overrides_with_recovery(false)); // consumed refusal, not busy/retry
         assert!(recorder.requests().is_empty());
         assert_eq!(app.key_override_entries, before);
         // Explicit recovery bypasses authorship, never the lossless codec.
@@ -1462,7 +1986,7 @@ mod tests {
             options: KeyOverrideOptionsState::from_bits(0x87), ..Default::default()
         }; 2];
         app.key_override_entries[1].replacement = 0xffff.into();
-        assert!(app.write_all_key_overrides());
+        assert!(app.write_all_key_overrides_with_recovery(false));
         assert!(state.lock().unwrap().writes().is_empty());
         assert!(app.write_all_key_overrides_with_recovery(true));
         assert!(state.lock().unwrap().writes().is_empty());
@@ -1532,7 +2056,7 @@ mod tests {
         // Missing transport queues the exact recovery draft. Its actions need
         // not be newly authorable under the current common capability view.
         assert!(!app.write_all_key_overrides_with_recovery(true));
-        assert!(app.key_override_recovery_pending);
+        assert_eq!(app.key_override_pending_slots.get(&0), Some(&true));
         assert!(app.key_override_dirty);
         let mut state = Stored::new(1, 1, 1);
         state.capabilities.max_forks = 1;
@@ -1541,7 +2065,7 @@ mod tests {
         app.hid_device = Some(RynkSession::new(link("override-queued-recovery", &board)).into());
         app.flush_pending_key_override_writes();
         assert!(!app.key_override_dirty);
-        assert!(!app.key_override_recovery_pending);
+        assert!(app.key_override_pending_slots.is_empty());
         assert!(crate::rynk::dynamic::identical_fork(&state.lock().unwrap().forks[0], &source));
     }
 

@@ -230,6 +230,34 @@ impl RynkSession {
         Ok(buffer)
     }
 
+    /// Portability requires the native cache to survive the editor projection
+    /// intact, not merely that the projected buffer fits.
+    pub(crate) fn cached_macro_projects_losslessly(&self, slot: usize) -> bool {
+        lock(&self.macros)
+            .get(slot)
+            .is_some_and(Self::macro_projects_losslessly)
+    }
+
+    pub(crate) fn cached_macro_pool_is_portable(&self, drafts: &[Vec<u8>]) -> bool {
+        let caps = self.capabilities();
+        let known = lock(&self.macros);
+        caps.macros_writable
+            && known.len() == usize::from(caps.max_macros)
+            && drafts.len() == known.len()
+            && known.iter().all(Self::macro_projects_losslessly)
+            && drafts.iter().all(|bytes| {
+                !bytes.contains(&0) && macros::vial_macro_ops(bytes).1.is_empty()
+            })
+    }
+
+    fn macro_projects_losslessly(ops: &Option<Vec<MacroOp>>) -> bool {
+        let Some(ops) = ops else {
+            return false;
+        };
+        let (bytes, losses) = macros::macro_vial_bytes(ops);
+        losses.is_empty() && macros::vial_macro_ops(&bytes).0 == *ops
+    }
+
     /// Writes the macros of a Vial buffer that differ from what the board
     /// was last known to hold, and returns what of the buffer the board does
     /// not run, by macro: the editor keeps Vial bytes, which can say more.

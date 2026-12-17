@@ -32,7 +32,7 @@ pub(super) fn check_assignment_with_picker(
     }
 }
 
-pub(super) fn check_macro_action_assignments(
+pub(crate) fn check_macro_action_assignments(
     picker: &KeycodePicker,
     bytes: &[u8],
     previous: Option<&[u8]>,

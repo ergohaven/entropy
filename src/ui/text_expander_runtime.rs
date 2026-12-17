@@ -147,6 +147,7 @@ impl EntropyApp {
                 title: candidate.title,
             });
         }
+        #[cfg(not(target_os = "linux"))]
         candidates.truncate(8);
         candidates
     }

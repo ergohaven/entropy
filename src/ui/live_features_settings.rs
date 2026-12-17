@@ -70,12 +70,12 @@ impl EntropyApp {
             return;
         };
         let lang = self.app_settings.language;
-        ui.label(
-            RichText::new("Universal Symbols")
-                .size(metrics.value(15.0))
-                .strong(),
+        crate::ui_style::settings_list_group_heading(
+            ui,
+            ui.available_width(),
+            metrics.settings_row_height(),
+            "Universal Symbols",
         );
-        ui.add_space(metrics.value(8.0));
         let values = Self::unpack_layout_option_values(
             &self.layout.as_ref().unwrap().layout_options,
             self.layout_options_value.unwrap_or(0),
@@ -133,7 +133,6 @@ impl EntropyApp {
                 },
             );
         });
-        ui.add_space(metrics.value(24.0));
     }
 
     fn draw_live_feature_row(
@@ -265,128 +264,140 @@ impl EntropyApp {
                 );
                 ui.add_space(metrics.value(24.0));
 
-                ui.set_width(content_width);
-                let Some((_, supported_mode)) = supported_path_and_mode else {
-                    self.draw_universal_geometry_settings(ui, metrics);
-                    crate::ui_style::modal_empty_state(
-                        ui,
-                        crate::i18n::tr(lang, crate::i18n::Key::LiveFeaturesInactive),
-                        Some(crate::i18n::tr(
-                            lang,
-                            crate::i18n::Key::LiveFeaturesSelectHint,
-                        )),
-                    );
-                    return;
-                };
-
-                Self::draw_live_feature_row(
-                    ui,
-                    metrics,
-                    crate::i18n::tr_catalog(
-                        self.app_settings.language,
-                        "live_features.entropy_background",
-                    ),
-                    crate::i18n::tr_catalog(
-                        self.app_settings.language,
-                        "live_features.required",
-                    ),
-                    true,
-                    Some(crate::i18n::tr_catalog(
-                        self.app_settings.language,
-                        "live_features.keep_entropy_running_in_the_background_for_live_firmware_data",
-                    )),
+                let body = ui.available_rect_before_wrap();
+                let rect = egui::Rect::from_center_size(
+                    body.center(),
+                    egui::vec2(content_width, body.height()),
                 );
-                if supported_mode.layout {
-                    let layout = crate::qmk_hid_host::layout_check();
-                    let mut layout_sync_enabled = self.app_settings.layout_sync_enabled;
-                    if Self::draw_layout_sync_row(
+                crate::ui_style::modal_scroll_content(ui, rect, "live_features_body", |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let Some((_, supported_mode)) = supported_path_and_mode else {
+                        self.draw_universal_geometry_settings(ui, metrics);
+                        crate::ui_style::modal_empty_state(
+                            ui,
+                            crate::i18n::tr(lang, crate::i18n::Key::LiveFeaturesInactive),
+                            Some(crate::i18n::tr(
+                                lang,
+                                crate::i18n::Key::LiveFeaturesSelectHint,
+                            )),
+                        );
+                        return;
+                    };
+
+                    crate::ui_style::settings_list_group_heading(
                         ui,
-                        metrics,
-                        lang,
-                        &mut layout_sync_enabled,
-                        layout,
-                    ) {
-                        self.app_settings.layout_sync_enabled = layout_sync_enabled;
-                        save_app_settings(&self.app_settings);
-                        self.sync_qmk_hid_host_bridges();
-                    }
-                }
-                ui.add_space(metrics.value(24.0));
-                self.draw_universal_geometry_settings(ui, metrics);
-                if supported_mode.time {
+                        ui.available_width(),
+                        metrics.settings_row_height(),
+                        crate::i18n::tr_catalog(lang, "device_sections.computer_sync"),
+                    );
                     Self::draw_live_feature_row(
                         ui,
                         metrics,
                         crate::i18n::tr_catalog(
                             self.app_settings.language,
-                            "live_features.time_sync",
+                            "live_features.entropy_background",
                         ),
-                        crate::i18n::tr_catalog(self.app_settings.language, "live_features.ready"),
+                        crate::i18n::tr_catalog(
+                            self.app_settings.language,
+                            "live_features.required",
+                        ),
                         true,
                         Some(crate::i18n::tr_catalog(
                             self.app_settings.language,
-                            "live_features.uses_the_local_system_clock",
+                            "live_features.keep_entropy_running_in_the_background_for_live_firmware_data",
                         )),
                     );
-                }
-                if supported_mode.volume {
-                    let volume = crate::qmk_hid_host::volume_check();
-                    Self::draw_live_feature_row(
-                        ui,
-                        metrics,
-                        crate::i18n::tr_catalog(
-                            self.app_settings.language,
-                            "live_features.volume_sync",
-                        ),
-                        if volume.ok {
-                            crate::i18n::tr_catalog(self.app_settings.language, volume.label)
-                        } else {
+                    if supported_mode.layout {
+                        let layout = crate::qmk_hid_host::layout_check();
+                        let mut layout_sync_enabled = self.app_settings.layout_sync_enabled;
+                        if Self::draw_layout_sync_row(
+                            ui,
+                            metrics,
+                            lang,
+                            &mut layout_sync_enabled,
+                            layout,
+                        ) {
+                            self.app_settings.layout_sync_enabled = layout_sync_enabled;
+                            save_app_settings(&self.app_settings);
+                            self.sync_qmk_hid_host_bridges();
+                        }
+                    }
+                    if supported_mode.time {
+                        Self::draw_live_feature_row(
+                            ui,
+                            metrics,
                             crate::i18n::tr_catalog(
                                 self.app_settings.language,
-                                "live_features.needs_setup",
-                            )
-                        },
-                        volume.ok,
-                        Some(crate::i18n::tr_catalog(
-                            self.app_settings.language,
-                            volume.hint,
-                        )),
-                    );
-                }
-                if supported_mode.media {
-                    let media = crate::qmk_hid_host::media_check();
-                    Self::draw_live_feature_row(
-                        ui,
-                        metrics,
-                        crate::i18n::tr_catalog(
-                            self.app_settings.language,
-                            "live_features.media_info",
-                        ),
-                        if media.ok {
-                            crate::i18n::tr_catalog(self.app_settings.language, media.label)
-                        } else {
+                                "live_features.time_sync",
+                            ),
+                            crate::i18n::tr_catalog(self.app_settings.language, "live_features.ready"),
+                            true,
+                            Some(crate::i18n::tr_catalog(
+                                self.app_settings.language,
+                                "live_features.uses_the_local_system_clock",
+                            )),
+                        );
+                    }
+                    if supported_mode.volume {
+                        let volume = crate::qmk_hid_host::volume_check();
+                        Self::draw_live_feature_row(
+                            ui,
+                            metrics,
                             crate::i18n::tr_catalog(
                                 self.app_settings.language,
-                                "live_features.needs_setup",
-                            )
-                        },
-                        media.ok,
-                        Some(crate::i18n::tr_catalog(
-                            self.app_settings.language,
-                            media.hint,
-                        )),
-                    );
-                }
+                                "live_features.volume_sync",
+                            ),
+                            if volume.ok {
+                                crate::i18n::tr_catalog(self.app_settings.language, volume.label)
+                            } else {
+                                crate::i18n::tr_catalog(
+                                    self.app_settings.language,
+                                    "live_features.needs_setup",
+                                )
+                            },
+                            volume.ok,
+                            Some(crate::i18n::tr_catalog(
+                                self.app_settings.language,
+                                volume.hint,
+                            )),
+                        );
+                    }
+                    if supported_mode.media {
+                        let media = crate::qmk_hid_host::media_check();
+                        Self::draw_live_feature_row(
+                            ui,
+                            metrics,
+                            crate::i18n::tr_catalog(
+                                self.app_settings.language,
+                                "live_features.media_info",
+                            ),
+                            if media.ok {
+                                crate::i18n::tr_catalog(self.app_settings.language, media.label)
+                            } else {
+                                crate::i18n::tr_catalog(
+                                    self.app_settings.language,
+                                    "live_features.needs_setup",
+                                )
+                            },
+                            media.ok,
+                            Some(crate::i18n::tr_catalog(
+                                self.app_settings.language,
+                                media.hint,
+                            )),
+                        );
+                    }
 
-                ui.add_space(metrics.value(18.0));
-                ui.label(
-                    RichText::new(crate::i18n::tr(
-                        lang,
-                        crate::i18n::Key::LiveFeaturesReadyNote,
-                    ))
-                    .size(metrics.value(12.0))
-                    .color(app_muted_text(dark)),
-                );
+                    self.draw_universal_geometry_settings(ui, metrics);
+                    ui.add_space(metrics.value(18.0));
+                    ui.label(
+                        RichText::new(crate::i18n::tr(
+                            lang,
+                            crate::i18n::Key::LiveFeaturesReadyNote,
+                        ))
+                        .size(metrics.value(12.0))
+                        .color(app_muted_text(dark)),
+                    );
+                });
             });
         });
     }

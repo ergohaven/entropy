@@ -1410,6 +1410,15 @@ impl EntropyApp {
                     }),
             );
         }
+        let moved = self.qube_display_fields();
+        let visible_field = |row: &ModuleSettingsRow| match row {
+            ModuleSettingsRow::Field {
+                group_idx,
+                field_idx,
+            } => !moved.contains(&(*group_idx, *field_idx)),
+            _ => true,
+        };
+        rows.retain(visible_field);
         for (group_idx, group) in self.module_settings.groups.iter().enumerate() {
             if fixed_trackball.is_some_and(|(idx, _)| idx == group_idx) { continue; }
             if Some(group_idx) == self.global_encoder_settings_group() {
@@ -1429,7 +1438,6 @@ impl EntropyApp {
             {
                 continue;
             }
-            rows.push(ModuleSettingsRow::Section(group_idx));
             let mut fields =
                 self.module_settings_field_rows(group_idx, selected_module, selected_mode);
             if Some(group_idx) == auto_group && self.module_presentation_model() {
@@ -1459,15 +1467,12 @@ impl EntropyApp {
                     });
                 }
             }
-            rows.extend(fields);
+            fields.retain(visible_field);
+            if !fields.is_empty() {
+                rows.push(ModuleSettingsRow::Section(group_idx));
+                rows.extend(fields);
+            }
         }
-        let moved = self.qube_display_fields();
-        rows.retain(|row| match row {
-            ModuleSettingsRow::Field { group_idx, field_idx } => !moved.contains(&(*group_idx, *field_idx)),
-            ModuleSettingsRow::Section(group_idx) => self.module_settings.groups[*group_idx].fields.iter().enumerate()
-                .any(|(field_idx, _)| !moved.contains(&(*group_idx, field_idx))),
-            _ => true,
-        });
         rows
     }
 
@@ -1644,23 +1649,8 @@ impl EntropyApp {
         let Some(group) = self.module_settings.groups.get(group_idx) else {
             return;
         };
-        let dark = ui.visuals().dark_mode;
         let title = self.module_settings_group_label(group);
-        let (row_rect, _) =
-            ui.allocate_exact_size(egui::vec2(content_width, row_height), egui::Sense::hover());
-        let separator =
-            crate::ui_style::border_color(dark).gamma_multiply(if dark { 0.72 } else { 0.9 });
-        ui.painter().line_segment(
-            [row_rect.left_bottom(), row_rect.right_bottom()],
-            egui::Stroke::new(1.0_f32, separator),
-        );
-        ui.painter().text(
-            row_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            title,
-            egui::FontId::proportional(12.5),
-            app_muted_text(dark),
-        );
+        crate::ui_style::settings_list_group_heading(ui, content_width, row_height, &title);
     }
 
     fn draw_module_settings_side_selector(

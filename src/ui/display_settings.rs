@@ -999,6 +999,46 @@ fn display_settings_row(
     );
 }
 
+#[derive(Clone, Copy)]
+enum StandbyGroup {
+    Information,
+    Clock,
+    Background,
+    Date,
+    Power,
+}
+
+impl StandbyGroup {
+    fn title_key(self) -> &'static str {
+        match self {
+            Self::Information => "device_sections.standby_information",
+            Self::Clock => "device_sections.clock_appearance",
+            Self::Background => "device_sections.standby_background",
+            Self::Date => "device_sections.standby_date",
+            Self::Power => "device_sections.power",
+        }
+    }
+}
+
+fn standby_display_groups(settings: &DisplaySettingsState, mode: u8) -> Vec<StandbyGroup> {
+    if mode != 2 || !settings.clock_settings_supported {
+        return Vec::new();
+    }
+    [
+        (
+            StandbyGroup::Information,
+            settings.clock_overlay_controls_supported || settings.standby_controls_supported,
+        ),
+        (StandbyGroup::Clock, true),
+        (StandbyGroup::Background, true),
+        (StandbyGroup::Date, settings.date_supported),
+        (StandbyGroup::Power, true),
+    ]
+    .into_iter()
+    .filter_map(|(group, visible)| visible.then_some(group))
+    .collect()
+}
+
 fn display_settings_row_count(settings: &DisplaySettingsState, mode: u8) -> usize {
     if mode == 3 {
         return 7;
@@ -1575,7 +1615,9 @@ impl EntropyApp {
                 ui.add_space(18.0);
 
                 let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-                let row_count = display_settings_row_count(&self.display_settings, mode);
+                let standby_groups = standby_display_groups(&self.display_settings, mode);
+                let row_count =
+                    display_settings_row_count(&self.display_settings, mode) + standby_groups.len();
                 let body = ui.available_rect_before_wrap();
                 let (preview_rect, settings_rect, _) =
                     display_settings_panel_rects(body, crate::ui_style::settings_page_list_width(ui));
@@ -1722,137 +1764,7 @@ impl EntropyApp {
                                 self.draw_pictogram_library_panel(ui, &list, dark, scale);
                             }
 
-                            if mode == 2 && self.display_settings.clock_settings_supported {
-                                if self.display_settings.clock_overlay_controls_supported {
-                                    self.draw_standby_overlay_row(ui, &list, dark, scale, 1);
-                                    self.draw_standby_overlay_row(ui, &list, dark, scale, 0);
-                                }
-                                if self.display_settings.date_supported {
-                                    self.draw_date_overlay_row(ui, &list, dark, scale);
-                                }
-                                if self.display_settings.standby_controls_supported {
-                                    self.draw_standby_overlay_row(ui, &list, dark, scale, 2);
-                                }
-                                display_settings_row(
-                                    ui,
-                                    list.row_content_width,
-                                    list.row_height,
-                                    crate::i18n::tr_catalog(
-                                        lang,
-                                        "display_settings.standby_text_color",
-                                    ),
-                                    true,
-                                    64.0 * scale,
-                                    |ui| self.draw_display_color_swatch(ui, dark, scale, 2),
-                                );
-                                if self.display_settings.standby_controls_supported {
-                                    self.draw_standby_brightness_row(ui, &list, scale);
-                                }
-                                self.draw_clock_setting_row(
-                                    ui,
-                                    &list,
-                                    scale,
-                                    "display_settings.clock_font",
-                                    "clock_style",
-                                    CLOCK_STYLE_QSID,
-                                    self.display_settings.clock_style,
-                                    &[
-                                        "display_settings.clock_font_montserrat",
-                                        "display_settings.clock_font_ubuntu_sans",
-                                        "display_settings.clock_font_ubuntu_mono",
-                                        "display_settings.clock_font_liberation_mono",
-                                        "display_settings.clock_font_dejavu_sans",
-                                        "display_settings.clock_font_dejavu_serif",
-                                        "display_settings.clock_font_dejavu_mono",
-                                        "display_settings.clock_font_liberation_sans",
-                                        "display_settings.clock_font_liberation_serif",
-                                        "display_settings.clock_font_liberation_narrow",
-                                    ],
-                                    true,
-                                );
-                                if self.display_settings.clock_background_asset_supported {
-                                    display_settings_row(
-                                        ui,
-                                        list.row_content_width,
-                                        list.row_height,
-                                        crate::i18n::tr_catalog(
-                                            lang,
-                                            "display_settings.clock_background_asset",
-                                        ),
-                                        true,
-                                        230.0 * scale,
-                                        |ui| self.draw_standby_background_control(ui, dark, scale),
-                                    );
-                                }
-                                if self.display_settings.clock_background_dim_supported {
-                                    display_settings_row(
-                                        ui,
-                                        list.row_content_width,
-                                        list.row_height,
-                                        crate::i18n::tr_catalog(
-                                            lang,
-                                            "display_settings.clock_background_dim",
-                                        ),
-                                        true,
-                                        196.0 * scale,
-                                        |ui| self.draw_clock_background_dim_slider(ui, dark, scale),
-                                    );
-                                }
-                                display_settings_row(
-                                    ui,
-                                    list.row_content_width,
-                                    list.row_height,
-                                    crate::i18n::tr_catalog(
-                                        lang,
-                                        "display_settings.clock_background_color",
-                                    ),
-                                    true,
-                                    64.0 * scale,
-                                    |ui| self.draw_display_color_swatch(ui, dark, scale, 3),
-                                );
-                                self.draw_clock_setting_row(
-                                    ui,
-                                    &list,
-                                    scale,
-                                    "display_settings.clock_size",
-                                    "clock_size",
-                                    CLOCK_SIZE_QSID,
-                                    self.display_settings.clock_size,
-                                    &[
-                                        "display_settings.clock_size_compact",
-                                        "display_settings.clock_size_medium",
-                                        "display_settings.clock_size_large",
-                                        "display_settings.clock_size_extra",
-                                    ],
-                                    true,
-                                );
-                                if self.display_settings.clock_colon_blink_supported {
-                                    self.draw_clock_colon_blink_row(ui, &list, scale);
-                                }
-                                if self.display_settings.date_supported {
-                                    self.draw_date_settings(ui, &list, dark, scale);
-                                }
-                                self.draw_clock_setting_row(
-                                    ui,
-                                    &list,
-                                    scale,
-                                    "display_settings.display_timeout",
-                                    "display_timeout",
-                                    DISPLAY_TIMEOUT_QSID,
-                                    self.display_settings.display_timeout,
-                                    &[
-                                        "display_settings.never",
-                                        "display_settings.minute_1",
-                                        "display_settings.minutes_2",
-                                        "display_settings.minutes_5",
-                                        "display_settings.minutes_10",
-                                        "display_settings.minutes_15",
-                                        "display_settings.minutes_30",
-                                        "display_settings.minutes_60",
-                                    ],
-                                    false,
-                                );
-                            }
+                            self.draw_standby_groups(ui, &list, dark, scale, &standby_groups);
                         });
                         if list.has_scrollbar {
                             crate::ui_style::paint_floating_scrollbar_handle(
@@ -1887,6 +1799,153 @@ impl EntropyApp {
                 }
             },
         );
+    }
+
+    fn draw_standby_groups(
+        &mut self,
+        ui: &mut egui::Ui,
+        list: &AdaptiveSettingsListViewport,
+        dark: bool,
+        scale: f32,
+        groups: &[StandbyGroup],
+    ) {
+        let lang = self.app_settings.language;
+        for &group in groups {
+            crate::ui_style::settings_list_group_heading(
+                ui,
+                list.row_content_width,
+                list.row_height,
+                crate::i18n::tr_catalog(lang, group.title_key()),
+            );
+            match group {
+                StandbyGroup::Information => {
+                    if self.display_settings.clock_overlay_controls_supported {
+                        self.draw_standby_overlay_row(ui, list, dark, scale, 1);
+                        self.draw_standby_overlay_row(ui, list, dark, scale, 0);
+                    }
+                    if self.display_settings.standby_controls_supported {
+                        self.draw_standby_overlay_row(ui, list, dark, scale, 2);
+                    }
+                }
+                StandbyGroup::Clock => {
+                    display_settings_row(
+                        ui,
+                        list.row_content_width,
+                        list.row_height,
+                        crate::i18n::tr_catalog(lang, "display_settings.standby_text_color"),
+                        true,
+                        64.0 * scale,
+                        |ui| self.draw_display_color_swatch(ui, dark, scale, 2),
+                    );
+                    self.draw_clock_setting_row(
+                        ui,
+                        list,
+                        scale,
+                        "display_settings.clock_font",
+                        "clock_style",
+                        CLOCK_STYLE_QSID,
+                        self.display_settings.clock_style,
+                        &[
+                            "display_settings.clock_font_montserrat",
+                            "display_settings.clock_font_ubuntu_sans",
+                            "display_settings.clock_font_ubuntu_mono",
+                            "display_settings.clock_font_liberation_mono",
+                            "display_settings.clock_font_dejavu_sans",
+                            "display_settings.clock_font_dejavu_serif",
+                            "display_settings.clock_font_dejavu_mono",
+                            "display_settings.clock_font_liberation_sans",
+                            "display_settings.clock_font_liberation_serif",
+                            "display_settings.clock_font_liberation_narrow",
+                        ],
+                        true,
+                    );
+                    self.draw_clock_setting_row(
+                        ui,
+                        list,
+                        scale,
+                        "display_settings.clock_size",
+                        "clock_size",
+                        CLOCK_SIZE_QSID,
+                        self.display_settings.clock_size,
+                        &[
+                            "display_settings.clock_size_compact",
+                            "display_settings.clock_size_medium",
+                            "display_settings.clock_size_large",
+                            "display_settings.clock_size_extra",
+                        ],
+                        true,
+                    );
+                    if self.display_settings.clock_colon_blink_supported {
+                        self.draw_clock_colon_blink_row(ui, list, scale);
+                    }
+                }
+                StandbyGroup::Background => {
+                    if self.display_settings.clock_background_asset_supported {
+                        display_settings_row(
+                            ui,
+                            list.row_content_width,
+                            list.row_height,
+                            crate::i18n::tr_catalog(
+                                lang,
+                                "display_settings.clock_background_asset",
+                            ),
+                            true,
+                            230.0 * scale,
+                            |ui| self.draw_standby_background_control(ui, dark, scale),
+                        );
+                    }
+                    if self.display_settings.clock_background_dim_supported {
+                        display_settings_row(
+                            ui,
+                            list.row_content_width,
+                            list.row_height,
+                            crate::i18n::tr_catalog(lang, "display_settings.clock_background_dim"),
+                            true,
+                            196.0 * scale,
+                            |ui| self.draw_clock_background_dim_slider(ui, dark, scale),
+                        );
+                    }
+                    display_settings_row(
+                        ui,
+                        list.row_content_width,
+                        list.row_height,
+                        crate::i18n::tr_catalog(lang, "display_settings.clock_background_color"),
+                        true,
+                        64.0 * scale,
+                        |ui| self.draw_display_color_swatch(ui, dark, scale, 3),
+                    );
+                }
+                StandbyGroup::Date => {
+                    self.draw_date_overlay_row(ui, list, dark, scale);
+                    self.draw_date_settings(ui, list, dark, scale);
+                }
+                StandbyGroup::Power => {
+                    if self.display_settings.standby_controls_supported {
+                        self.draw_standby_brightness_row(ui, list, scale);
+                    }
+                    self.draw_clock_setting_row(
+                        ui,
+                        list,
+                        scale,
+                        "display_settings.display_timeout",
+                        "display_timeout",
+                        DISPLAY_TIMEOUT_QSID,
+                        self.display_settings.display_timeout,
+                        &[
+                            "display_settings.never",
+                            "display_settings.minute_1",
+                            "display_settings.minutes_2",
+                            "display_settings.minutes_5",
+                            "display_settings.minutes_10",
+                            "display_settings.minutes_15",
+                            "display_settings.minutes_30",
+                            "display_settings.minutes_60",
+                        ],
+                        false,
+                    );
+                }
+            }
+        }
     }
 
     fn apply_date_setting(&mut self, index: usize, value: u8) {
@@ -5547,6 +5606,34 @@ mod tests {
             &names
         ));
         assert!(pictogram_name_error("Камера копия", &[], None, &names).is_none());
+    }
+
+    #[test]
+    fn standby_sections_track_the_visible_groups() {
+        let mut settings = DisplaySettingsState::default();
+        assert!(standby_display_groups(&settings, 2).is_empty());
+        settings.clock_settings_supported = true;
+        assert!(standby_display_groups(&settings, 1).is_empty());
+        assert!(matches!(
+            standby_display_groups(&settings, 2).as_slice(),
+            [
+                StandbyGroup::Clock,
+                StandbyGroup::Background,
+                StandbyGroup::Power,
+            ]
+        ));
+        settings.date_supported = true;
+        settings.clock_overlay_controls_supported = true;
+        assert!(matches!(
+            standby_display_groups(&settings, 2).as_slice(),
+            [
+                StandbyGroup::Information,
+                StandbyGroup::Clock,
+                StandbyGroup::Background,
+                StandbyGroup::Date,
+                StandbyGroup::Power,
+            ]
+        ));
     }
 
     #[test]

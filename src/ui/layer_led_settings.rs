@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 enum LayerLedRow {
+    Group(&'static str),
     Brightness,
     Timeout,
     BtProfileColor(usize),
@@ -85,15 +86,36 @@ impl EntropyApp {
 
     fn layer_led_rows(&self) -> Vec<LayerLedRow> {
         let mut rows = Vec::new();
+        let has_controls = self.layer_led_settings.brightness.is_some()
+            || self.layer_led_settings.timeout.is_some();
+        let has_profiles = !self.layer_led_settings.bt_profile_colors.is_empty();
+        let has_layers = !self.layer_led_settings.layer_colors.is_empty();
+        let show_groups = [has_controls, has_profiles, has_layers]
+            .into_iter()
+            .filter(|&present| present)
+            .count()
+            > 1;
+
+        if show_groups && has_controls {
+            rows.push(LayerLedRow::Group("device_sections.led_behavior"));
+        }
         if self.layer_led_settings.brightness.is_some() {
             rows.push(LayerLedRow::Brightness);
         }
         if self.layer_led_settings.timeout.is_some() {
             rows.push(LayerLedRow::Timeout);
         }
+        if show_groups && has_profiles {
+            rows.push(LayerLedRow::Group(
+                "device_sections.bluetooth_profile_colors",
+            ));
+        }
         rows.extend(
             (0..self.layer_led_settings.bt_profile_colors.len()).map(LayerLedRow::BtProfileColor),
         );
+        if show_groups && has_layers {
+            rows.push(LayerLedRow::Group("device_sections.layer_colors"));
+        }
         rows.extend((0..self.layer_led_settings.layer_colors.len()).map(LayerLedRow::LayerColor));
         rows
     }
@@ -120,6 +142,14 @@ impl EntropyApp {
                 continue;
             };
             match row {
+                LayerLedRow::Group(key) => {
+                    crate::ui_style::settings_list_group_heading(
+                        ui,
+                        content_width,
+                        row_height,
+                        crate::i18n::tr_catalog(self.app_settings.language, key),
+                    );
+                }
                 LayerLedRow::Brightness => {
                     let Some(setting) = self.layer_led_settings.brightness.clone() else {
                         continue;

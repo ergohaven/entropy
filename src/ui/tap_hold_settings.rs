@@ -74,10 +74,12 @@ fn tap_hold_one_shot_rows(
     one_shot_settings: &OneShotSettingsState,
     is_rmk: bool,
 ) -> Vec<SettingsRow> {
-    let mut rows: Vec<SettingsRow> = Vec::with_capacity(13);
+    let mut decision = Vec::new();
+    let mut tap_actions = Vec::new();
+    let mut one_shot = Vec::new();
     if tap_hold_settings.supported {
         push_tap_hold_row(
-            &mut rows,
+            &mut decision,
             tap_hold_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::TapHold,
@@ -92,7 +94,7 @@ fn tap_hold_one_shot_rows(
             },
         );
         push_tap_hold_row(
-            &mut rows,
+            &mut decision,
             tap_hold_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::TapHold,
@@ -107,7 +109,7 @@ fn tap_hold_one_shot_rows(
             },
         );
         push_tap_hold_row(
-            &mut rows,
+            &mut decision,
             tap_hold_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::TapHold,
@@ -122,7 +124,7 @@ fn tap_hold_one_shot_rows(
             },
         );
         push_tap_hold_row(
-            &mut rows,
+            &mut decision,
             tap_hold_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::TapHold,
@@ -137,7 +139,7 @@ fn tap_hold_one_shot_rows(
             },
         );
         push_tap_hold_row(
-            &mut rows,
+            &mut decision,
             tap_hold_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::TapHold,
@@ -163,7 +165,33 @@ fn tap_hold_one_shot_rows(
             },
         );
         push_tap_hold_row(
-            &mut rows,
+            &mut decision,
+            tap_hold_settings,
+            SettingsRow::Setting {
+                kind: SettingsRowKind::TapHold,
+                qsid: 27,
+                label: crate::i18n::tr_catalog(
+                    lang,
+                    if is_rmk {
+                        "tap_hold_settings.fast_typing_window"
+                    } else {
+                        "tap_hold_settings.flow_tap"
+                    },
+                ),
+                tooltip: crate::i18n::tr_catalog(
+                    lang,
+                    if is_rmk {
+                        "tap_hold_settings.recent_typing_within_this_window_chooses_tap"
+                    } else {
+                        "tap_hold_settings.fast_typing_timeout_that_forces_mt_lt_keys_to_tap"
+                    },
+                ),
+                is_bool: false,
+                max: TAP_HOLD_TERM_MAX_MS,
+            },
+        );
+        push_tap_hold_row(
+            &mut tap_actions,
             tap_hold_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::TapHold,
@@ -178,7 +206,7 @@ fn tap_hold_one_shot_rows(
             },
         );
         push_tap_hold_row(
-            &mut rows,
+            &mut tap_actions,
             tap_hold_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::TapHold,
@@ -204,7 +232,7 @@ fn tap_hold_one_shot_rows(
             },
         );
         push_tap_hold_row(
-            &mut rows,
+            &mut tap_actions,
             tap_hold_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::TapHold,
@@ -230,7 +258,7 @@ fn tap_hold_one_shot_rows(
             },
         );
         push_tap_hold_row(
-            &mut rows,
+            &mut tap_actions,
             tap_hold_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::TapHold,
@@ -244,42 +272,10 @@ fn tap_hold_one_shot_rows(
                 max: TAPPING_TOGGLE_MAX_TAPS,
             },
         );
-        push_tap_hold_row(
-            &mut rows,
-            tap_hold_settings,
-            SettingsRow::Setting {
-                kind: SettingsRowKind::TapHold,
-                qsid: 27,
-                label: crate::i18n::tr_catalog(
-                    lang,
-                    if is_rmk {
-                        "tap_hold_settings.fast_typing_window"
-                    } else {
-                        "tap_hold_settings.flow_tap"
-                    },
-                ),
-                tooltip: crate::i18n::tr_catalog(
-                    lang,
-                    if is_rmk {
-                        "tap_hold_settings.recent_typing_within_this_window_chooses_tap"
-                    } else {
-                        "tap_hold_settings.fast_typing_timeout_that_forces_mt_lt_keys_to_tap"
-                    },
-                ),
-                is_bool: false,
-                max: TAP_HOLD_TERM_MAX_MS,
-            },
-        );
     }
     if one_shot_settings.supported {
-        if tap_hold_settings.supported {
-            rows.push(SettingsRow::Section(crate::i18n::tr_catalog(
-                lang,
-                "tap_hold_settings.one_shot_keys",
-            )));
-        }
         push_one_shot_row(
-            &mut rows,
+            &mut one_shot,
             one_shot_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::OneShot,
@@ -294,7 +290,7 @@ fn tap_hold_one_shot_rows(
             },
         );
         push_one_shot_row(
-            &mut rows,
+            &mut one_shot,
             one_shot_settings,
             SettingsRow::Setting {
                 kind: SettingsRowKind::OneShot,
@@ -308,6 +304,22 @@ fn tap_hold_one_shot_rows(
                 max: ONE_SHOT_TIMEOUT_MAX_MS,
             },
         );
+    }
+    let groups = [
+        ("device_sections.tap_decision", decision),
+        ("device_sections.tap_actions", tap_actions),
+        ("tap_hold_settings.one_shot_keys", one_shot),
+    ];
+    let show_headings = groups.iter().filter(|(_, group)| !group.is_empty()).count() > 1;
+    let mut rows = Vec::new();
+    for (heading, group) in groups {
+        if group.is_empty() {
+            continue;
+        }
+        if show_headings {
+            rows.push(SettingsRow::Section(crate::i18n::tr_catalog(lang, heading)));
+        }
+        rows.extend(group);
     }
     rows
 }
@@ -362,12 +374,17 @@ impl EntropyApp {
                 }
 
                 let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-                let total_rows = self.tap_hold_one_shot_row_count();
+                let rows = tap_hold_one_shot_rows(
+                    lang,
+                    &self.tap_hold_settings,
+                    &self.one_shot_settings,
+                    self.current_device_is_likely_rmk(),
+                );
                 let list = allocate_adaptive_settings_list_viewport(
                     ui,
                     "tap_hold_settings",
                     metrics,
-                    total_rows,
+                    rows.len(),
                     0.0,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
@@ -376,7 +393,7 @@ impl EntropyApp {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     self.draw_tap_hold_editor_content(
                         ui,
-                        list.first_visible_row..list.last_visible_row,
+                        &rows[list.first_visible_row..list.last_visible_row],
                         list.row_content_width,
                         list.row_height,
                         list.suppress_tooltips,
@@ -396,40 +413,21 @@ impl EntropyApp {
         );
     }
 
-    fn tap_hold_one_shot_row_count(&self) -> usize {
-        tap_hold_one_shot_rows(
-            self.app_settings.language,
-            &self.tap_hold_settings,
-            &self.one_shot_settings,
-            self.current_device_is_likely_rmk(),
-        )
-        .len()
-    }
-
     fn draw_tap_hold_editor_content(
         &mut self,
         ui: &mut egui::Ui,
-        row_range: std::ops::Range<usize>,
+        rows: &[SettingsRow],
         content_width: f32,
         row_height: f32,
         suppress_tooltips: bool,
     ) {
-        let rows = tap_hold_one_shot_rows(
-            self.app_settings.language,
-            &self.tap_hold_settings,
-            &self.one_shot_settings,
-            self.current_device_is_likely_rmk(),
-        );
         let scale = (row_height / 54.0).clamp(1.0, 1.12);
         let field_width = 86.0 * scale;
         let switch_width = 46.0 * scale;
         let switch_size = egui::vec2(46.0 * scale, 24.0 * scale);
         let control_height = 32.0 * scale;
 
-        for row_idx in row_range {
-            let Some(row) = rows.get(row_idx) else {
-                continue;
-            };
+        for row in rows {
             let SettingsRow::Setting {
                 kind,
                 qsid,
@@ -440,7 +438,12 @@ impl EntropyApp {
             } = row
             else {
                 if let SettingsRow::Section(title) = row {
-                    self.draw_tap_hold_section_divider(ui, content_width, row_height, title);
+                    crate::ui_style::settings_list_group_heading(
+                        ui,
+                        content_width,
+                        row_height,
+                        title,
+                    );
                 }
                 continue;
             };
@@ -585,31 +588,6 @@ impl EntropyApp {
                 );
             }
         }
-    }
-
-    fn draw_tap_hold_section_divider(
-        &self,
-        ui: &mut egui::Ui,
-        content_width: f32,
-        row_height: f32,
-        title: &str,
-    ) {
-        let dark = ui.visuals().dark_mode;
-        let (row_rect, _) =
-            ui.allocate_exact_size(egui::vec2(content_width, row_height), egui::Sense::hover());
-        let separator =
-            crate::ui_style::border_color(dark).gamma_multiply(if dark { 0.72 } else { 0.9 });
-        ui.painter().line_segment(
-            [row_rect.left_bottom(), row_rect.right_bottom()],
-            egui::Stroke::new(1.0_f32, separator),
-        );
-        ui.painter().text(
-            row_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            title,
-            egui::FontId::proportional(12.5),
-            app_muted_text(dark),
-        );
     }
 
     fn one_shot_numeric_value(&self, qsid: u16) -> u16 {
@@ -862,6 +840,28 @@ mod tests {
             .collect();
 
         assert_eq!(qsids, vec![6]);
+    }
+
+    #[test]
+    fn groups_include_only_advertised_tap_hold_and_one_shot_settings() {
+        let mut tap_hold = TapHoldSettingsState {
+            supported: true,
+            ..Default::default()
+        };
+        let mut one_shot = OneShotSettingsState {
+            supported: true,
+            ..Default::default()
+        };
+        tap_hold.set_qsid_supported(7);
+        one_shot.set_qsid_supported(6);
+        let lang = crate::i18n::Language::English;
+
+        let rows = tap_hold_one_shot_rows(lang, &tap_hold, &one_shot, false);
+        assert!(matches!(rows.as_slice(), [
+            SettingsRow::Section(decision), SettingsRow::Setting { qsid: 7, .. },
+            SettingsRow::Section(one_shot), SettingsRow::Setting { qsid: 6, .. },
+        ] if *decision == crate::i18n::tr_catalog(lang, "device_sections.tap_decision")
+            && *one_shot == crate::i18n::tr_catalog(lang, "tap_hold_settings.one_shot_keys")));
     }
 
     #[test]

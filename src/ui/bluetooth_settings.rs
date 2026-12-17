@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 enum BluetoothRow {
+    Group(&'static str),
     ChargeIndicator,
     ProfileColor(usize),
 }
@@ -88,8 +89,19 @@ impl EntropyApp {
 
     fn bluetooth_rows(&self) -> Vec<BluetoothRow> {
         let mut rows = Vec::with_capacity(self.bluetooth_settings.row_count());
-        if self.bluetooth_settings.charge_indicator.is_some() {
+        let has_charge_indicator = self.bluetooth_settings.charge_indicator.is_some();
+        let has_profiles = !self.bluetooth_settings.profile_colors.is_empty();
+        let show_groups = has_charge_indicator && has_profiles;
+        if has_charge_indicator {
+            if show_groups {
+                rows.push(BluetoothRow::Group("device_sections.charging"));
+            }
             rows.push(BluetoothRow::ChargeIndicator);
+        }
+        if show_groups {
+            rows.push(BluetoothRow::Group(
+                "device_sections.bluetooth_profile_colors",
+            ));
         }
         rows.extend(
             (0..self.bluetooth_settings.profile_colors.len()).map(BluetoothRow::ProfileColor),
@@ -116,6 +128,14 @@ impl EntropyApp {
                 continue;
             };
             match row {
+                BluetoothRow::Group(key) => {
+                    crate::ui_style::settings_list_group_heading(
+                        ui,
+                        content_width,
+                        row_height,
+                        crate::i18n::tr_catalog(self.app_settings.language, key),
+                    );
+                }
                 BluetoothRow::ChargeIndicator => {
                     let Some(setting) = self.bluetooth_settings.charge_indicator else {
                         continue;

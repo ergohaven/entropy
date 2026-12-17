@@ -22,106 +22,161 @@ impl EntropyApp {
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         #[cfg(target_os = "linux")]
         self.poll_text_expander_probe(ui.ctx());
-        settings_page(
+
+        let rows = text_expander_page_rows(self.app_settings.text_expansion_rules.len());
+        let guide = text_expander_guide_rows(&rows);
+        let steps: Vec<_> = guide
+            .iter()
+            .map(|(step, rows)| step.definition(rows.len()))
+            .collect();
+        self.draw_guided_feature_editor(
             ui,
             content_rect,
             crate::i18n::tr_catalog(lang, "text_expander.title"),
             crate::i18n::tr_catalog(lang, "text_expander.description"),
-            |ui| {
-                let row_count = text_expander_page_rows(
-                    self.app_settings.text_expansion_rules.len(),
-                ).len();
-                let list = allocate_adaptive_settings_list_viewport(
-                    ui,
-                    "text_expander_settings",
-                    metrics,
-                    row_count,
-                    settings_action_bar_reserve(metrics, metrics.size(160.0, 34.0)),
-                );
-                crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
-                    ui.set_clip_rect(list.viewport);
-                    ui.set_min_size(list.content_rect.size());
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    self.draw_text_expander_editor_content(
-                        ui,
-                        list.first_visible_row..list.last_visible_row,
-                        list.row_content_width,
-                        list.row_height,
-                        metrics,
-                        list.suppress_tooltips,
-                    );
-                });
-
-                if list.has_scrollbar {
-                    crate::ui_style::paint_floating_scrollbar_handle(
-                        ui,
-                        list.track_rect,
-                        list.handle_height,
-                        list.scroll_ratio,
-                        list.track_hovered,
-                    );
+            &steps,
+            |app, ui, step| {
+                match step.map(|idx| &guide[idx]) {
+                    None => app.draw_text_expander_list_with_actions(ui, &rows, metrics, false),
+                    Some((TextExpanderGuideStep::Rules, rows)) => {
+                        app.draw_text_expander_list_with_actions(ui, rows, metrics, true);
+                    }
+                    Some((TextExpanderGuideStep::Test, _)) => {
+                        draw_text_expander_sandbox(
+                            ui,
+                            metrics,
+                            lang,
+                            app.text_expander_rules_last_check_at,
+                            || app.active_text_expansion_rules(),
+                        );
+                    }
+                    Some((step, rows)) => {
+                        let width = ui.available_width();
+                        let focused = step.focused_control();
+                        let row_height = if focused {
+                            metrics.settings_keycap_row_height()
+                        } else {
+                            metrics.settings_row_height()
+                        };
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        app.draw_text_expander_editor_content(
+                            ui, rows, width, row_height, metrics, false, focused,
+                        );
+                    }
                 }
-
-                let button_size = metrics.size(160.0, 34.0);
-                let button_gap = metrics.value(10.0);
-                let actions_rect = fixed_settings_action_bar_rect(
-                    list.viewport,
-                    metrics,
-                    button_size,
-                    2,
-                    button_gap,
-                );
-                crate::ui_style::allocate_ui_at_rect(ui, actions_rect, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = button_gap;
-                        if crate::ui_style::modern_button(
-                            ui,
-                            crate::i18n::tr_catalog(lang, "text_expander.add_rule"),
-                            button_size,
-                            true,
-                        )
-                        .on_hover_text(crate::i18n::tr_catalog(
-                            lang,
-                            "text_expander.add_rule_tooltip",
-                        ))
-                        .clicked()
-                        {
-                            self.app_settings
-                                .text_expansion_rules
-                                .push(crate::text_expander::TextExpansionRule::default());
-                            self.save_text_expander_settings();
-                        }
-
-                        let restore_enabled = !self.text_expander_deleted_rules.is_empty();
-                        if crate::ui_style::modern_button(
-                            ui,
-                            crate::i18n::tr_catalog(lang, "text_expander.restore_deleted_rule"),
-                            button_size,
-                            restore_enabled,
-                        )
-                        .on_hover_text(crate::i18n::tr_catalog(
-                            lang,
-                            "text_expander.restore_deleted_rule_tooltip",
-                        ))
-                        .clicked()
-                            && restore_enabled
-                        {
-                            if let Some((rule_idx, rule)) = self.text_expander_deleted_rules.pop() {
-                                let insert_idx =
-                                    rule_idx.min(self.app_settings.text_expansion_rules.len());
-                                self.app_settings
-                                    .text_expansion_rules
-                                    .insert(insert_idx, rule);
-                                self.save_text_expander_settings();
-                            }
-                        }
-                    });
-                });
+                false
             },
         );
         self.draw_text_expander_rule_editor(ui.ctx(), metrics);
         #[cfg(target_os = "linux")]
         self.draw_text_expander_ibus_modal(ui.ctx(), metrics);
+    }
+
+    fn draw_text_expander_list_with_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        rows: &[TextExpanderPageRow],
+        metrics: crate::ui_style::ResponsiveMetrics,
+        guided: bool,
+    ) {
+        let lang = self.app_settings.language;
+        let tr = |key| crate::i18n::tr_catalog(lang, key);
+        let salt = if guided {
+            "text_expander_guide_rules"
+        } else {
+            "text_expander_settings"
+        };
+        let actions = FeatureEditorActionBar::new(ui, metrics);
+        let gap = metrics.value(10.0);
+        let button_width = metrics.value(160.0).min((ui.available_width() - gap) / 2.0);
+        let button_size = actions.size(egui::vec2(button_width.max(0.0), metrics.value(34.0)));
+        let list = allocate_adaptive_settings_list_viewport_with_scroll_input(
+            ui,
+            salt,
+            metrics,
+            rows.len(),
+            actions.reserve(button_size),
+            !self.feature_editor_navigation_blocked(ui.ctx()),
+        );
+        crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(list.viewport));
+            ui.set_min_size(list.content_rect.size());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            self.draw_text_expander_editor_content(
+                ui,
+                &rows[list.first_visible_row..list.last_visible_row],
+                list.row_content_width,
+                list.row_height,
+                metrics,
+                list.suppress_tooltips,
+                false,
+            );
+        });
+        if list.has_scrollbar {
+            crate::ui_style::paint_floating_scrollbar_handle(
+                ui,
+                list.track_rect,
+                list.handle_height,
+                list.scroll_ratio,
+                list.track_hovered,
+            );
+        }
+
+        let rect = actions.rect(list.viewport, button_size, 2, gap, 0.0);
+        let enabled = !self.feature_editor_navigation_blocked(ui.ctx());
+        let mut reveal_new_rule = None;
+        crate::ui_style::allocate_ui_at_rect(ui, rect, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                if crate::ui_style::modern_button_with_font(
+                    ui,
+                    tr("text_expander.add_rule"),
+                    button_size,
+                    actions.font_size(),
+                    enabled,
+                )
+                .on_hover_text(tr("text_expander.add_rule_tooltip"))
+                .clicked()
+                {
+                    let idx = self.app_settings.text_expansion_rules.len();
+                    self.app_settings
+                        .text_expansion_rules
+                        .push(Default::default());
+                    self.save_text_expander_settings();
+                    self.open_text_expander_rule_editor(
+                        ui.ctx(),
+                        idx,
+                        TextExpanderRuleField::Trigger,
+                    );
+                    if guided {
+                        reveal_new_rule = Some(idx);
+                    } else {
+                        let updated = text_expander_page_rows(idx + 1);
+                        reveal_new_rule = updated.iter().position(|row| *row == TextExpanderPageRow::Rule(idx));
+                    }
+                }
+
+                if crate::ui_style::modern_button_with_font(
+                    ui,
+                    tr("text_expander.restore_deleted_rule"),
+                    button_size,
+                    actions.font_size(),
+                    enabled && !self.text_expander_deleted_rules.is_empty(),
+                )
+                .on_hover_text(tr("text_expander.restore_deleted_rule_tooltip"))
+                .clicked()
+                {
+                    if let Some((idx, rule)) = self.text_expander_deleted_rules.pop() {
+                        let rules = &mut self.app_settings.text_expansion_rules;
+                        rules.insert(idx.min(rules.len()), rule);
+                        self.save_text_expander_settings();
+                    }
+                }
+            });
+        });
+        if let Some(row) = reveal_new_rule {
+            request_settings_list_row_visible(ui, salt, row);
+        }
     }
 
     fn draw_text_expander_rule_editor(
@@ -744,7 +799,7 @@ fn draw_text_expander_setup_instructions(
 
 /// Derived presentation inventory shared by viewport allocation and rendering.
 /// Rule indices remain storage indices; section rows never become saved state.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TextExpanderPageRow {
     Group(&'static str),
     Enabled,
@@ -756,20 +811,314 @@ pub(super) enum TextExpanderPageRow {
     Setup(usize),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextExpanderGuideStep {
+    Integration,
+    Exclusions,
+    Rules,
+    Test,
+}
+
+impl TextExpanderGuideStep {
+    fn definition(self, row_count: usize) -> FeatureEditorGuideStep {
+        use TextExpanderGuideStep::*;
+        let (title, description) = match self {
+            Integration => (
+                "text_expander_guide.integration_title",
+                "text_expander_guide.integration_description",
+            ),
+            Exclusions => (
+                "text_expander_guide.exclusions_title",
+                "text_expander_guide.exclusions_description",
+            ),
+            Rules => (
+                "text_expander_guide.rules_title",
+                "text_expander_guide.rules_description",
+            ),
+            Test => (
+                "text_expander_guide.test_title",
+                "text_expander_guide.test_description",
+            ),
+        };
+        FeatureEditorGuideStep {
+            title,
+            description,
+            layout: match self {
+                Rules => GuidedStepLayout::Scrollable,
+                Test => GuidedStepLayout::Rows(1),
+                _ => GuidedStepLayout::Rows(row_count),
+            },
+        }
+    }
+
+    fn focused_control(self) -> bool {
+        self == Self::Exclusions
+    }
+}
+
+fn text_expander_guide_rows(
+    rows: &[TextExpanderPageRow],
+) -> Vec<(TextExpanderGuideStep, Vec<TextExpanderPageRow>)> {
+    use TextExpanderGuideStep::*;
+    use TextExpanderPageRow::*;
+    [Rules, Test, Integration, Exclusions]
+        .into_iter()
+        .filter_map(|step| {
+            let rows: Vec<_> = rows
+                .iter()
+                .copied()
+                .filter(|&row| {
+                    matches!(
+                        (step, row),
+                        (Integration, Setup(_))
+                            | (Exclusions, ExcludedApplications)
+                            | (Rules, Rule(_) | EmptyRules)
+                    )
+                })
+                .collect();
+            // The sandbox is guide-only, not an item in the settings list.
+            (!rows.is_empty() || step == Test).then_some((step, rows))
+        })
+        .collect()
+}
+
+#[derive(Clone, Default)]
+struct TextExpanderSandbox {
+    text: String,
+    engine: crate::text_expander::TextExpansionEngine,
+    caret: Option<usize>,
+    rule_poll: Option<f64>,
+    has_rules: bool,
+    frame: Option<u64>,
+}
+
+fn draw_text_expander_sandbox(
+    ui: &mut egui::Ui,
+    metrics: crate::ui_style::ResponsiveMetrics,
+    lang: crate::i18n::Language,
+    rule_poll: f64,
+    load_rules: impl FnOnce() -> Vec<crate::text_expander::TextExpansionRule>,
+) {
+    let id = egui::Id::unique("text_expander_guide_sandbox");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let mut sandbox = ui
+        .ctx()
+        .data_mut(|data| data.remove_temp::<TextExpanderSandbox>(id))
+        .unwrap_or_default();
+    // A gap means the guide showed another step/view, a tutorial, or another page.
+    if sandbox
+        .frame
+        .is_none_or(|last| frame > last.saturating_add(1))
+    {
+        sandbox = TextExpanderSandbox::default();
+        egui::TextEdit::store_state(ui.ctx(), id, egui::text_edit::TextEditState::default());
+    }
+    sandbox.frame = Some(frame);
+    if sandbox.rule_poll != Some(rule_poll) {
+        let mut rules = load_rules();
+        rules.retain(crate::text_expander::rule_usable);
+        sandbox.has_rules = !rules.is_empty();
+        sandbox.engine.refresh_rules(rules);
+        sandbox.rule_poll = Some(rule_poll);
+    }
+
+    let tr = |key| crate::i18n::tr_catalog(lang, key);
+    if !sandbox.has_rules {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new(tr("text_expander_guide.test_no_rules"))
+                    .color(crate::ui_style::muted_text(ui.visuals().dark_mode)),
+            );
+        });
+    } else {
+        let old_text = sandbox.text.clone();
+        let old_range = egui::TextEdit::load_state(ui.ctx(), id)
+            .and_then(|state| state.cursor.char_range())
+            .unwrap_or_else(|| {
+                egui::text::CCursorRange::one(egui::text::CCursor::new(old_text.chars().count()))
+            });
+        // Keep the taller field above the fixed footer when the step body is
+        // short. At the one-row minimum, the guide's body can still scroll.
+        let body_room = ui.clip_rect().bottom() - ui.next_widget_position().y;
+        let size = egui::vec2(
+            ui.available_width().min(metrics.value(480.0)),
+            body_room.clamp(metrics.settings_keycap_row_height(), metrics.value(96.0)),
+        );
+        let response = ui
+            .with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                crate::ui_style::modern_multiline_text_input_sized(
+                    ui,
+                    id,
+                    &mut sandbox.text,
+                    size,
+                    tr("text_expander_guide.test_hint"),
+                    4096,
+                )
+            })
+            .inner;
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let has_focus = response.has_focus();
+            // On Linux the system input method can consume the last key and
+            // commit an expansion without delivering the preceding deletion.
+            // This field owns expansion itself; request direct keyboard input.
+            // Other fields still publish their normal IME output when focused.
+            #[cfg(target_os = "linux")]
+            if has_focus {
+                ui.output_mut(|output| output.ime = None);
+            }
+            let caret = ui.input(|input| {
+                sandbox.after_edit(
+                    &old_text,
+                    old_range,
+                    state.cursor.char_range(),
+                    has_focus && input.focused,
+                    &input.events,
+                )
+            });
+            if let Some(caret) = caret {
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(
+                        egui::text::CCursor::new(caret),
+                    )));
+                egui::TextEdit::store_state(ui.ctx(), id, state);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(id, sandbox));
+}
+
+impl TextExpanderSandbox {
+    /// Let TextEdit own all editing. Only feed a verified text insertion (not
+    /// paste, preedit or undo) to the same engine used outside the guide.
+    fn after_edit(
+        &mut self,
+        before: &str,
+        before_range: egui::text::CCursorRange,
+        after_range: Option<egui::text::CCursorRange>,
+        focused: bool,
+        events: &[egui::Event],
+    ) -> Option<usize> {
+        let [start, end] = before_range
+            .sorted_cursors()
+            .map(|cursor| usize::from(cursor.index));
+        let previous = self.caret.take();
+        if !focused || start != end || previous != Some(start) {
+            self.engine.reset();
+        }
+        let Some(after) = after_range.filter(|range| focused && range.is_empty()) else {
+            self.engine.reset();
+            return None;
+        };
+        let after = usize::from(after.primary.index);
+        let mut typed = String::new();
+        let mut backspaces = 0;
+        let mut other_edit = false;
+        for event in events {
+            match event {
+                egui::Event::Text(text) | egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
+                    typed.push_str(text);
+                }
+                egui::Event::Key {
+                    key: egui::Key::Backspace,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none() && typed.is_empty() => backspaces += 1,
+                egui::Event::Paste(_)
+                | egui::Event::MiddleClickPaste { .. }
+                | egui::Event::Cut
+                | egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { .. })
+                | egui::Event::PointerButton { pressed: true, .. }
+                | egui::Event::Key {
+                    key:
+                        egui::Key::Backspace
+                        | egui::Key::ArrowLeft
+                        | egui::Key::ArrowRight
+                        | egui::Key::ArrowUp
+                        | egui::Key::ArrowDown
+                        | egui::Key::Home
+                        | egui::Key::End
+                        | egui::Key::Enter
+                        | egui::Key::Escape
+                        | egui::Key::Tab,
+                    pressed: true,
+                    ..
+                } => other_edit = true,
+                _ => {}
+            }
+        }
+        // Verify the exact edit TextEdit applied before replaying a contiguous
+        // run of Backspaces followed by typing in the same egui frame.
+        let insertion = start.saturating_sub(backspaces);
+        let old_prefix = &before[..sandbox_byte_at(before, insertion)];
+        let suffix = &before[sandbox_byte_at(before, end)..];
+        let after_byte = sandbox_byte_at(&self.text, after);
+        let (new_prefix, new_suffix) = self.text.split_at(after_byte);
+        if !other_edit
+            && (backspaces == 0 || start == end)
+            && (backspaces > 0 || !typed.is_empty())
+            && suffix == new_suffix
+            && new_prefix.strip_prefix(old_prefix) == Some(typed.as_str())
+        {
+            for _ in 0..backspaces {
+                self.engine.backspace();
+            }
+            let mut prefix = old_prefix.to_owned();
+            let mut rest = String::new();
+            let mut expanded = false;
+            for ch in typed.chars() {
+                prefix.push(ch);
+                if let Some(matched) = self.engine.push_char(ch) {
+                    let cut = prefix.chars().count() - matched.typed_trigger_chars;
+                    prefix.truncate(sandbox_byte_at(&prefix, cut));
+                    let split = matched.replacement.chars().count() - matched.cursor_back_chars;
+                    let at = sandbox_byte_at(&matched.replacement, split);
+                    prefix.push_str(&matched.replacement[..at]);
+                    rest.insert_str(0, &matched.replacement[at..]);
+                    expanded = true;
+                }
+            }
+            if expanded {
+                let caret = prefix.chars().count();
+                prefix.push_str(&rest);
+                prefix.push_str(suffix);
+                self.text = prefix;
+                self.caret = Some(caret);
+                return Some(caret);
+            }
+        } else if other_edit
+            || before != self.text
+            || after != start
+            || !typed.is_empty()
+            || backspaces > 0
+        {
+            self.engine.reset();
+        }
+        self.caret = Some(after);
+        None
+    }
+}
+
+fn sandbox_byte_at(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(at, _)| at)
+}
+
 pub(super) fn text_expander_page_rows(rule_count: usize) -> Vec<TextExpanderPageRow> {
     use TextExpanderPageRow::*;
-    let mut rows = vec![
-        Group("text_expander.behavior_group"),
-        Enabled,
-        ExcludedApplications,
-        Group("text_expander.rules_group"),
-    ];
+    let mut rows = vec![Group("text_expander.rules_group")];
     if rule_count == 0 {
         rows.push(EmptyRules);
     } else {
         rows.extend((0..rule_count).map(Rule));
     }
     rows.extend([
+        Group("text_expander.behavior_group"),
+        Enabled,
+        ExcludedApplications,
         Group("text_expander.files_group"),
         RulesFolder,
         ExtraFiles,
@@ -1433,6 +1782,386 @@ mod rule_editor_tests {
     use super::*;
 
     #[test]
+    fn text_expander_guide_reuses_ordered_platform_rows_and_rule_indices() {
+        use TextExpanderGuideStep::*;
+        use TextExpanderPageRow::*;
+
+        let full = text_expander_page_rows(3);
+        let platform: Vec<_> = full
+            .iter()
+            .copied()
+            .filter(|row| matches!(row, Setup(_)))
+            .collect();
+        assert_eq!(full.first(), Some(&Group("text_expander.rules_group")));
+        assert!(full.contains(&Enabled));
+        let mut expected = vec![(Rules, vec![Rule(0), Rule(1), Rule(2)]), (Test, vec![])];
+        if !platform.is_empty() {
+            let layout = Integration.definition(platform.len()).layout;
+            assert!(matches!(layout, GuidedStepLayout::Rows(len) if len == platform.len()));
+            expected.push((Integration, platform));
+        }
+        expected.push((Exclusions, vec![ExcludedApplications]));
+        assert_eq!(text_expander_guide_rows(&full), expected);
+        assert!(matches!(Test.definition(0).layout, GuidedStepLayout::Rows(1)));
+        assert!(matches!(
+            Rules.definition(3).layout,
+            GuidedStepLayout::Scrollable
+        ));
+    }
+
+    #[test]
+    fn text_expander_guide_skips_unavailable_setup_and_keeps_empty_rules_step() {
+        use TextExpanderGuideStep::*;
+        use TextExpanderPageRow::*;
+
+        let full = [
+            Group("behavior"),
+            Enabled,
+            ExcludedApplications,
+            EmptyRules,
+            RulesFolder,
+            ExtraFiles,
+        ];
+        assert_eq!(
+            text_expander_guide_rows(&full),
+            vec![
+                (Rules, vec![EmptyRules]),
+                (Test, vec![]),
+                (Exclusions, vec![ExcludedApplications]),
+            ],
+        );
+    }
+
+    #[test]
+    fn sandbox_edits_the_field_using_current_rules_and_scalar_caret() {
+        use crate::text_expander::TextExpansionRule;
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("text_expander_guide_sandbox");
+        let rule = |enabled, trigger: &str, replacement: &str| TextExpansionRule {
+            enabled,
+            trigger: trigger.to_owned(),
+            replacement: replacement.to_owned(),
+        };
+        let mut rules = vec![
+            rule(true, ":sig", "Short"),
+            rule(true, ":sigx", r"🙂\n$|$尾"),
+            rule(false, ":disabled", "Never"),
+            rule(true, ":empty", "$|$"),
+        ];
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let type_text = |text: &str| egui::Event::Text(text.to_owned());
+        let frame = |poll, rules: &[TextExpansionRule], events, focus| {
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if focus {
+                        ui.memory_mut(|mem| mem.request_focus(id));
+                    }
+                    draw_text_expander_sandbox(
+                        ui,
+                        crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx()),
+                        crate::i18n::Language::ALL[0],
+                        poll,
+                        || rules.to_vec(),
+                    );
+                },
+            );
+            ctx.data(|data| data.get_temp::<TextExpanderSandbox>(id))
+                .unwrap()
+                .text
+        };
+        assert_eq!(frame(0.0, &rules, vec![], false), "");
+        assert!(!ctx.memory(|mem| mem.has_focus(id)));
+        assert_eq!(frame(0.0, &rules, vec![type_text(":ышп?")], true), ":ышп?");
+        assert_eq!(
+            frame(1.0, &rules, vec![key(egui::Key::Backspace)], false),
+            ":ышп"
+        );
+        assert_eq!(frame(1.0, &rules, vec![type_text("ч")], false), "🙂\n尾");
+        let cursor = egui::TextEdit::load_state(&ctx, id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        assert!(cursor.is_empty());
+        assert_eq!(usize::from(cursor.primary.index), 2);
+        assert_eq!(frame(1.0, &rules, vec![type_text("ok")], false), "🙂\nok尾");
+        assert_eq!(
+            frame(
+                1.0,
+                &rules,
+                vec![egui::Event::Paste(":sigx".to_owned())],
+                false
+            ),
+            "🙂\nok:sigx尾",
+        );
+        assert_eq!(
+            frame(1.0, &rules, vec![type_text(":disabled :empty")], false),
+            "🙂\nok:sigx:disabled :empty尾"
+        );
+        rules.push(rule(true, "legacy", "New"));
+        assert_eq!(
+            frame(2.0, &rules, vec![type_text(";legacy")], false),
+            "🙂\nok:sigx:disabled :emptyNew尾"
+        );
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        assert_eq!(frame(2.0, &rules, vec![], false), "");
+        assert_eq!(frame(3.0, &[], vec![], false), "");
+        assert!(
+            !ctx.data(|data| data.get_temp::<TextExpanderSandbox>(id))
+                .unwrap()
+                .has_rules
+        );
+    }
+
+    #[test]
+    fn sandbox_expands_a_shortcut_completed_in_the_same_frame_as_backspace() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("text_expander_guide_sandbox");
+        let rules = [crate::text_expander::TextExpansionRule {
+            enabled: true,
+            trigger: ":hi".into(),
+            replacement: "hello world".into(),
+        }];
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let text = |s: &str| egui::Event::Text(s.into());
+        let frame = |events| {
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.memory_mut(|mem| mem.request_focus(id));
+                    draw_text_expander_sandbox(
+                        ui,
+                        crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx()),
+                        crate::i18n::Language::ALL[0],
+                        0.0,
+                        || rules.to_vec(),
+                    );
+                },
+            );
+            ctx.data(|data| data.get_temp::<TextExpanderSandbox>(id))
+                .unwrap()
+                .text
+        };
+        assert_eq!(frame(vec![]), "");
+        // A hardware colon arrives as a shifted key plus a text event.
+        assert_eq!(
+            frame(vec![
+                key(egui::Key::Colon, egui::Modifiers::SHIFT),
+                text(":")
+            ]),
+            ":"
+        );
+        assert_eq!(
+            frame(vec![key(egui::Key::H, egui::Modifiers::NONE), text("h")]),
+            ":h"
+        );
+        assert_eq!(
+            frame(vec![key(egui::Key::X, egui::Modifiers::NONE), text("x")]),
+            ":hx"
+        );
+        assert_eq!(
+            frame(vec![
+                key(egui::Key::Backspace, egui::Modifiers::NONE),
+                key(egui::Key::I, egui::Modifiers::NONE),
+                text("i"),
+            ]),
+            "hello world"
+        );
+        assert_eq!(frame(vec![text("!")]), "hello world!");
+        assert_eq!(
+            frame(vec![egui::Event::Paste(":hi".into())]),
+            "hello world!:hi"
+        );
+        // A whole committed shortcut is also valid input, unlike a paste.
+        assert_eq!(
+            frame(vec![egui::Event::Ime(egui::ImeEvent::Commit(":hi".into()))]),
+            "hello world!:hihello world",
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn sandbox_requests_direct_input_and_expands_hi_without_a_leftover_prefix() {
+        use egui::{Event, ImeEvent};
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("text_expander_guide_sandbox");
+        let frame = |events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.memory_mut(|mem| mem.request_focus(id));
+                    draw_text_expander_sandbox(
+                        ui,
+                        crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx()),
+                        crate::i18n::Language::ALL[0],
+                        0.0,
+                        || {
+                            vec![crate::text_expander::TextExpansionRule {
+                                enabled: true,
+                                trigger: ":hi".into(),
+                                replacement: "hello world".into(),
+                            }]
+                        },
+                    );
+                },
+            );
+            let text = ctx
+                .data(|data| data.get_temp::<TextExpanderSandbox>(id))
+                .unwrap()
+                .text;
+            (text, output.platform_output.ime.is_some())
+        };
+        frame(vec![]);
+        assert_eq!(frame(vec![Event::Text(":".into())]).0, ":");
+        let (prefix, system_ime) = frame(vec![Event::Text("h".into())]);
+        assert_eq!(prefix, ":h");
+        // Model the Linux input bridge: the active system engine can consume
+        // the final key and send the expansion with no surrounding deletion.
+        let final_key = if system_ime {
+            Event::Ime(ImeEvent::Commit("hello world".into()))
+        } else {
+            Event::Text("i".into())
+        };
+        assert_eq!(frame(vec![final_key]), ("hello world".into(), false));
+    }
+
+    #[test]
+    fn sandbox_uses_a_roomy_editable_surface() {
+        let rules = [crate::text_expander::TextExpansionRule {
+            enabled: true,
+            trigger: ":hi".into(),
+            replacement: "hello world".into(),
+        }];
+        for (window_width, dark, native_scale, body_height) in [
+            (720.0, false, 1.0, 120.0),
+            (400.0, false, 1.75, 120.0),
+            (720.0, true, 2.0, 120.0),
+            (400.0, false, 1.25, 82.0),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            ctx.style_mut_of(ctx.theme(), |style| style.animation_time = 0.0);
+            let screen =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(window_width, 540.0));
+            let mut viewport = egui::Rect::NOTHING;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(native_scale);
+            let mut draw = |ui: &mut egui::Ui| {
+                viewport = ui.max_rect();
+                viewport.max.y = body_height + 13.45;
+                ui.set_clip_rect(ui.clip_rect().intersect(viewport));
+                ui.add_space(13.45);
+                draw_text_expander_sandbox(
+                    ui,
+                    crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx()),
+                    crate::i18n::Language::ALL[0],
+                    0.0,
+                    || rules.to_vec(),
+                );
+            };
+            let output = ctx.run_ui(raw.clone(), &mut draw);
+            let id = egui::Id::unique("text_expander_guide_sandbox");
+            let pointer = egui::Event::PointerMoved(egui::pos2(window_width / 2.0, 40.0));
+            let mut paste = |value: String| {
+                raw.events = vec![pointer.clone(), egui::Event::Paste(value)];
+                ctx.run_ui(raw.clone(), |ui| {
+                    ui.memory_mut(|mem| mem.request_focus(id));
+                    draw(ui);
+                })
+            };
+            let short = paste("One line".into());
+            let long = paste("\nAnother line".repeat(16));
+            let focused = paste("Focused".into());
+            assert!(ctx.memory(|mem| mem.has_focus(id)));
+            let focused_fill = focused
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.corner_radius.nw == 9 => Some(rect.fill),
+                    _ => None,
+                });
+            assert_eq!(focused_fill, Some(crate::ui_style::surface_fill(dark)));
+            #[cfg(target_os = "linux")]
+            assert!(
+                focused.platform_output.ime.is_none(),
+                "the practice field must not activate system expansion"
+            );
+            let field = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.corner_radius.nw == 9 => Some(rect),
+                    _ => None,
+                })
+                .expect("shared text field frame");
+            let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(&ctx);
+            assert!(
+                field.rect.width() >= viewport.width().min(metrics.value(440.0)),
+                "{:?}",
+                field.rect
+            );
+            assert!(
+                field.rect.height() >= metrics.value(90.0).min(body_height),
+                "{:?}",
+                field.rect
+            );
+            assert!(viewport.contains_rect(field.rect));
+            assert_eq!(field.fill, crate::ui_style::surface_fill(dark));
+            let paints_scrollbar = |output: &egui::FullOutput| {
+                output.shapes.iter().any(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) => {
+                        rect.fill != egui::Color32::TRANSPARENT
+                            && rect.rect.width() <= 10.0
+                            && rect.rect.height() >= 12.0
+                            && field.rect.contains_rect(rect.rect)
+                    }
+                    _ => false,
+                })
+            };
+            assert!(
+                !paints_scrollbar(&short),
+                "short text should not show a scrollbar"
+            );
+            assert!(
+                paints_scrollbar(&long),
+                "overflow should still show a scrollbar"
+            );
+        }
+    }
+
+    #[test]
     fn clicking_either_rule_preview_opens_the_same_editor() {
         for (x, field) in [
             (190.0, TextExpanderRuleField::Trigger),
@@ -1454,15 +2183,19 @@ mod rule_editor_tests {
                     },
                     |ui| {
                         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-                        let first_rule_row = text_expander_page_rows(app.app_settings.text_expansion_rules.len())
-                            .iter().position(|row| *row == TextExpanderPageRow::Rule(0))
+                        let rows =
+                            text_expander_page_rows(app.app_settings.text_expansion_rules.len());
+                        let first_rule_row = rows
+                            .iter()
+                            .position(|row| *row == TextExpanderPageRow::Rule(0))
                             .expect("first rule is present in the page inventory");
                         app.draw_text_expander_editor_content(
                             ui,
-                            first_rule_row..first_rule_row + 1,
+                            &rows[first_rule_row..first_rule_row + 1],
                             452.0,
                             54.0,
                             metrics,
+                            false,
                             false,
                         );
                     },

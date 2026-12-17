@@ -236,6 +236,11 @@ impl EntropyApp {
                             .unwrap_or(false)
                         {
                             self.close_top_dropdowns(ui.ctx());
+                            if self.main_menu_tab != MainMenuTab::Advanced
+                                || self.settings_tab != SettingsTab::KeyOverrides
+                            {
+                                Self::reset_key_override_guide(ui.ctx());
+                            }
                             self.settings_tab = SettingsTab::KeyOverrides;
                             self.main_menu_tab = MainMenuTab::Advanced;
                         }
