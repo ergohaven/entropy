@@ -38,6 +38,28 @@ use crate::keycode_picker::TapDanceEntry;
 const COMMIT_POLL: Duration = Duration::from_millis(100);
 const COMMIT_LIMIT: Duration = Duration::from_secs(60);
 
+fn k04_battery_snapshot(
+    left: rmk_types_rynk::battery::BatteryStatus,
+    right: rmk_types_rynk::battery::BatteryStatus,
+) -> BatteryHalves {
+    use rmk_types_rynk::battery::{BatteryStatus, ChargeState};
+    let decode = |status| match status {
+        BatteryStatus::Unavailable => (None, None),
+        BatteryStatus::Available { charge_state, level } => (
+            level.filter(|&value| value <= 100),
+            match charge_state {
+                // K:04 derives these states from VBUS, not charging current.
+                ChargeState::Charging => Some(true),
+                ChargeState::Discharging => Some(false),
+                ChargeState::Unknown => None,
+            },
+        ),
+    };
+    let (left, left_power) = decode(left);
+    let (right, right_power) = decode(right);
+    BatteryHalves { left, right, usb_powered: [left_power, right_power] }
+}
+
 pub(crate) struct RynkSession {
     link: Arc<RynkLink>,
     morses: Mutex<Vec<Option<Morse>>>,
@@ -470,7 +492,21 @@ impl RynkSession {
         Ok(BatteryHalves {
             left: level(halves.mask & 1 != 0, halves.left),
             right: level(halves.mask & 2 != 0, halves.right),
+            ..Default::default()
         })
+    }
+
+    /// On the admitted K:04 standalone topology, the central is the physical
+    /// left half and peripheral slot zero is the physical right half.
+    pub(crate) fn cached_split_battery(&self) -> Result<BatteryHalves> {
+        use rmk_types_rynk::battery::BatteryStatus;
+
+        let (left, right) = self.link.run(|client| {
+            let left = client.request::<command::GetBatteryStatus>(&())?;
+            let right = client.request::<command::GetPeripheralStatus>(&0)?;
+            Ok((left, right.connected.then_some(right.battery).unwrap_or(BatteryStatus::Unavailable)))
+        })?;
+        Ok(k04_battery_snapshot(left, right))
     }
 
     /// Lands staged writes, keeping `progress` at the count still pending.

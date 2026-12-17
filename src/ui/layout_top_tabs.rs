@@ -187,15 +187,8 @@ impl EntropyApp {
             );
         }
 
-        self.register_tour_target(
-            TourTarget::MainNavigation,
-            egui::Rect::from_min_size(egui::pos2(start_x, tabs_y), Vec2::new(total_w, tab_height)),
-        );
         if let Some(device_rect) = device_tab_rect {
             self.register_tour_target(TourTarget::DeviceSelector, device_rect);
-        }
-        if let Some(settings_rect) = settings_tab_rect {
-            self.register_tour_target(TourTarget::SettingsMenu, settings_rect);
         }
 
         self.draw_ui_scale_controls(ui, zoom_left_top);

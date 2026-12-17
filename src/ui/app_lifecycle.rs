@@ -211,7 +211,8 @@ impl EntropyApp {
             || self.cross_keyboard_import.is_some();
         #[cfg(target_arch = "wasm32")]
         let import_pending = false;
-        self.application_categories_open
+        self.tour_state.active
+            || self.application_categories_open
             || self.application_picker_open
             || self.text_expander_rule_editor.is_some()
             || self.keycode_picker.has_open_modal()
@@ -555,7 +556,12 @@ impl EntropyApp {
         self.maybe_begin_bluetooth_reconnect();
         #[cfg(unix)]
         self.poll_console_export(ctx);
-        self.maybe_start_periodic_battery_refresh(ctx, main_window_hidden_to_tray);
+        let battery_view_attended = !self.main_window_in_background()
+            && self.layout.is_some()
+            && (self.main_menu_tab == MainMenuTab::Keyboard
+                || (self.main_menu_tab == MainMenuTab::Settings && self.settings_tab == SettingsTab::AboutDevice))
+            && ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        self.maybe_start_periodic_battery_refresh(ctx, main_window_hidden_to_tray, battery_view_attended);
         self.maybe_start_deferred_device_load(ctx, main_window_hidden_to_tray);
         if self.application_layout_runtime_needed() {
             self.foreground_repaint_subscription.get_or_insert_with(||
@@ -3146,6 +3152,8 @@ impl eframe::App for EntropyApp {
 
         // Right-click anywhere = pop back one step (only if NOT hovering a layer key and not handled by key)
         if !settings_page_navigation_handled
+            && !modal_or_popup_open_at_frame_start
+            && !self.tour_state.active
             && !self.jump_back_stack.is_empty()
             && !self.keycode_picker.is_open()
             && !self.secondary_click_handled

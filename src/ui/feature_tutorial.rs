@@ -2,40 +2,28 @@ use super::*;
 
 impl EntropyApp {
     pub(super) fn current_tutorial_feature(&self) -> Option<TutorialFeature> {
-        match (self.main_menu_tab, self.settings_tab) {
-            (MainMenuTab::Advanced, SettingsTab::KeyOverrides)
-                if !self.key_override_entries.is_empty() =>
-            {
-                Some(TutorialFeature::KeyOverride)
-            }
-            (MainMenuTab::Advanced, SettingsTab::Combo) if !self.combo_entries.is_empty() => {
-                Some(TutorialFeature::Combo)
-            }
-            (MainMenuTab::Advanced, SettingsTab::Macros)
-                if self.keycode_picker.supports_macro && self.keycode_picker.macro_count > 0 =>
-            {
-                Some(TutorialFeature::Macro)
-            }
-            (MainMenuTab::Advanced, SettingsTab::TapDance)
-                if self.keycode_picker.supports_tap_dance
-                    && !self.keycode_picker.tap_dance_entries.is_empty() =>
-            {
-                Some(TutorialFeature::TapDance)
-            }
-            (MainMenuTab::Settings, SettingsTab::AltRepeat)
-                if !self.alt_repeat_entries.is_empty() =>
-            {
-                Some(TutorialFeature::AltRepeat)
-            }
-            (MainMenuTab::Advanced, SettingsTab::ApplicationLayouts)
-                if self.application_layouts_supported() =>
-            {
-                Some(TutorialFeature::Autolayer)
-            }
-            (MainMenuTab::Advanced, SettingsTab::TextExpander) => {
-                Some(TutorialFeature::TextExpander)
-            }
-            _ => None,
+        let feature = match (self.main_menu_tab, self.settings_tab) {
+            (MainMenuTab::Advanced, SettingsTab::KeyOverrides) => TutorialFeature::KeyOverride,
+            (MainMenuTab::Advanced, SettingsTab::Combo) => TutorialFeature::Combo,
+            (MainMenuTab::Advanced, SettingsTab::Macros) => TutorialFeature::Macro,
+            (MainMenuTab::Advanced, SettingsTab::TapDance) => TutorialFeature::TapDance,
+            (MainMenuTab::Settings, SettingsTab::AltRepeat) => TutorialFeature::AltRepeat,
+            (MainMenuTab::Advanced, SettingsTab::ApplicationLayouts) => TutorialFeature::Autolayer,
+            (MainMenuTab::Advanced, SettingsTab::TextExpander) => TutorialFeature::TextExpander,
+            _ => return None,
+        };
+        self.tutorial_feature_supported(feature).then_some(feature)
+    }
+
+    pub(super) fn tutorial_feature_supported(&self, feature: TutorialFeature) -> bool {
+        match feature {
+            TutorialFeature::KeyOverride => !self.key_override_entries.is_empty(),
+            TutorialFeature::Combo => !self.combo_entries.is_empty(),
+            TutorialFeature::Macro => self.keycode_picker.supports_macro && self.keycode_picker.macro_count > 0,
+            TutorialFeature::TapDance => self.keycode_picker.supports_tap_dance && !self.keycode_picker.tap_dance_entries.is_empty(),
+            TutorialFeature::AltRepeat => !self.alt_repeat_entries.is_empty(),
+            TutorialFeature::Autolayer => self.application_layouts_supported(),
+            TutorialFeature::TextExpander => true,
         }
     }
 
@@ -61,8 +49,7 @@ impl EntropyApp {
         let Some(feature) = self.current_tutorial_feature() else {
             return false;
         };
-        if !self.app_settings.guided_settings_enabled
-            || self.tour_state.active
+        if self.tour_state.active
             || self.feature_editor_navigation_blocked(ui.ctx())
             || content.width() < 260.0
             || content.height() < 226.0
@@ -78,7 +65,8 @@ impl EntropyApp {
             return false;
         }
         if self.tour_state.feature.is_none()
-            && self.app_settings.onboarding_tour_seen_version < ONBOARDING_TOUR_VERSION
+            && (!self.app_settings.guided_settings_enabled
+                || self.app_settings.onboarding_tour_seen_version < ONBOARDING_TOUR_VERSION)
         {
             return false;
         }

@@ -1,3 +1,4 @@
+use super::layer_led_settings_ui::led_palette_option;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -177,9 +178,8 @@ impl EntropyApp {
                     else {
                         continue;
                     };
-                    let variants = self.bluetooth_variant_labels(&profile.setting.variants);
                     let profile_text = profile.profile.to_string();
-                    self.draw_bluetooth_select_row(
+                    self.draw_bluetooth_color_row(
                         ui,
                         content_width,
                         row_height,
@@ -199,22 +199,14 @@ impl EntropyApp {
                             ))
                         },
                         profile.setting,
-                        variants,
                     );
                 }
             }
         }
     }
 
-    fn bluetooth_variant_labels(&self, variants: &[String]) -> Vec<String> {
-        variants
-            .iter()
-            .map(|variant| crate::i18n::tr_text(self.app_settings.language, variant))
-            .collect()
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn draw_bluetooth_select_row(
+    fn draw_bluetooth_color_row(
         &mut self,
         ui: &mut egui::Ui,
         content_width: f32,
@@ -223,10 +215,17 @@ impl EntropyApp {
         label: String,
         tooltip: Option<String>,
         setting: BluetoothSelectSetting,
-        variants: Vec<String>,
     ) {
         let dark = ui.visuals().dark_mode;
-        let selected_idx = (setting.value as usize).min(variants.len().saturating_sub(1));
+        let language = self.app_settings.language;
+        let scale = (row_height / 54.0).clamp(1.0, 1.12);
+        let palette = bluetooth_palette_for_variants(language, &setting.variants);
+        let selected_idx = (setting.value as usize).min(setting.variants.len().saturating_sub(1));
+        let control_width = if palette.is_some() {
+            crate::ui_style::settings_palette_swatch_size(scale).x
+        } else {
+            dropdown_width
+        };
         crate::ui_style::settings_list_row_with_tooltip(
             ui,
             content_width,
@@ -234,18 +233,34 @@ impl EntropyApp {
             label.as_str(),
             true,
             tooltip.as_deref(),
-            dropdown_width,
+            control_width,
             |ui| {
                 let dropdown_id =
                     ui.make_persistent_id(("bluetooth_setting_dropdown", setting.qsid));
-                let (_, picked) = Self::draw_touchpad_select_control(
-                    ui,
-                    dark,
-                    dropdown_id,
-                    selected_idx,
-                    &variants,
-                    dropdown_width,
-                );
+                let picked = if let Some(options) = palette.as_deref() {
+                    crate::ui_style::settings_palette_picker(
+                        ui,
+                        dropdown_id,
+                        scale,
+                        selected_idx,
+                        options,
+                    )
+                } else {
+                    let variants = setting
+                        .variants
+                        .iter()
+                        .map(|name| crate::i18n::tr_text(language, name))
+                        .collect::<Vec<_>>();
+                    Self::draw_touchpad_select_control(
+                        ui,
+                        dark,
+                        dropdown_id,
+                        selected_idx,
+                        &variants,
+                        dropdown_width,
+                    )
+                    .1
+                };
                 if let Some(picked) = picked {
                     self.write_bluetooth_select_setting(&setting, picked as u16);
                 }
@@ -322,6 +337,26 @@ impl EntropyApp {
             }
         }
     }
+}
+
+fn bluetooth_palette_for_variants(
+    language: crate::i18n::Language,
+    variants: &[String],
+) -> Option<Vec<crate::ui_style::SettingsPaletteOption>> {
+    // Firmware owns both the choice inventory and the value written. Look
+    // up the display color by its original name; never reorder the choices.
+    if variants.is_empty() {
+        return None;
+    }
+    variants
+        .iter()
+        .map(|name| {
+            let index = LAYER_LED_PALETTE
+                .iter()
+                .position(|known| known.eq_ignore_ascii_case(name))?;
+            Some(led_palette_option(language, index as u8))
+        })
+        .collect()
 }
 
 #[cfg(test)]

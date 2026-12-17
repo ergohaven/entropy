@@ -344,13 +344,6 @@ impl EntropyApp {
                 Some((ei, rect))
             })
             .collect();
-        self.register_tour_target(
-            TourTarget::BottomHints,
-            egui::Rect::from_center_size(
-                egui::pos2(ui.max_rect().center().x, ui.max_rect().bottom() - 34.0),
-                Vec2::new(ui.max_rect().width().min(560.0), 52.0),
-            ),
-        );
         // Match encoder press keys before applying local cosmetic hiding. This
         // also covers K:03/Imperial44 geometric press keys with no module option:
         // hiding their encoder must not leave an orphan keycap behind.

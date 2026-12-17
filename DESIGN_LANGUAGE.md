@@ -101,6 +101,25 @@ when the caption would overflow. Keep conditions visible and place timing and
 lifetime options under a closed-by-default disclosure. Opening that disclosure
 must not edit the rule or mark it for a device write.
 
+## About pages
+
+Put the installed version, update status and available actions first. About
+Entropy checks official releases only. About Device uses the keyboard's display
+name, shows battery levels only when reported, and keeps the layout backup
+reminder visible when a firmware download is offered. Show update results in
+plain language without exposing package filenames or network errors. Keep build
+identifiers, protocol information and other diagnostics under Details for
+support, closed on first use. Both pages use the standard settings list and
+fixed action bar.
+
+On Rynk Bluetooth keyboards that report both halves' battery levels, Layout
+and About Device use the same snapshot. Keep physical side placement even if
+only one level is available. Refresh once a minute while a battery view has
+focus, on reconnection, and on return if the snapshot was not just read. Use
+the firmware's side-mapped percentages when its role-based statuses cannot be
+assigned safely. Show USB power separately only where the firmware supplies a
+verified power signal for that half; it does not prove the cell is charging or full.
+
 ## Guided settings
 
 A supported page can start in a guided view: a bounded, borderless column with
@@ -158,6 +177,16 @@ on related Combo inputs, enabled Override triggers on the displayed layer, and
 Alt Repeat activation bindings, never on a rule’s output key. In the Macro sequence guide, place the same Add step row
 below the sequence, outside its scrollable list. A new Tap, Press or Release
 opens the key picker; no default binding is assigned just by opening it.
+
+## Interface tour
+
+Teach the first useful tasks instead of listing regions: select a keyboard,
+assign Esc to the sample Caps Lock, switch and name layers, find the native
+layout backup command, and choose a follow-up lesson. Use the normal picker
+with an isolated, disposable result; never send it to the live layout editor.
+Highlight the export item in the real menu with its actions disabled. Link to
+existing read-only lessons by capability. Preserve the existing first-run
+marker so the updated tour does not reopen for people who already saw it.
 
 ## Feature tutorials
 
@@ -373,6 +402,8 @@ SM62's Half, Default mode, standby delay, Layout, layout duration and display ti
 ### Colors
 
 Use the shared palette functions in `src/ui_style.rs`, including `surface_fill`, `hover_fill`, `border_color`, `muted_text` and `modal_outline_stroke`. Preserve both light and dark themes. Do not replace these owners with copied RGB values in a page.
+
+Bluetooth profile LEDs and Layer LEDs share the compact swatch and palette grid. Keep color names in tooltips and accessible labels. For Bluetooth, use the device's exact option list and order; fall back to the text selector if an option has no known color sample.
 
 ## Hover explanations and copy
 

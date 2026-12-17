@@ -2,30 +2,88 @@ use super::application_layout_runtime::app_layout_text;
 use super::*;
 
 pub(super) const MAIN_MENU_BATTERY_RESERVED_H: f32 = 34.0;
+const LAYER_NAME_LIMIT: usize = 12;
+const LAYER_TITLE_FONT_SIZE: f32 = 39.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MainMenuBatteryStatus {
-    None,
-    Single(u8),
-    Split { left: u8, right: u8 },
+fn layer_title_prefix(number: &str, name: &str) -> String {
+    if name.is_empty() || name == number {
+        String::new()
+    } else {
+        format!("{number}. ")
+    }
 }
 
-fn main_menu_battery_status(battery: Option<crate::hid::BatteryHalves>) -> MainMenuBatteryStatus {
-    match battery {
-        Some(crate::hid::BatteryHalves {
-            left: Some(left),
-            right: Some(right),
-        }) => MainMenuBatteryStatus::Split { left, right },
-        Some(crate::hid::BatteryHalves {
-            left: Some(value),
-            right: None,
-        })
-        | Some(crate::hid::BatteryHalves {
-            left: None,
-            right: Some(value),
-        }) => MainMenuBatteryStatus::Single(value),
-        _ => MainMenuBatteryStatus::None,
+fn layer_title_galleys(
+    ui: &egui::Ui,
+    number: &str,
+    name: &str,
+    width: f32,
+) -> (
+    std::sync::Arc<egui::Galley>,
+    Option<std::sync::Arc<egui::Galley>>,
+) {
+    use egui::text::LayoutJob;
+
+    let prefix = layer_title_prefix(number, name);
+    // Include a little breathing room for the caret and glyph overhangs.
+    let width = (width - 4.0).max(1.0);
+    let mut font_size = LAYER_TITLE_FONT_SIZE;
+    ui.fonts_mut(|fonts| loop {
+        let font = FontId::proportional(font_size);
+        let job = |text: &str| {
+            let mut job =
+                LayoutJob::simple_singleline(text.to_owned(), font.clone(), Color32::PLACEHOLDER);
+            job.keep_trailing_whitespace = true;
+            job
+        };
+        let prefix = (!prefix.is_empty()).then(|| fonts.layout_job(job(&prefix)));
+        let mut title = job(name);
+        if let Some(prefix) = &prefix {
+            // Reserve room in the normal text layout without putting the layer
+            // number in the editable buffer, cursor indices or clipboard.
+            title.sections[0].leading_space = prefix.intrinsic_size().x;
+        }
+        let title = fonts.layout_job(title);
+        if title.size().x <= width || font_size <= 1.0 {
+            return (title, prefix);
+        }
+        font_size = (font_size * width / title.size().x)
+            .min(font_size - 0.5)
+            .max(1.0);
+    })
+}
+
+fn edit_layer_title(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    number: &str,
+    text: &mut String,
+    color: Color32,
+) -> egui::widgets::text_edit::TextEditOutput {
+    let mut prefix = None;
+    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
+        let (galley, number_prefix) = layer_title_galleys(ui, number, text.as_str(), rect.width());
+        prefix = number_prefix;
+        galley
+    };
+    let output = crate::ui_style::allocate_ui_at_rect(ui, rect, |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(rect));
+        egui::TextEdit::singleline(text)
+            .font(FontId::proportional(LAYER_TITLE_FONT_SIZE))
+            .text_color(color)
+            .desired_width(rect.width())
+            .min_size(rect.size())
+            .align(egui::Align2::CENTER_CENTER)
+            .char_limit(LAYER_NAME_LIMIT)
+            .frame(egui::Frame::NONE)
+            .layouter(&mut layouter)
+            .show(ui)
+    })
+    .inner;
+    if let Some(prefix) = prefix {
+        ui.painter_at(rect).galley(output.galley_pos, prefix, color);
     }
+    output
 }
 
 fn main_menu_reserves_battery_status_space(info: Option<&DeviceAboutInfo>) -> bool {
@@ -187,69 +245,50 @@ impl EntropyApp {
         response.hovered()
     }
 
-    fn main_menu_battery_status(&self) -> MainMenuBatteryStatus {
-        main_menu_battery_status(
-            self.device_about_info
-                .as_ref()
-                .and_then(|info| info.battery_halves),
-        )
-    }
-
     pub(super) fn main_menu_reserves_battery_status_space(&self) -> bool {
         main_menu_reserves_battery_status_space(self.device_about_info.as_ref())
     }
 
     fn draw_main_menu_battery_status(&self, ui: &mut egui::Ui, center_x: f32, layer_center_y: f32) {
-        let status = self.main_menu_battery_status();
-        if status == MainMenuBatteryStatus::None {
-            return;
-        }
-
+        let Some(info) = self.device_about_info.as_ref() else { return };
+        let Some(battery) = info.battery_halves else { return };
         let lang = self.app_settings.language;
         let text_color = app_muted_text(self.dark_mode);
         let font = FontId::proportional(13.0);
         let center_y = layer_center_y + 42.0;
-        let paint_value = |x: f32, value: u8| {
-            let painter = ui.painter();
-            let value_text = about_device_ui::battery_percent_text(lang, Some(value));
-            let galley = painter.layout_no_wrap(value_text, font.clone(), text_color);
-            let icon_gap = 5.0;
-            let content_width = crate::ui_style::BATTERY_ICON_WIDTH + icon_gap + galley.size().x;
-            let content_left = x - content_width * 0.5;
+        let split = info.battery_refresh_mode.is_view_driven() || battery.is_complete();
+        let mut visible_count = 0;
+        for (index, (level, usb_powered)) in battery.readings().into_iter().enumerate() {
+            let powered = usb_powered == Some(true);
+            if level.is_none() && !powered { continue }
+            visible_count += 1;
+            let x = if split { center_x + if index == 0 { -44.0 } else { 44.0 } } else { center_x };
+            let text = level.map(|value| about_device_ui::battery_percent_text(lang, Some(value))).unwrap_or_default();
+            let galley = ui.painter().layout_no_wrap(text, font.clone(), text_color);
+            let icon_gap = if level.is_some() { 5.0 } else { 0.0 };
+            let width = crate::ui_style::BATTERY_ICON_WIDTH + icon_gap + galley.size().x;
+            let left = x - width * 0.5;
             crate::ui_style::paint_battery_icon(
-                painter,
-                egui::pos2(
-                    content_left + crate::ui_style::BATTERY_ICON_WIDTH * 0.5,
-                    center_y,
-                ),
-                value,
-                text_color,
+                ui.painter(),
+                egui::pos2(left + crate::ui_style::BATTERY_ICON_WIDTH * 0.5, center_y),
+                level.unwrap_or_default(), powered, text_color,
             );
-            painter.galley(
-                egui::pos2(
-                    content_left + crate::ui_style::BATTERY_ICON_WIDTH + icon_gap,
-                    center_y - galley.size().y * 0.5,
-                ),
+            ui.painter().galley(
+                egui::pos2(left + crate::ui_style::BATTERY_ICON_WIDTH + icon_gap, center_y - galley.size().y * 0.5),
                 galley,
                 text_color,
             );
-        };
-
-        match status {
-            MainMenuBatteryStatus::None => {}
-            MainMenuBatteryStatus::Single(value) => paint_value(center_x, value),
-            MainMenuBatteryStatus::Split { left, right } => {
-                let value_offset = 44.0;
-                paint_value(center_x - value_offset, left);
-                paint_value(center_x + value_offset, right);
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(center_x, center_y - 8.0),
-                        egui::pos2(center_x, center_y + 8.0),
-                    ],
-                    top_menu_divider_stroke(self.dark_mode),
-                );
+            if powered {
+                let rect = egui::Rect::from_center_size(egui::pos2(x, center_y), egui::vec2(width, 20.0));
+                ui.interact(rect, ui.make_persistent_id(("battery_power", index)), Sense::hover())
+                    .on_hover_text(crate::i18n::tr_catalog(lang, "about.usb_power_connected"));
             }
+        }
+        if visible_count == 2 {
+            ui.painter().line_segment(
+                [egui::pos2(center_x, center_y - 8.0), egui::pos2(center_x, center_y + 8.0)],
+                top_menu_divider_stroke(self.dark_mode),
+            );
         }
     }
 
@@ -278,62 +317,34 @@ impl EntropyApp {
                 .or_else(|| self.layer_names.get(selected))
                 .cloned()
                 .unwrap_or_else(|| selected.to_string());
-            let visible_raw_name: String = raw_name.chars().take(12).collect();
-            // display_name — с префиксом для отображения
-            let display_name = if raw_name.is_empty() {
-                selected.to_string()
-            } else if raw_name != selected.to_string() {
-                format!("{}. {}", selected, visible_raw_name)
-            } else {
-                visible_raw_name.clone()
-            };
-            let name = display_name;
+            let number = selected.to_string();
             let center_x = ui.max_rect().center().x;
             let bar_y = top_base_y + main_tabs_h + 24.0;
             let mid_y = bar_y + layer_bar_h / 2.0;
-            // Layer name / edit field
-            let name_rect = egui::Rect::from_min_size(
-                egui::pos2(center_x - 85.0, bar_y),
-                Vec2::new(170.0, 52.0),
-            );
+            let name_rect =
+                egui::Rect::from_center_size(egui::pos2(center_x, mid_y), Vec2::new(170.0, 52.0));
             self.register_tour_target(
                 TourTarget::LayerSwitcher,
                 name_rect.expand2(Vec2::new(72.0, 8.0)),
             );
 
-            let display_name_len = visible_raw_name.chars().count();
-            let display_label_size = if display_name_len > 10 {
-                26.0
-            } else if display_name_len > 7 {
-                31.0
-            } else {
-                39.0
-            };
-            let label_font = egui::FontId {
-                size: display_label_size,
-                family: egui::FontFamily::Proportional,
-            };
             let text_color = layer_name_text_color(self.dark_mode, false);
             let mut layer_name_hovered = None;
 
             if self.editing_layer == Some(selected) {
                 // Limit input to 12 chars
-                if self.editing_layer_text.chars().count() > 12 {
-                    let s: String = self.editing_layer_text.chars().take(12).collect();
-                    self.editing_layer_text = s;
+                if let Some((end, _)) = self.editing_layer_text.char_indices().nth(LAYER_NAME_LIMIT)
+                {
+                    self.editing_layer_text.truncate(end);
                 }
-                let editing_font = egui::FontId {
-                    size: 39.0,
-                    family: egui::FontFamily::Proportional,
-                };
-                let resp = ui.put(
+                let resp = edit_layer_title(
+                    ui,
                     name_rect,
-                    egui::TextEdit::singleline(&mut self.editing_layer_text)
-                        .font(editing_font)
-                        .align(egui::Align2::CENTER_TOP)
-                        .char_limit(12)
-                        .frame(egui::Frame::NONE),
-                );
+                    &number,
+                    &mut self.editing_layer_text,
+                    text_color,
+                )
+                .response;
                 // Request focus only on the first frame so lost_focus() works correctly.
                 if !self.editing_layer_focus_requested {
                     resp.request_focus();
@@ -406,27 +417,29 @@ impl EntropyApp {
                     }
                 }
             } else {
-                // Fixed arrow positions based on max 7-char name width so
-                // arrows never jump around as the layer name changes.
-                // name_rect is 170px wide → half = 85px; gap keeps arrows clear.
-                let fixed_half = 85.0_f32;
+                // Keep the arrows clear of the fixed-width title.
+                let fixed_half = name_rect.width() / 2.0;
                 let gap = 16.0_f32;
                 let arrow_y = mid_y - 2.0;
                 let left_center = egui::pos2(center_x - fixed_half - gap - 24.0, arrow_y);
                 let right_center = egui::pos2(center_x + fixed_half + gap + 24.0, arrow_y);
 
-                // Still measure actual text width for painting the name and edit icon.
-                let text_w = ui.fonts_mut(|f| {
-                    f.layout_no_wrap(name.clone(), label_font.clone(), text_color)
-                        .size()
-                        .x
-                });
+                let visible_name: String = if raw_name.is_empty() {
+                    number.clone()
+                } else {
+                    raw_name.chars().take(LAYER_NAME_LIMIT).collect()
+                };
+                let (title, prefix) =
+                    layer_title_galleys(ui, &number, &visible_name, name_rect.width());
 
                 // Allocate name FIRST — arrows are allocated last and win in egui's
                 // hit-test order (last allocation = highest priority).
                 let name_hit = egui::Rect::from_center_size(
                     egui::pos2(center_x, mid_y),
-                    Vec2::new(text_w + 12.0, 52.0),
+                    Vec2::new(
+                        (title.size().x + 12.0).min(name_rect.width()),
+                        name_rect.height(),
+                    ),
                 );
                 let name_r = ui.allocate_rect(name_hit, Sense::click());
 
@@ -554,16 +567,17 @@ impl EntropyApp {
                         ac_r
                     },
                 );
-                ui.painter().text(
-                    egui::pos2(center_x, mid_y),
-                    egui::Align2::CENTER_CENTER,
-                    &name,
-                    label_font,
-                    layer_name_text_color(
-                        self.dark_mode,
-                        name_hovered && !self.editing_layout_visibility,
-                    ),
+                let pos = egui::Align2::CENTER_CENTER
+                    .align_size_within_rect(title.size(), name_rect)
+                    .min;
+                let color = layer_name_text_color(
+                    self.dark_mode,
+                    name_hovered && !self.editing_layout_visibility,
                 );
+                ui.painter().galley(pos, title, color);
+                if let Some(prefix) = prefix {
+                    ui.painter().galley(pos, prefix, color);
+                }
 
                 layer_name_hovered = Some(name_hovered);
             }
@@ -600,9 +614,8 @@ mod tests {
     };
 
     use super::{
-        MainMenuBatteryStatus, app_layout_text, layer_after_wheel, layer_name_edit_is_available,
-        layer_name_hover_is_available, layer_name_text_color, main_menu_battery_status,
-        main_menu_reserves_battery_status_space,
+        app_layout_text, layer_after_wheel, layer_name_edit_is_available,
+        layer_name_hover_is_available, layer_name_text_color, main_menu_reserves_battery_status_space,
     };
 
     #[test]
@@ -683,37 +696,42 @@ mod tests {
     }
 
     #[test]
-    fn split_batteries_keep_left_and_right_order() {
-        assert_eq!(
-            main_menu_battery_status(Some(crate::hid::BatteryHalves {
-                left: Some(98),
-                right: Some(95),
-            })),
-            MainMenuBatteryStatus::Split {
-                left: 98,
-                right: 95,
-            }
-        );
-    }
-
-    #[test]
-    fn one_reported_battery_is_centered() {
-        assert_eq!(
-            main_menu_battery_status(Some(crate::hid::BatteryHalves {
-                left: None,
-                right: Some(95),
-            })),
-            MainMenuBatteryStatus::Single(95)
-        );
-    }
-
-    #[test]
-    fn missing_battery_values_hide_the_main_menu_status() {
-        assert_eq!(
-            main_menu_battery_status(Some(crate::hid::BatteryHalves::default())),
-            MainMenuBatteryStatus::None
-        );
-        assert_eq!(main_menu_battery_status(None), MainMenuBatteryStatus::None);
+    fn battery_glyphs_follow_the_physical_halves_and_legacy_center() {
+        let ctx = egui::Context::default();
+        let mut app = EntropyApp::new_inert_for_test();
+        let center = 450.0;
+        let render = |app: &mut EntropyApp, battery, split| {
+            app.device_about_info = Some(DeviceAboutInfo {
+                battery_halves: battery,
+                battery_refresh_mode: if split {
+                    BatteryRefreshMode::RynkMapped
+                } else {
+                    BatteryRefreshMode::Legacy
+                },
+                ..Default::default()
+            });
+            crate::app::discard_texture_deltas(ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.draw_main_menu_battery_status(ui, center, 130.0);
+            }))
+        };
+        let legacy = crate::hid::BatteryHalves { right: Some(95), ..Default::default() };
+        let text_x = |frame: &egui::FullOutput, label| frame.shapes.iter().find_map(|shape| {
+            if let egui::Shape::Text(text) = &shape.shape {
+                (text.galley.text() == label).then(|| text.visual_bounding_rect().center().x)
+            } else { None }
+        }).unwrap();
+        let centered = render(&mut app, Some(legacy), false);
+        assert!((text_x(&centered, "95%") - center).abs() < 15.0);
+        let mapped = render(&mut app, Some(legacy), true);
+        assert!(text_x(&mapped, "95%") > center + 25.0);
+        let split = render(&mut app, Some(crate::hid::BatteryHalves {
+            left: Some(98), right: Some(95), usb_powered: [Some(true), Some(false)],
+        }), true);
+        assert!(text_x(&split, "98%") < center);
+        assert!(text_x(&split, "95%") > center);
+        for battery in [None, Some(crate::hid::BatteryHalves::default())] {
+            assert!(render(&mut app, battery, true).shapes.iter().all(|shape| !matches!(shape.shape, egui::Shape::Rect(_) | egui::Shape::Text(_))));
+        }
     }
 
     #[test]
@@ -727,6 +745,7 @@ mod tests {
         info.battery_halves = Some(crate::hid::BatteryHalves {
             left: Some(84),
             right: Some(81),
+            ..Default::default()
         });
         assert!(main_menu_reserves_battery_status_space(Some(&info)));
         assert!(!main_menu_reserves_battery_status_space(None));
@@ -748,8 +767,8 @@ mod tests {
         let mut selector_top = None;
         for battery in [
             None,
-            Some(crate::hid::BatteryHalves { left: Some(75), right: None }),
-            Some(crate::hid::BatteryHalves { left: Some(75), right: Some(94) }),
+            Some(crate::hid::BatteryHalves { left: Some(75), right: None, ..Default::default() }),
+            Some(crate::hid::BatteryHalves { left: Some(75), right: Some(94), ..Default::default() }),
         ] {
             app.device_about_info = Some(DeviceAboutInfo {
                 supports_battery_halves: true,

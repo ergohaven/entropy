@@ -74,7 +74,7 @@ impl EntropyApp {
             text_expander_rules_signature(&app_settings.text_expander_rule_files);
         let mut typing_trainer = TypingTrainerState::from_settings(app_settings.typing_trainer);
         typing_trainer.set_symbol_stats(load_typing_trainer_symbol_stats());
-        let update_check = start_update_check(app_settings.development_updates);
+        let update_check = start_update_check();
         let mut app = Self::from_bootstrap(AppBootstrap {
             #[cfg(not(target_arch = "wasm32"))]
             import_backup_namespace,
@@ -276,6 +276,8 @@ impl EntropyApp {
             last_full_device_scan_at: 0.0,
             #[cfg(not(target_arch = "wasm32"))]
             next_battery_refresh_at: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            battery_view_visible: false,
             hover_layer: None,
             last_layout_geometry: None,
             prev_hovered_key: None,

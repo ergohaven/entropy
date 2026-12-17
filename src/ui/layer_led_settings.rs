@@ -1,5 +1,16 @@
 use super::*;
 
+pub(super) fn led_palette_option(
+    language: crate::i18n::Language,
+    index: u8,
+) -> crate::ui_style::SettingsPaletteOption {
+    crate::ui_style::SettingsPaletteOption {
+        label: crate::i18n::tr_text(language, layer_led_palette_name(index)),
+        color: layer_led_palette_color(index),
+        off: index == 0,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum LayerLedRow {
     Group(&'static str),
@@ -134,8 +145,7 @@ impl EntropyApp {
         let value_width = 42.0 * scale;
         let slider_size = [slider_width, 18.0 * scale];
         let slider_control_width = slider_width + value_width;
-        let swatch_width = 64.0 * scale;
-        let swatch_size = Vec2::new(64.0 * scale, 34.0 * scale);
+        let swatch_width = crate::ui_style::settings_palette_swatch_size(scale).x;
 
         for row_idx in row_range {
             let Some(row) = rows.get(row_idx).copied() else {
@@ -326,7 +336,6 @@ impl EntropyApp {
                         row_height,
                         suppress_tooltips,
                         swatch_width,
-                        swatch_size,
                         scale,
                         &label,
                         &tooltip,
@@ -352,7 +361,6 @@ impl EntropyApp {
                         row_height,
                         suppress_tooltips,
                         swatch_width,
-                        swatch_size,
                         scale,
                         &label,
                         &tooltip,
@@ -448,7 +456,6 @@ impl EntropyApp {
         row_height: f32,
         suppress_tooltips: bool,
         swatch_width: f32,
-        swatch_size: Vec2,
         scale: f32,
         label: &str,
         tooltip: &str,
@@ -473,7 +480,6 @@ impl EntropyApp {
             },
             swatch_width,
             |ui| {
-                let dark = ui.visuals().dark_mode;
                 let popup_id = match target {
                     LayerLedColorTarget::BtProfile(profile) => {
                         ui.make_persistent_id(("layer_led_bt_profile_color_picker", profile))
@@ -482,132 +488,18 @@ impl EntropyApp {
                         ui.make_persistent_id(("layer_led_layer_color_picker", layer))
                     }
                 };
-                let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-                let swatch_color = layer_led_palette_color(current);
-                let swatch_border = if popup_open {
-                    app_accent()
-                } else if dark {
-                    Color32::from_gray(95)
-                } else {
-                    Color32::from_gray(185)
-                };
-                let (swatch_rect, swatch_resp) =
-                    ui.allocate_exact_size(swatch_size, Sense::click());
-                if swatch_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if swatch_resp.clicked() {
-                    egui::Popup::toggle_id(ui.ctx(), popup_id);
-                }
-                ui.painter().rect(
-                    swatch_rect,
-                    9.0,
-                    app_surface_fill(dark),
-                    Stroke::new(1.0_f32, swatch_border),
-                    egui::StrokeKind::Inside,
-                );
-                ui.painter().rect(
-                    swatch_rect.shrink(5.0 * scale),
-                    6.0,
-                    swatch_color,
-                    Stroke::new(1.0_f32, swatch_border.gamma_multiply(0.85)),
-                    egui::StrokeKind::Inside,
-                );
-                if current == 0 {
-                    ui.painter().line_segment(
-                        [
-                            swatch_rect.left_top() + egui::vec2(10.0 * scale, 10.0 * scale),
-                            swatch_rect.right_bottom() - egui::vec2(10.0 * scale, 10.0 * scale),
-                        ],
-                        Stroke::new(1.2_f32, app_muted_text(dark)),
-                    );
-                }
-                swatch_resp.clone().on_hover_text(crate::i18n::tr_catalog(
-                    self.app_settings.language,
-                    layer_led_palette_name(current),
-                ));
-
-                ui.style_mut().visuals.window_stroke = crate::ui_style::modal_outline_stroke(dark);
-                ui.style_mut().visuals.window_fill = app_surface_fill(dark);
-                crate::ui_style::popup_below_widget(
+                let options: [_; LAYER_LED_PALETTE.len()] = std::array::from_fn(|index| {
+                    led_palette_option(self.app_settings.language, index as u8)
+                });
+                if let Some(picked) = crate::ui_style::settings_palette_picker(
                     ui,
                     popup_id,
-                    &swatch_resp,
-                    egui::PopupCloseBehavior::CloseOnClickOutside,
-                    |ui| {
-                        let cell = 28.0 * scale;
-                        let gap = 6.0 * scale;
-                        const COLS: usize = 5;
-                        let picker_width = cell * COLS as f32 + gap * (COLS - 1) as f32;
-                        ui.set_min_width(picker_width);
-                        ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
-                        for row in 0..5 {
-                            ui.horizontal(|ui| {
-                                for col in 0..COLS {
-                                    let color_idx = row * COLS + col;
-                                    let Some(option_label) = LAYER_LED_PALETTE.get(color_idx)
-                                    else {
-                                        continue;
-                                    };
-                                    let color_idx_u8 = color_idx as u8;
-                                    let selected = color_idx_u8 == current;
-                                    let (cell_rect, cell_resp) =
-                                        ui.allocate_exact_size(Vec2::splat(cell), Sense::click());
-                                    if cell_resp.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    let outline = if selected {
-                                        app_accent()
-                                    } else if dark {
-                                        Color32::from_rgb(72, 72, 76)
-                                    } else {
-                                        Color32::from_rgb(210, 210, 214)
-                                    };
-                                    ui.painter().rect(
-                                        cell_rect,
-                                        7.0,
-                                        app_surface_fill(dark),
-                                        Stroke::new(
-                                            if selected { 1.6_f32 } else { 1.0_f32 },
-                                            outline,
-                                        ),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    ui.painter().rect(
-                                        cell_rect.shrink(4.5 * scale),
-                                        5.0,
-                                        layer_led_palette_color(color_idx_u8),
-                                        Stroke::NONE,
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    if color_idx == 0 {
-                                        ui.painter().line_segment(
-                                            [
-                                                cell_rect.left_top()
-                                                    + egui::vec2(8.0 * scale, 8.0 * scale),
-                                                cell_rect.right_bottom()
-                                                    - egui::vec2(8.0 * scale, 8.0 * scale),
-                                            ],
-                                            Stroke::new(1.1_f32, app_muted_text(dark)),
-                                        );
-                                    }
-                                    cell_resp.clone().on_hover_text(crate::i18n::tr_text(
-                                        self.app_settings.language,
-                                        option_label,
-                                    ));
-                                    if cell_resp.clicked() {
-                                        self.write_layer_led_color(
-                                            &qsids,
-                                            setting.value,
-                                            color_idx_u8,
-                                        );
-                                        egui::Popup::close_all(ui.ctx());
-                                    }
-                                }
-                            });
-                        }
-                    },
-                );
+                    scale,
+                    current as usize,
+                    &options,
+                ) {
+                    self.write_layer_led_color(&qsids, setting.value, picked as u8);
+                }
             },
         );
     }

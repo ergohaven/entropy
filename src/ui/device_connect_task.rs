@@ -1643,6 +1643,7 @@ impl EntropyApp {
                     application_layout_probe_failed,
                     firmware_update_target,
                     supports_battery_halves,
+                    battery_refresh_mode: BatteryRefreshMode::Legacy,
                     battery_halves,
                     via_protocol,
                     vial_protocol,

@@ -1,62 +1,37 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TourTarget {
-    MainNavigation,
     DeviceSelector,
     LayerSwitcher,
     KeyboardArea,
-    SettingsMenu,
-    BottomHints,
+    #[cfg(not(target_arch = "wasm32"))]
+    ExportLayout,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct TourStep {
-    pub(crate) target: Option<TourTarget>,
-    pub(crate) title_key: &'static str,
-    pub(crate) body_key: &'static str,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TourStep {
+    Device,
+    Practice,
+    Layers,
+    #[cfg(not(target_arch = "wasm32"))]
+    Backup,
+    Explore,
 }
 
-pub(crate) const ONBOARDING_TOUR_STEPS: [TourStep; 7] = [
-    TourStep {
-        target: None,
-        title_key: "onboarding_tour.welcome_title",
-        body_key: "onboarding_tour.welcome_body",
-    },
-    TourStep {
-        target: Some(TourTarget::MainNavigation),
-        title_key: "onboarding_tour.navigation_title",
-        body_key: "onboarding_tour.navigation_body",
-    },
-    TourStep {
-        target: Some(TourTarget::DeviceSelector),
-        title_key: "onboarding_tour.device_title",
-        body_key: "onboarding_tour.device_body",
-    },
-    TourStep {
-        target: Some(TourTarget::LayerSwitcher),
-        title_key: "onboarding_tour.layers_title",
-        body_key: "onboarding_tour.layers_body",
-    },
-    TourStep {
-        target: Some(TourTarget::KeyboardArea),
-        title_key: "onboarding_tour.keyboard_title",
-        body_key: "onboarding_tour.keyboard_body",
-    },
-    TourStep {
-        target: Some(TourTarget::SettingsMenu),
-        title_key: "onboarding_tour.settings_title",
-        body_key: "onboarding_tour.settings_body",
-    },
-    TourStep {
-        target: Some(TourTarget::BottomHints),
-        title_key: "onboarding_tour.hints_title",
-        body_key: "onboarding_tour.hints_body",
-    },
+pub(crate) const ONBOARDING_TOUR_STEPS: &[TourStep] = &[
+    TourStep::Device,
+    TourStep::Practice,
+    TourStep::Layers,
+    #[cfg(not(target_arch = "wasm32"))]
+    TourStep::Backup,
+    TourStep::Explore,
 ];
 
 #[derive(Default)]
 pub(crate) struct TourState {
     pub(crate) active: bool,
     pub(crate) step: usize,
+    pub(crate) practice_picker: Option<Box<crate::keycode_picker::KeycodePicker>>,
+    pub(crate) practice_assigned: bool,
     pub(crate) feature: Option<FeatureTutorial>,
 }
 

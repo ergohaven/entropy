@@ -1452,6 +1452,9 @@ impl EntropyApp {
         }
         if let Some(previous) = self.device_about_info.as_ref() {
             result.about_info.battery_halves = previous.battery_halves;
+            if let Some(battery) = result.about_info.battery_halves.as_mut() {
+                battery.usb_powered = [None; 2];
+            }
         }
     }
 

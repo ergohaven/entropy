@@ -1361,10 +1361,11 @@ impl EntropyApp {
                     );
                 }
                 self.device_about_info = Some(r.about_info.clone());
+                self.battery_view_visible = false;
                 if !self.headless {
                     self.remember_connected_application_layout_device();
                 }
-                if staged_bluetooth_load {
+                if staged_bluetooth_load || r.about_info.battery_refresh_mode.is_view_driven() {
                     self.schedule_initial_battery_refresh();
                 } else {
                     self.schedule_battery_refresh_for_result(r.about_info.battery_halves);

@@ -108,8 +108,6 @@ pub(crate) struct AppSettings {
     #[serde(default)]
     pub(crate) app_update_notifications: bool,
     #[serde(default)]
-    pub(crate) development_updates: bool,
-    #[serde(default)]
     pub(crate) firmware_update_notifications: bool,
     #[serde(default = "default_show_shifted_number_symbols")]
     pub(crate) show_shifted_number_symbols: bool,
@@ -296,7 +294,6 @@ impl Default for AppSettings {
             launch_minimized: false,
             preferred_startup_device: None,
             app_update_notifications: false,
-            development_updates: false,
             firmware_update_notifications: false,
             show_shifted_number_symbols: default_show_shifted_number_symbols(),
             layer_hover_preview: default_layer_hover_preview(),
@@ -684,6 +681,23 @@ pub(crate) enum MacroExtKeycodesDisabledReason {
     RmkVialMacroExtUnsupported,
 }
 
+/// How the connected device's per-half battery readings are refreshed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum BatteryRefreshMode {
+    #[default]
+    Legacy,
+    /// The firmware maps the percentages to physical sides itself.
+    RynkMapped,
+    /// The firmware's role-to-side and USB-power semantics are known.
+    RynkCached,
+}
+
+impl BatteryRefreshMode {
+    pub(crate) fn is_view_driven(self) -> bool {
+        self != Self::Legacy
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DeviceAboutInfo {
     pub(crate) manufacturer: String,
@@ -701,6 +715,7 @@ pub(crate) struct DeviceAboutInfo {
     pub(crate) application_layout_probe_failed: bool,
     pub(crate) firmware_update_target: Option<FirmwareReleaseTarget>,
     pub(crate) supports_battery_halves: bool,
+    pub(crate) battery_refresh_mode: BatteryRefreshMode,
     pub(crate) battery_halves: Option<crate::hid::BatteryHalves>,
     pub(crate) via_protocol: u16,
     pub(crate) vial_protocol: u32,
@@ -6084,6 +6099,8 @@ pub struct EntropyApp {
     /// Next low-frequency battery refresh for supported devices.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) next_battery_refresh_at: Option<std::time::Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) battery_view_visible: bool,
     /// Layer to preview on hover (None = show selected_layer)
     pub(crate) hover_layer: Option<usize>,
     /// Last main keyboard layout geometry: offset_x, offset_y, unit, padding

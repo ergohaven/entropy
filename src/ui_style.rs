@@ -59,6 +59,154 @@ pub fn popup_below_widget_with_width<R>(
     Some(response.inner)
 }
 
+pub(crate) struct SettingsPaletteOption {
+    pub(crate) label: String,
+    pub(crate) color: Color32,
+    pub(crate) off: bool,
+}
+
+pub(crate) fn settings_palette_swatch_size(scale: f32) -> Vec2 {
+    egui::vec2(64.0 * scale, 34.0 * scale)
+}
+
+/// A compact swatch and a grid in the caller's option order. The returned
+/// index is the position in that list, not a global palette index.
+pub(crate) fn settings_palette_picker(
+    ui: &mut Ui,
+    popup_id: egui::Id,
+    scale: f32,
+    selected: usize,
+    options: &[SettingsPaletteOption],
+) -> Option<usize> {
+    let current = options.get(selected)?;
+    let dark = ui.visuals().dark_mode;
+    let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let (rect, response) =
+        ui.allocate_exact_size(settings_palette_swatch_size(scale), Sense::click());
+    if response.clicked() {
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
+    }
+    let border = if popup_open || response.has_focus() {
+        accent()
+    } else if dark {
+        Color32::from_gray(95)
+    } else {
+        Color32::from_gray(185)
+    };
+    ui.painter().rect(
+        rect,
+        9.0,
+        surface_fill(dark),
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    paint_settings_palette_color(
+        ui,
+        rect,
+        current,
+        5.0 * scale,
+        6.0,
+        Stroke::new(1.0, border.gamma_multiply(0.85)),
+        10.0 * scale,
+    );
+    settings_palette_accessible_response(&response, current);
+
+    const COLS: usize = 5;
+    let cell = 28.0 * scale;
+    let gap = 6.0 * scale;
+    let cols = COLS.min(options.len());
+    let width = cell * cols as f32 + gap * cols.saturating_sub(1) as f32;
+    ui.style_mut().visuals.window_stroke = modal_outline_stroke(dark);
+    ui.style_mut().visuals.window_fill = surface_fill(dark);
+    let picked = popup_below_widget_with_width(
+        ui,
+        popup_id,
+        &response,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        width,
+        |ui| {
+            let mut picked = None;
+            ui.spacing_mut().item_spacing = Vec2::splat(gap);
+            for (row, entries) in options.chunks(cols).enumerate() {
+                ui.horizontal(|ui| {
+                    for (col, entry) in entries.iter().enumerate() {
+                        let index = row * cols + col;
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::splat(cell), Sense::click());
+                        let outlined = index == selected || response.has_focus();
+                        let stroke = if outlined {
+                            Stroke::new(1.6, accent())
+                        } else {
+                            modal_outline_stroke(dark)
+                        };
+                        ui.painter().rect(
+                            rect,
+                            7.0,
+                            surface_fill(dark),
+                            stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                        paint_settings_palette_color(
+                            ui,
+                            rect,
+                            entry,
+                            4.5 * scale,
+                            5.0,
+                            Stroke::NONE,
+                            8.0 * scale,
+                        );
+                        settings_palette_accessible_response(&response, entry);
+                        if response.clicked() {
+                            picked = Some(index);
+                        }
+                    }
+                });
+            }
+            picked
+        },
+    )
+    .flatten();
+    if picked.is_some() {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    picked
+}
+
+fn settings_palette_accessible_response(response: &egui::Response, entry: &SettingsPaletteOption) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &entry.label));
+    response
+        .clone()
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(&entry.label);
+}
+
+fn paint_settings_palette_color(
+    ui: &Ui,
+    rect: Rect,
+    entry: &SettingsPaletteOption,
+    inset: f32,
+    radius: f32,
+    stroke: Stroke,
+    mark_inset: f32,
+) {
+    ui.painter().rect(
+        rect.shrink(inset),
+        radius,
+        entry.color,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    if entry.off {
+        ui.painter().line_segment(
+            [
+                rect.left_top() + Vec2::splat(mark_inset),
+                rect.right_bottom() - Vec2::splat(mark_inset),
+            ],
+            Stroke::new(1.2, muted_text(ui.visuals().dark_mode)),
+        );
+    }
+}
+
 /// Keep a hover submenu open while the pointer crosses the small gap between menus.
 pub fn pointer_over_submenu_bridge(
     pointer: Option<egui::Pos2>,
@@ -155,6 +303,7 @@ pub fn paint_battery_icon(
     painter: &egui::Painter,
     center: egui::Pos2,
     percent: u8,
+    usb_powered: bool,
     color: Color32,
 ) {
     let body = egui::Rect::from_min_size(
@@ -173,6 +322,17 @@ pub fn paint_battery_icon(
         egui::pos2(body.right() + 2.0, center.y + 2.5),
     );
     painter.rect_filled(terminal, 1.0, color);
+
+    if usb_powered {
+        let x = body.center().x;
+        let y = center.y;
+        painter.add(egui::Shape::line(
+            vec![egui::pos2(x + 1.2, y - 2.8), egui::pos2(x - 1.4, y),
+                 egui::pos2(x + 1.4, y), egui::pos2(x - 1.2, y + 2.8)],
+            Stroke::new(1.0, color),
+        ));
+        return;
+    }
 
     let fill_bounds = body.shrink(2.0);
     let fill_width = fill_bounds.width() * f32::from(percent.min(100)) / 100.0;
