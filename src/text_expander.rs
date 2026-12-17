@@ -68,6 +68,14 @@ impl TextExpansionEngine {
         *self = Self::new(rules);
     }
 
+    /// Refresh a local engine without losing a partially typed shortcut when
+    /// a rule-file poll returns the same rules.
+    pub fn refresh_rules(&mut self, rules: Vec<TextExpansionRule>) {
+        if self.rules != rules {
+            self.set_rules(rules);
+        }
+    }
+
     pub fn reset(&mut self) {
         self.buffer.clear();
     }

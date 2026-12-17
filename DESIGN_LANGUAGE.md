@@ -91,6 +91,158 @@ Reuse shared dropdown dimensions, text-field padding, hover and focus states.
 Compact action buttons do not need to match dropdown widths; align their right
 edges on the same row grid. Keep page-level actions outside scrolling content.
 
+Key Overrides reads as one rule: slot and name, then one Key replacement row
+with standard keycaps in original → replacement order. Keep the row label the
+same before and after assignment; put guidance for each empty keycap on hover.
+Separate match conditions (layers, required
+and blocking modifiers) from output behavior. Show selected modifiers by side
+with the platform-specific GUI name; keep the full selection available on hover
+when the caption would overflow. Keep conditions visible and place timing and
+lifetime options under a closed-by-default disclosure. Opening that disclosure
+must not edit the rule or mark it for a device write.
+
+## About pages
+
+Put the installed version, update status and available actions first. About
+Entropy checks official releases only. About Device uses the keyboard's display
+name, shows battery levels only when reported, and keeps the layout backup
+reminder visible when a firmware download is offered. Show update results in
+plain language without exposing package filenames or network errors. Keep build
+identifiers, protocol information and other diagnostics under Details for
+support, closed on first use. Both pages use the standard settings list and
+fixed action bar.
+
+On Rynk Bluetooth keyboards that report both halves' battery levels, Layout
+and About Device use the same snapshot. Keep physical side placement even if
+only one level is available. Refresh once a minute while a battery view has
+focus, on reconnection, and on return if the snapshot was not just read. Use
+the firmware's side-mapped percentages when its role-based statuses cannot be
+assigned safely. Show USB power separately only where the firmware supplies a
+verified power signal for that half; it does not prove the cell is charging or full.
+
+## Guided settings
+
+A supported page can start in a guided view: a bounded, borderless column with
+a prominent step title and one readable explanation. Keep extra height around
+the composition, not between its elements. Leave the application chrome and
+standard keycap sizes unchanged. Share the same header bounds, type sizes, and
+text positions with feature tutorials: quiet context, headline, explanation.
+Keep the position in the flow as a text counter on the context line, without a
+separate progress bar. On guide steps, the same line includes the page name;
+tutorials keep the demo notice there. Center a single control
+directly on the page, without a plate or redundant label. A focused row in the guided editor
+uses the same center line as the tutorial key row, close to the instructions
+and independent of title or caption length. Compact layouts give wrapped
+instructions room without covering the control; multi-row steps retain their
+normal list layout and scrolling. In Key Overrides, show a quiet text summary
+below the replacement key only when both bindings are present. Do not add a
+duplicate interactive key or a decorative preview on the original-key step.
+The guided editor and feature tutorial use the same borderless two-row footer,
+anchored before content layout. Steps with up to two control rows and tutorials
+use the compact composition. Steps with three or more rows or a variable-length
+sequence extend to the shell's lower footer inset without moving the header,
+so more controls fit above the buttons. Center the Back and Forward pair as a group, with
+equal-sized buttons and a small gap. Keep Back neutral and reserve the accent
+for Forward. On the first step, keep Back visible but disabled. Next, Done and
+Start setup use the same size. Explain what can stay blank or unchanged in the
+subtitle, not in a separate badge or a longer button caption.
+Put quiet links on the lower row: Show all settings and Show tutorial in the
+guide, Replay and (when available) Skip in the tutorial. The Macro tutorial
+keeps Run example beside the result instead.
+In the full feature editor, use the expanded footer's button height and
+button-to-link spacing. Pin the editor's own actions and the centered
+Step by step and Show tutorial links together, independent of list height.
+The links do not scroll, change bindings, or reset the selected slot or guide step.
+The body ends above the footer and may scroll independently. Optional steps
+keep their current values on Next. Multi-control steps use the existing bounded settings list. The full view is
+always reachable and can return to the same step. Keep step and view state
+transient; a single App Settings preference controls whether to start guided.
+Both views use the same editor, picker, undo and save path. Navigation is
+read-only, and Done opens the full view rather than applying a second draft.
+Update the text counter immediately. Begin the new headline near the end of
+the old one's fade, then reveal its explanation. Only decorative pixels move;
+outgoing copy has no hit area or accessibility node. Keep navigation immediately
+responsive. After assigning a key, show its new legend with the normal keycap
+border. Next updates its enabled state without a pulse or outline. A slot change
+can still use a short local halo (static with reduced motion); it does not indicate
+a confirmed firmware write. Reduced motion skips the step transition.
+Macro, Tap Dance, Combo, Key Overrides, Alt Repeat, Autolayer and Text Expander
+share the guided editor system. A guide selects the visible controls of the
+normal editor; it does not own a second draft, assign sample bindings, or save
+just because a step was opened. In full lists of named keyboard actions, put
+Name and Description in the first group. Keep metadata optional in the guide.
+Use the common description field and hover-note formatter. Resolve Macro and
+Tap Dance by exact resource slot, not by painted legend. Show conditional notes
+on related Combo inputs, enabled Override triggers on the displayed layer, and
+Alt Repeat activation bindings, never on a rule’s output key. In the Macro sequence guide, place the same Add step row
+below the sequence, outside its scrollable list. A new Tap, Press or Release
+opens the key picker; no default binding is assigned just by opening it.
+
+## Interface tour
+
+Teach the first useful tasks instead of listing regions: select a keyboard,
+assign Esc to the sample Caps Lock, switch and name layers, find the native
+layout backup command, and choose a follow-up lesson. Use the normal picker
+with an isolated, disposable result; never send it to the live layout editor.
+Highlight the export item in the real menu with its actions disabled. Link to
+existing read-only lessons by capability. Preserve the existing first-run
+marker so the updated tour does not reopen for people who already saw it.
+
+## Feature tutorials
+
+Tutorials are a separate read-only presentation linked to the same feature
+identity as its editor. After the first-run interface tour, a fresh profile can get a short, skippable
+keyboard demonstration on the first supported visit to an action editor. Do
+not interrupt existing profiles after an update or repeat a shown tutorial on
+reconnect, restart or re-entry. Keep the demo inside the settings shell and
+leave editors, bindings and device writes untouched. Use a shared read-only tutorial frame with a variable-length scene sequence.
+For compact keyboard demonstrations, draw a
+row of square keycaps at the guided editor's size, with Layout's legends. Draw
+only the participating keys. Put the result below the row and reveal it in
+order when it represents a sequence. Teach all four Tap Dance gestures and
+teach Macro with independent recipes in standard settings sections. Show the
+assignable macro action itself (M0, M1, M2) on a read-only keycap and tell users
+to assign it to a key of their choice in Layout. Do not prescribe a physical
+key. Keep the editor's numbered Action sequence and label the result by macro,
+not by a keypress. Scroll only the sequence when needed. Pin the assignment
+and result, with Run example beside the result and navigation
+outside the body. The playback follows the current step in the sequence. Use
+the same row and keycap components without edit controls. The recipes fill a
+draft without sending it, insert a snippet and visibly move the caret without
+changing the text, and select the digits of an order number. In the last
+example, hold Shift across three Left steps and retain the selection after
+releasing Shift. Use the same text selection styling as an editor; never send
+real input.
+Preserve the sequence and completed result at rest.
+For host features, show a simulated app-to-layout change or trigger-to-text
+replacement; never switch a real app or type into another window. Change a legend in place only
+when a single key takes on a different action, as in Key Overrides and Tap Dance.
+In Key Overrides, Shift appears to the left of the centered Backspace and stays
+visibly held while that key changes to Delete and in the final frame.
+Keep the demo notice visible from the start and highlight the example presses in order.
+Hold the result until the user moves on or uses the fixed replay action.
+Reduced motion shows the complete example immediately. Existing guide opt-out bypasses these
+introductions too. The guided footer can explicitly replay the feature tutorial
+on any profile; return to the same guide step without updating onboarding flags.
+
+## Text Expander
+
+Start the full list and the guide with replacement rules. Add rule opens the
+same focused rule editor in either mode. Then offer an in-app field that
+uses the current rules without saving the sample or sending input elsewhere.
+Keep its editable background stable during hover and focus. On Linux the
+practice field uses direct keyboard input so system expansion cannot intercept
+the shortcut before the local engine receives it; other fields keep normal IME.
+Follow with platform setup when available and optional exclusions. Keep the
+global enable switch in the full editor, not on its own guide step.
+
+## Autolayer
+
+Start with the application-to-layout mapping in both views. Group automatic
+switching and fallback together, then show runtime status and optional app
+categories. Demonstrate the focused app, matching rule, and keyboard layout
+as separate changing values, without switching the real app or keyboard.
+
 ## Ordered action editors
 
 Macro properties and the action sequence are separate, quiet groups inside the
@@ -105,11 +257,14 @@ not pull its delete button left; show its localized time unit beside the value.
 Keep key selection, text editing, warnings and raw-byte preservation on their
 existing owners, not new persistence paths.
 
-A value slot is not a mandate to stretch every widget. Macro key choices use
-`modern_keycap_button` with the standard 54-point square and two-level legend
-renderer, as in Combo and Tap Dance. Use the existing 62-point keycap-row viewport
-so the key retains vertical breathing room; the value slot must not clip it to a
-32-point generic-button height. Right-align compact keycaps and the complete
+A value slot is not a mandate to stretch every widget. Use `modern_keycap_button`
+for assigned-key fields in Macro, Tap Dance, Combo, Key Overrides and Alt Repeat.
+The shared component owns the 54-point square and two-level legend renderer;
+use `ResponsiveMetrics::settings_keycap_size` to reserve its width and
+`settings_keycap_row_height` for the enclosing 62-point row. An unset binding
+uses the same blank keycap, with an assignment hint available on hover where
+provided. The physical Layout and picker grids keep their own geometry.
+In Macro, right-align compact keycaps and the complete
 number-plus-unit duration group inside the value slot through
 `settings_value_control`; their right edge matches the Text preview's end,
 before the separate fixed toolbar. Keep group contents left-to-right and measure
@@ -179,6 +334,11 @@ The shared named-key metadata catalog defines membership; grid layouts and
 curated captions are presentation overrides, not independent available-key lists.
 Every admitted named action must remain reachable in a visible category and
 search, including additional keyboard usages outside the physical Basic grid.
+In standalone feature editors, the first picker tab shows the device's current
+layout and selected layer. Read the actual bindings (including inherited ones)
+without editing the layout. Dim empty or inadmissible keys, preserve native
+payloads, and route selection through the same assignment dispatcher. The
+regular catalog and search remain available; the board is not another catalog.
 Generate modifier families from all nonempty protocol masks and both sides;
 reuse that generator for Mod+Key, Mod-Tap, One-Shot and Layer+Mod. Keep one
 domain-owned layer-operation inventory and layer-field encoder, with dynamic
@@ -210,6 +370,11 @@ undo from the application's global undo; explanations must match the existing
 history scope. Shared keyboard memory is read-only status beside the slot's
 properties, not an editable field or a per-slot capacity claim.
 
+The macro clipboard stays in Entropy for the current app session, including
+across keyboard changes. Paste replaces only the selected destination slot and
+uses its own Undo history. Check destination support and shared storage before
+replacing a slot; refuse device-local or opaque steps that cannot transfer safely.
+
 ## Controls
 
 ### Dropdowns
@@ -237,6 +402,8 @@ SM62's Half, Default mode, standby delay, Layout, layout duration and display ti
 ### Colors
 
 Use the shared palette functions in `src/ui_style.rs`, including `surface_fill`, `hover_fill`, `border_color`, `muted_text` and `modal_outline_stroke`. Preserve both light and dark themes. Do not replace these owners with copied RGB values in a page.
+
+Bluetooth profile LEDs and Layer LEDs share the compact swatch and palette grid. Keep color names in tooltips and accessible labels. For Bluetooth, use the device's exact option list and order; fall back to the text selector if an option has no known color sample.
 
 ## Hover explanations and copy
 

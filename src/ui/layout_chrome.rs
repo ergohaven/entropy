@@ -88,6 +88,8 @@ impl EntropyApp {
                 return true;
             }
 
+            self.observe_feature_editor(ctx);
+            self.tour_state.feature = None;
             crate::ui_style::allocate_ui_at_rect(ui, chrome_rect, |ui| {
                 ui.set_opacity(chrome_opacity);
                 if chrome_opacity <= 0.96 {

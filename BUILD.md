@@ -1,20 +1,45 @@
-# Building and packaging Entropy on Linux
+# Building and packaging Entropy
 
-Linux packaging is driven by [go-task](https://taskfile.dev). `task` with no
-arguments lists every target with its description; this document explains what
-they do and when to reach for each one.
+For prebuilt downloads, see the [installation guide](docs/installation.md).
 
-Windows and macOS builds are still the plain `cargo` invocations described in
-[README > Development](README.md#development).
+## Local development
+
+Install the Rust toolchain pinned in this repository. On Linux, see
+[Prerequisites](#prerequisites) or run `task prepare` to install the native build
+and packaging dependencies. Then, from the repository root:
+
+```sh
+cargo run
+cargo build --release
+```
+
+If you use Nix, `nix develop` opens a shell with the toolchain and native dependencies.
+
+## macOS and Windows builds
+
+To build a macOS app bundle and DMG on macOS:
+
+```sh
+scripts/build_macos_app.sh
+```
+
+To build a Windows release binary from Linux with the GNU target:
+
+```sh
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+For Linux packages and AppImages, use [go-task](https://taskfile.dev). Run `task`
+without arguments to list the available targets.
 
 ## GitHub test builds and releases
 
 For test artifacts, run **Actions → Build → Run workflow** on the branch to test.
-Leave **platform** set to `all` to build Linux AppImages for x86_64 and aarch64,
-Windows executable, and macOS application ZIPs for Apple Silicon and Intel in
-parallel. To build just one platform, select `linux` (x86_64), `linux-aarch64`,
-`windows`, `macos-arm64` (Apple Silicon), or `macos-x86_64` (Intel). Only the
-selected platform's artifact is produced.
+Leave **platform** set to `all` to build the Linux x86_64 AppImage, Windows
+executable, and macOS application ZIPs for Apple Silicon and Intel in parallel.
+To test Linux ARM64, select `linux-aarch64` explicitly. The `linux`, `windows`,
+`macos-arm64`, and `macos-x86_64` options build only their selected platform.
+Linux ARM64 is still required for release preparation.
 The workflow uses the existing native packagers,
 without Nix, Docker, distribution-package builds or full test suites. The files
 appear in that run's Artifacts; this does not create a tag or a GitHub release.
@@ -44,7 +69,7 @@ their existing checks. The separate opted-in signing-test branch is unchanged.
 The successful run retains a **release-candidate** artifact for 14 days. Repeating
 preparation for the same commit reuses an available qualified candidate instead
 of rerunning the matrix; the new run summary links to the original artifact. It binds
-the exact commit, tree, version, qualification proofs, signing evidence and seven
+the exact commit, tree, version, qualification proofs, signing evidence and eleven
 public binaries plus their checksum file. Nothing is published during preparation.
 
 To publish, create and push the intended annotated `v0.*` tag at that candidate's

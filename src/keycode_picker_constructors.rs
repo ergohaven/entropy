@@ -48,21 +48,20 @@ pub(super) fn modifier_short_names(bits: u16, gui: &str) -> String {
         .collect::<Vec<_>>().join("+")
 }
 
-/// One-shot captions retain the existing compact component convention.
-pub(super) fn one_shot_modifier_label(bits: u16, gui: &str) -> String {
+/// Shared keycap captions for Mod+Key, Mod-Tap, LM and OSM. Full names
+/// remain in tooltips and search aliases; chords use compact C/S/A components.
+pub(super) fn modifier_caption(bits: u16, gui: &str) -> String {
     let bits = bits & 0x0F;
-    let name = match bits {
+    match bits {
         0x07 => "Meh".to_owned(),
         0x0F => "Hyper".to_owned(),
         _ if bits.count_ones() == 1 => modifier_names(bits, gui),
-        _ => primitive_modifiers(gui)
-            .into_iter()
-            .filter(|(bit, _, _, _)| bits & bit != 0)
-            .map(|(_, _, short, _)| short)
-            .collect::<Vec<_>>()
-            .join("+"),
-    };
-    format!("OSM\n{name}")
+        _ => modifier_short_names(bits, gui),
+    }
+}
+
+pub(super) fn one_shot_modifier_label(bits: u16, gui: &str) -> String {
+    format!("OSM\n{}", modifier_caption(bits, gui))
 }
 
 /// A paired row can be found by either side's human or protocol names. Reverse

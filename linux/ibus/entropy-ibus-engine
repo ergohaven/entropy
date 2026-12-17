@@ -16,7 +16,7 @@ try:
     import gi
 
     gi.require_version("IBus", "1.0")
-    from gi.repository import GLib, IBus
+    from gi.repository import Gio, GLib, IBus
 except Exception as exc:  # pragma: no cover - depends on distro packages
     print(
         "Entropy IBus backend requires python3-gi and gir1.2-ibus-1.0: "
@@ -474,11 +474,83 @@ class TextExpansionEngine:
         return not _is_word_char(self.buffer[-len(trigger) - 1])
 
 
+def _uses_gnome_exclusions():
+    # A daemon activated by D-Bus may not inherit the desktop variables.
+    # In that case the saved GNOME entries and the running Shell service decide.
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").lower().split(":")
+    session = os.environ.get("XDG_SESSION_TYPE", "").lower()
+    return (not any(desktop) or any(item in ("gnome", "ubuntu") for item in desktop)) and session != "x11"
+
+
+class GnomeExclusionForeground:
+    NAME = "org.ergohaven.Entropy.Foreground1"
+    PATH = "/org/ergohaven/Entropy/Foreground1"
+
+    def __init__(self, reset_buffer):
+        self.application = None
+        self._reset_buffer = reset_buffer
+        self._revision = 0
+        self._proxy = None
+        Gio.DBusProxy.new_for_bus(
+            Gio.BusType.SESSION,
+            Gio.DBusProxyFlags.DO_NOT_AUTO_START | Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES,
+            None, self.NAME, self.PATH, self.NAME, None, self._proxy_ready,
+        )
+
+    def _proxy_ready(self, _source, result):
+        try:
+            self._proxy = Gio.DBusProxy.new_for_bus_finish(result)
+        except GLib.Error:
+            return
+        self._proxy.connect("notify::g-name-owner", self._owner_changed)
+        self._proxy.connect("g-signal", self._signal)
+        self.refresh()
+
+    def _owner_changed(self, _proxy, _property):
+        self.refresh()
+
+    def refresh(self):
+        self.invalidate()
+        proxy = self._proxy
+        if proxy is not None and proxy.get_name_owner() is not None:
+            # Never block the IBus key callback on a call back into Shell.
+            proxy.call("GetActiveApplicationKey", None, Gio.DBusCallFlags.NO_AUTO_START, 500, None,
+                       self._snapshot_ready, self._revision)
+
+    def invalidate(self):
+        self._revision += 1
+        self._replace_application(None)
+
+    def _snapshot_ready(self, proxy, result, revision):
+        try:
+            payload = proxy.call_finish(result)
+        except GLib.Error:
+            return
+        if revision == self._revision:
+            self._apply_payload(payload)
+
+    def _signal(self, proxy, sender, name, payload):
+        if name == "ActiveApplicationKeyChanged" and sender == proxy.get_name_owner():
+            self._revision += 1
+            self._apply_payload(payload)
+
+    def _apply_payload(self, payload):
+        key = payload.unpack()[0] if payload.get_type_string() == "(s)" else ""
+        self._replace_application(key or None)
+
+    def _replace_application(self, application):
+        if self.application != application:
+            self._reset_buffer()
+            self.application = application
+
+
 class TextExpanderRuntime:
     def __init__(self):
         self.enabled = False
         self.engine = TextExpansionEngine()
         self._signature = None
+        self._excluded_apps = set()
+        self._foreground = None
 
     def reload_if_needed(self):
         paths = [_app_settings_path(), _rules_path()]
@@ -495,11 +567,21 @@ class TextExpanderRuntime:
         self._load(settings)
 
     def _load(self, settings):
+        self._excluded_apps.clear()
         if not isinstance(settings, dict):
             self.enabled = False
             self.engine.set_rules([])
             return
         self.enabled = bool(settings.get("text_expander_enabled", False))
+        blacklist = settings.get("text_expander_app_blacklist", "")
+        if self.enabled and _uses_gnome_exclusions() and isinstance(blacklist, str):
+            self._excluded_apps = {
+                entry.strip().lower()
+                for entry in blacklist.replace(";", ",").replace("\n", ",").split(",")
+                if entry.strip().lower().startswith("gnome:")
+            }
+            if self._excluded_apps and self._foreground is None:
+                self._foreground = GnomeExclusionForeground(self.engine.reset)
         rules = []
         primary = _parse_rules_json(_read_json_file(_rules_path()))
         if primary:
@@ -520,7 +602,21 @@ class TextExpanderRuntime:
             return None
 
     def active(self):
-        return self.enabled and bool(self.engine.rules)
+        return (self.enabled and bool(self.engine.rules)
+                and (not self._excluded_apps or (
+                    self._foreground.application is not None
+                    and self._foreground.application not in self._excluded_apps)))
+
+    def focus_in(self):
+        self.reload_if_needed()
+        if self._excluded_apps:
+            self.engine.reset()
+            self._foreground.refresh()
+
+    def focus_out(self):
+        if self._excluded_apps:
+            self.engine.reset()
+            self._foreground.invalidate()
 
 
 SHARED_TEXT_EXPANDER_RUNTIME = TextExpanderRuntime()
@@ -537,10 +633,18 @@ class EntropyEngine(IBus.Engine):
     def do_focus_in_id(self, object_path, client):
         del object_path
         self._client = str(client or "").lower()
+        self.do_focus_in()
 
     def do_focus_out_id(self, object_path):
         del object_path
         self._client = ""
+        self.do_focus_out()
+
+    def do_focus_in(self):
+        self._text_expander.focus_in()
+
+    def do_focus_out(self):
+        self._text_expander.focus_out()
 
     def do_set_capabilities(self, caps):
         self._client_capabilities = int(caps)

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Platform to build
+        description: 'Platform to build (Linux ARM64 only when selected explicitly)'
         type: choice
         required: true
         default: all

@@ -743,8 +743,11 @@ impl GlowWinitRunning<'_> {
 
             // A hidden window is not painted, since nothing would be shown — unless someone
             // wants the pixels anyway, e.g. to screenshot an app that is in the background:
-            let is_visible = viewport.info.visible().unwrap_or(true)
-                || viewport
+            let is_visible = viewport_visible_for_rendering(
+                &viewport.info,
+                window.is_visible(),
+                viewport_id == ViewportId::ROOT && self.integration.initial_paint_pending(),
+            ) || viewport
                     .actions_requested
                     .iter()
                     .any(egui_winit::ActionRequested::wants_paint);
@@ -2018,7 +2021,11 @@ fn is_viewport_or_descendant_visible(
     let Some(viewport) = viewports.get(&viewport_id) else {
         return false;
     };
-    if viewport.info.visible().unwrap_or(true) {
+    if viewport_visible_for_rendering(
+        &viewport.info,
+        viewport.window.as_ref().and_then(|window| window.is_visible()),
+        false,
+    ) {
         return true;
     }
     viewports.values().any(|child| {
@@ -2321,9 +2328,87 @@ fn should_run_ui(mode: PassMode, is_visible: bool, visible_descendant: bool) -> 
     (mode == PassMode::Full || visible_descendant) && (is_visible || visible_descendant)
 }
 
+// ViewportInfo describes minimization/occlusion, not native hiding (e.g. SW_HIDE).
+// Unknown native visibility retains the existing fallback, including Wayland.
+fn viewport_visible_for_rendering(
+    info: &egui::ViewportInfo,
+    native_visible: Option<bool>,
+    initial_paint_pending: bool,
+) -> bool {
+    (initial_paint_pending || native_visible != Some(false)) && info.visible().unwrap_or(true)
+}
+
 #[cfg(test)]
 mod entropy_viewport_tests {
     use super::*;
+
+    #[test]
+    fn native_hidden_unminimized_window_does_not_run_ui() {
+        let info = egui::ViewportInfo {
+            minimized: Some(false),
+            occluded: None,
+            ..Default::default()
+        };
+        assert!(!viewport_visible_for_rendering(&info, Some(false), false));
+        assert!(!should_run_ui(
+            PassMode::Full,
+            viewport_visible_for_rendering(&info, Some(false), false),
+            false,
+        ));
+    }
+
+    #[test]
+    fn unknown_native_visibility_preserves_minimized_and_occluded_fallbacks() {
+        let mut info = egui::ViewportInfo::default();
+        assert!(viewport_visible_for_rendering(&info, None, false));
+        assert!(viewport_visible_for_rendering(&info, Some(true), false));
+        info.minimized = Some(true);
+        assert!(!viewport_visible_for_rendering(&info, None, false));
+        assert!(!viewport_visible_for_rendering(&info, Some(true), false));
+        info.minimized = Some(false);
+        info.occluded = Some(true);
+        assert!(!viewport_visible_for_rendering(&info, None, false));
+        assert!(!viewport_visible_for_rendering(&info, Some(true), false));
+    }
+
+    #[test]
+    fn native_hiding_preserves_restore_visible_children_and_explicit_paint() {
+        let info = egui::ViewportInfo {
+            minimized: Some(false),
+            occluded: Some(false),
+            ..Default::default()
+        };
+        let hidden = viewport_visible_for_rendering(&info, Some(false), false);
+        assert!(!hidden);
+        assert!(
+            viewport_visible_for_rendering(&info, Some(true), false),
+            "restoring must resume UI"
+        );
+        assert!(should_run_ui(PassMode::Full, hidden, true));
+        assert!(should_run_ui(PassMode::LogicOnly, hidden, true));
+        let requests = [egui_winit::ActionRequested::PaintWhileHidden];
+        let requested_paint = requests
+            .iter()
+            .any(egui_winit::ActionRequested::wants_paint);
+        assert!(should_run_ui(
+            PassMode::Full,
+            hidden || requested_paint,
+            false
+        ));
+        assert!(!egui_winit::ActionRequested::Copy.wants_paint());
+    }
+
+    #[test]
+    fn startup_hidden_until_first_paint_can_render_once_then_respects_hiding() {
+        let info = egui::ViewportInfo {
+            minimized: Some(false),
+            occluded: None,
+            ..Default::default()
+        };
+        assert!(viewport_visible_for_rendering(&info, Some(false), true));
+        assert!(!viewport_visible_for_rendering(&info, Some(false), false));
+        assert!(viewport_visible_for_rendering(&info, Some(true), false));
+    }
 
     #[test]
     fn visible_child_keeps_parent_ui_running_during_logic_pass() {

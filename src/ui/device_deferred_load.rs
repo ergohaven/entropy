@@ -1053,8 +1053,6 @@ impl EntropyApp {
                 self.combo_dirty = false;
                 self.combo_edit_revision = self.combo_edit_revision.wrapping_add(1);
                 self.combo_attempted_revision = None;
-                self.combo_names
-                    .resize(self.combo_entries.len(), String::new());
                 normalize_combo_colors(&mut self.combo_colors, self.combo_entries.len());
                 let highest_used = self
                     .combo_entries
@@ -1091,25 +1089,23 @@ impl EntropyApp {
             }
             DeferredLoadPayload::KeyOverrides(entries) => {
                 self.key_override_entries = entries;
-                let mut invalid_modifier_triggers = 0;
-                for entry in &mut self.key_override_entries {
+                self.key_override_pending_slots.clear();
+                for (slot, entry) in self.key_override_entries.iter_mut().enumerate() {
                     if entry.native.is_none() && matches!(entry.trigger, crate::keyboard::KeyBinding::Vial(0x00E0..=0x00E7)) && entry.options.enabled {
                         Self::normalize_key_override_entry(entry);
-                        invalid_modifier_triggers += 1;
+                        self.key_override_pending_slots.insert(slot, false);
                     }
                 }
-                self.key_override_names
-                    .resize(self.key_override_entries.len(), String::new());
                 self.key_override_visible_count = 1;
                 self.selected_key_override = 0;
-                self.key_override_dirty = invalid_modifier_triggers > 0;
-                if invalid_modifier_triggers > 0 {
+                self.key_override_dirty = !self.key_override_pending_slots.is_empty();
+                if self.key_override_dirty {
                     log::warn!(
-                        "Disabled {invalid_modifier_triggers} invalid Key Override modifier trigger(s)"
+                        "Disabled {} invalid Key Override modifier trigger(s)",
+                        self.key_override_pending_slots.len()
                     );
                 }
                 self.key_override_undo_stack.clear();
-                self.key_override_recovery_pending = false;
                 self.deferred_device_load.set_section_status(
                     DeferredLoadSection::KeyOverrides,
                     DeferredLoadStatus::Loaded,
@@ -1117,8 +1113,6 @@ impl EntropyApp {
             }
             DeferredLoadPayload::AltRepeat(entries) => {
                 self.alt_repeat_entries = entries;
-                self.alt_repeat_names
-                    .resize(self.alt_repeat_entries.len(), String::new());
                 self.alt_repeat_visible_count = if self.alt_repeat_entries.is_empty() {
                     1
                 } else {
@@ -1458,6 +1452,9 @@ impl EntropyApp {
         }
         if let Some(previous) = self.device_about_info.as_ref() {
             result.about_info.battery_halves = previous.battery_halves;
+            if let Some(battery) = result.about_info.battery_halves.as_mut() {
+                battery.usb_powered = [None; 2];
+            }
         }
     }
 

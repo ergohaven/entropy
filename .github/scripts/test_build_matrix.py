@@ -32,12 +32,14 @@ class BuildMatrixTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(SELECTOR), *args], cwd=ROOT,
                               env=dict(clean, **env), text=True, capture_output=True)
 
-    def test_default_and_explicit_all_emit_every_row(self):
+    def test_default_and_explicit_all_exclude_opt_in_linux_arm64(self):
+        normal = [row for row in EXPECTED if row['artifact'] != 'entropy-linux-aarch64']
+        self.assertEqual(len(normal), 4)
         for args in ((), ('--platform', 'all')):
             with self.subTest(args=args):
                 result = self.run_selector(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), {'include': EXPECTED})
+                self.assertEqual(json.loads(result.stdout), {'include': normal})
 
     def test_each_platform_emits_only_its_own_row(self):
         self.assertEqual(len(PLATFORMS), len(EXPECTED))

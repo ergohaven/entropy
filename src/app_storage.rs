@@ -867,6 +867,28 @@ pub(super) fn save_tap_dance_names(names: &[String], device_name: &str) {
     }
 }
 
+fn tap_dance_descriptions_path(device_name: &str) -> std::path::PathBuf {
+    tap_dance_names_path(device_name).with_file_name(format!(
+        "tap_dance_descriptions_{}.json",
+        device_id_slug(device_name)
+    ))
+}
+
+pub(super) fn load_tap_dance_descriptions(device_name: &str) -> Vec<String> {
+    std::fs::read(tap_dance_descriptions_path(device_name))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn save_tap_dance_descriptions(descriptions: &[String], device_name: &str) {
+    if let Ok(data) = serde_json::to_string(descriptions) {
+        if let Err(error) = std::fs::write(tap_dance_descriptions_path(device_name), data) {
+            log::warn!("save_tap_dance_descriptions failed: {error}");
+        }
+    }
+}
+
 pub(super) fn combo_names_path(device_name: &str) -> std::path::PathBuf {
     let dir = storage_config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -893,6 +915,128 @@ pub(super) fn save_combo_names(names: &[String], device_name: &str) {
             log::warn!("save_combo_names failed at {:?}: {e}", path);
         } else {
             log::info!("save_combo_names ok → {:?}", path);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash)]
+pub(super) enum RuleMetadataFeature {
+    Combo,
+    KeyOverride,
+    AltRepeat,
+}
+
+impl RuleMetadataFeature {
+    pub(super) fn action_slot(self, slot: usize) -> crate::action_description::ActionSlot {
+        use crate::action_description::ActionSlot;
+        match self {
+            Self::Combo => ActionSlot::Combo(slot),
+            Self::KeyOverride => ActionSlot::KeyOverride(slot),
+            Self::AltRepeat => ActionSlot::AltRepeat(slot),
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Combo => "combo",
+            Self::KeyOverride => "key_override",
+            Self::AltRepeat => "alt_repeat",
+        }
+    }
+}
+
+fn rule_descriptions_path(feature: RuleMetadataFeature, device_name: &str) -> std::path::PathBuf {
+    let slug = device_id_slug(device_name);
+    // Use the same device scope and directory as the legacy name files, but
+    // leave their on-disk format readable by older versions of Entropy.
+    layer_names_path(device_name).with_file_name(format!("{}_descriptions_{slug}.json", feature.prefix()))
+}
+
+pub(super) fn load_rule_descriptions(feature: RuleMetadataFeature, device_name: &str) -> Vec<String> {
+    std::fs::read(rule_descriptions_path(feature, device_name))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+impl EntropyApp {
+    pub(super) fn rule_metadata_value(
+        &self, feature: RuleMetadataFeature, slot: usize, description: bool,
+    ) -> &str {
+        let values = match (feature, description) {
+            (RuleMetadataFeature::Combo, false) => &self.combo_names,
+            (RuleMetadataFeature::Combo, true) => &self.combo_descriptions,
+            (RuleMetadataFeature::KeyOverride, false) => &self.key_override_names,
+            (RuleMetadataFeature::KeyOverride, true) => &self.key_override_descriptions,
+            (RuleMetadataFeature::AltRepeat, false) => &self.alt_repeat_names,
+            (RuleMetadataFeature::AltRepeat, true) => &self.alt_repeat_descriptions,
+        };
+        values.get(slot).map(String::as_str).unwrap_or_default()
+    }
+
+    pub(super) fn rule_metadata_undo(
+        &self, feature: RuleMetadataFeature, slot: usize, whole_slot: bool,
+    ) -> RuleMetadataUndo {
+        RuleMetadataUndo {
+            slot,
+            name: self.rule_metadata_value(feature, slot, false).to_owned(),
+            description: whole_slot.then(|| self.rule_metadata_value(feature, slot, true).to_owned()),
+        }
+    }
+
+    pub(super) fn rule_metadata_present(&self, feature: RuleMetadataFeature, slot: usize) -> bool {
+        !self.rule_metadata_value(feature, slot, false).is_empty()
+            || !self.rule_metadata_value(feature, slot, true).is_empty()
+    }
+
+    pub(super) fn clear_rule_metadata(&mut self, feature: RuleMetadataFeature, slot: usize) {
+        self.set_rule_metadata(feature, slot, false, String::new());
+        self.set_rule_metadata(feature, slot, true, String::new());
+    }
+
+    pub(super) fn restore_rule_metadata(&mut self, feature: RuleMetadataFeature, undo: Option<RuleMetadataUndo>) {
+        if let Some(undo) = undo {
+            self.set_rule_metadata(feature, undo.slot, false, undo.name);
+            if let Some(description) = undo.description {
+                self.set_rule_metadata(feature, undo.slot, true, description);
+            }
+        }
+    }
+
+    pub(super) fn set_rule_metadata(
+        &mut self, feature: RuleMetadataFeature, slot: usize, description: bool, value: String,
+    ) {
+        if self.rule_metadata_value(feature, slot, description) == value {
+            return;
+        }
+        let values = match (feature, description) {
+            (RuleMetadataFeature::Combo, false) => &mut self.combo_names,
+            (RuleMetadataFeature::Combo, true) => &mut self.combo_descriptions,
+            (RuleMetadataFeature::KeyOverride, false) => &mut self.key_override_names,
+            (RuleMetadataFeature::KeyOverride, true) => &mut self.key_override_descriptions,
+            (RuleMetadataFeature::AltRepeat, false) => &mut self.alt_repeat_names,
+            (RuleMetadataFeature::AltRepeat, true) => &mut self.alt_repeat_descriptions,
+        };
+        if values.len() <= slot {
+            values.resize(slot + 1, String::new());
+        }
+        values[slot] = value;
+        let device = &self.current_device_name;
+        if description {
+            let path = rule_descriptions_path(feature, device);
+            let saved = serde_json::to_vec(values)
+                .map_err(std::io::Error::other)
+                .and_then(|data| std::fs::write(&path, data));
+            if let Err(error) = saved {
+                log::warn!("Saving rule descriptions at {path:?} failed: {error}");
+                self.status_msg = error.to_string();
+            }
+        } else {
+            match feature {
+                RuleMetadataFeature::Combo => save_combo_names(values, device),
+                RuleMetadataFeature::KeyOverride => save_key_override_names(values, device),
+                RuleMetadataFeature::AltRepeat => save_alt_repeat_names(values, device),
+            }
         }
     }
 }
@@ -1066,14 +1210,6 @@ pub(super) fn macro_custom_name(macro_names: &[String], idx: usize) -> Option<St
 
 pub(super) fn macro_display_name(macro_names: &[String], idx: usize) -> String {
     macro_custom_name(macro_names, idx).unwrap_or_else(|| format!("M{}", idx))
-}
-
-pub(super) fn macro_description(macro_descriptions: &[String], idx: usize) -> Option<String> {
-    macro_descriptions
-        .get(idx)
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
 }
 
 pub(super) fn tap_dance_custom_name(tap_dance_names: &[String], idx: usize) -> Option<String> {

@@ -1,6 +1,6 @@
 # Entropy eframe patch
 
-This is the published `eframe` 0.37.0 crate with two native Glow integration patches.
+This is the published `eframe` 0.37.0 crate with three native Glow integration patches.
 
 ## X11 window identity
 
@@ -46,6 +46,21 @@ the egui context stay. X11 takes the same path.
 Child viewports close while the root is hidden, as their `ui` callbacks come from
 the root's `App::ui`. Windows, macOS, wgpu and web behavior are unchanged; all of
 it is under `cfg(target_os = "linux")`.
+
+## Native hidden-window visibility
+
+The Glow viewport owner combines native `Window::is_visible()` with egui's
+minimized/occluded metadata for the root and descendant visibility checks.
+Native hiding is not minimization: a Windows window hidden to the tray must run
+background logic rather than ordinary UI/paint passes. Unknown native visibility
+keeps the existing metadata fallback. The root's existing first-frame flag allows
+its intentional hidden-until-painted startup frame, without weakening later
+native hiding. Visible descendants and explicit screenshot
+or paint-while-hidden requests retain their existing exceptions. No background
+service, repaint cadence, input queue or renderer resource is disabled or cleared.
+The diagnostic Windows comparison showed no repeated Private Bytes growth during
+the tested seven-minute hidden interval, with normal redraw after restoration.
+Temporary memory observers are not part of this production patch.
 
 ## Dropped with 0.37
 

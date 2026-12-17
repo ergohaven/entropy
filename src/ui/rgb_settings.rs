@@ -1,29 +1,5 @@
 use super::*;
 
-#[derive(Clone, Copy)]
-struct RgbModalLayout {
-    content_width: f32,
-    top_padding: f32,
-    row_height: f32,
-    color_row_height: f32,
-}
-
-impl RgbModalLayout {
-    fn responsive(ui: &egui::Ui) -> Self {
-        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-        Self {
-            content_width: crate::ui_style::settings_page_list_width(ui),
-            top_padding: metrics.value(4.0),
-            row_height: metrics.settings_row_height(),
-            color_row_height: metrics.settings_row_height(),
-        }
-    }
-
-    fn modal_layout(self) -> crate::ui_style::ModalLayout {
-        crate::ui_style::ModalLayout::new(self.content_width).with_top_padding(self.top_padding)
-    }
-}
-
 fn rgb_effect_options(state: &RgbSettingsState) -> Vec<(u16, &'static str)> {
     match state.kind {
         RgbSupportKind::QmkRgblight => QMK_RGBLIGHT_EFFECTS.to_vec(),
@@ -247,7 +223,7 @@ impl EntropyApp {
                     return;
                 }
 
-                self.draw_rgb_editor_content(ui, dark, &RgbModalLayout::responsive(ui));
+                self.draw_rgb_editor_content(ui, dark);
             },
         );
     }
@@ -447,7 +423,7 @@ impl EntropyApp {
         }
     }
 
-    fn draw_rgb_editor_content(&mut self, ui: &mut egui::Ui, dark: bool, layout: &RgbModalLayout) {
+    fn draw_rgb_editor_content(&mut self, ui: &mut egui::Ui, dark: bool) {
         let options = rgb_effect_options(&self.rgb_settings);
         let mut enabled = self.rgb_settings.is_enabled();
         let mut selected_effect = self.rgb_settings.effect;
@@ -473,9 +449,18 @@ impl EntropyApp {
             a: 1.0,
         };
 
-        crate::ui_style::modal_content(ui, layout.modal_layout(), |ui| {
-            let content_width = layout.content_width;
-            let scale = (layout.row_height / 54.0).clamp(1.0, 1.12);
+        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+        ui.add_space(metrics.value(4.0));
+        let body = ui.available_rect_before_wrap();
+        let rect = egui::Rect::from_center_size(
+            body.center(),
+            egui::vec2(crate::ui_style::settings_page_list_width(ui), body.height()),
+        );
+        crate::ui_style::modal_scroll_content(ui, rect, "rgb_settings_body", |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let content_width = ui.available_width();
+            let row_height = metrics.settings_row_height();
+            let scale = (row_height / 54.0).clamp(1.0, 1.12);
             let rgb_value_width = 36.0 * scale;
             let rgb_slider_width = 160.0 * scale;
             let rgb_slider_size = egui::vec2(168.0 * scale, 24.0 * scale);
@@ -483,10 +468,19 @@ impl EntropyApp {
             let rgb_control_height = 32.0 * scale;
             let rgb_font_size = 12.5 * scale;
 
+            crate::ui_style::settings_list_group_heading(
+                ui,
+                content_width,
+                row_height,
+                crate::i18n::tr_catalog(
+                    self.app_settings.language,
+                    "device_sections.lighting_effect",
+                ),
+            );
             crate::ui_style::settings_list_row(
                 ui,
                 content_width,
-                layout.row_height,
+                row_height,
                 crate::i18n::tr_catalog(self.app_settings.language, "common.enable"),
                 true,
                 46.0 * scale,
@@ -514,7 +508,7 @@ impl EntropyApp {
             crate::ui_style::settings_list_row(
                 ui,
                 content_width,
-                layout.row_height,
+                row_height,
                 crate::i18n::tr_catalog(self.app_settings.language, "common.effect"),
                 true,
                 rgb_slider_size.x,
@@ -591,11 +585,20 @@ impl EntropyApp {
                 },
             );
 
+            crate::ui_style::settings_list_group_heading(
+                ui,
+                content_width,
+                row_height,
+                crate::i18n::tr_catalog(
+                    self.app_settings.language,
+                    "device_sections.lighting_appearance",
+                ),
+            );
             let color_enabled = rgb_effect_supports_color(self.rgb_settings.kind, selected_effect);
             crate::ui_style::settings_list_row(
                 ui,
                 content_width,
-                layout.color_row_height,
+                row_height,
                 crate::i18n::tr_catalog(self.app_settings.language, "common.color"),
                 color_enabled,
                 64.0 * scale,
@@ -685,7 +688,7 @@ impl EntropyApp {
             crate::ui_style::settings_list_row(
                 ui,
                 content_width,
-                layout.row_height,
+                row_height,
                 crate::i18n::tr_catalog(self.app_settings.language, "common.speed"),
                 speed_enabled,
                 rgb_control_width,
@@ -711,7 +714,7 @@ impl EntropyApp {
                         Stroke::new(1.0_f32, rgb_slider_fill);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_sized(
-                            [rgb_value_width, layout.row_height],
+                            [rgb_value_width, row_height],
                             egui::Label::new(
                                 RichText::new(format!("{}%", speed_percent as u8))
                                     .size(12.0 * scale)
@@ -742,7 +745,7 @@ impl EntropyApp {
             crate::ui_style::settings_list_row(
                 ui,
                 content_width,
-                layout.row_height,
+                row_height,
                 crate::i18n::tr_catalog(self.app_settings.language, "common.brightness"),
                 brightness_enabled,
                 rgb_control_width,
@@ -768,7 +771,7 @@ impl EntropyApp {
                         Stroke::new(1.0_f32, rgb_slider_fill);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_sized(
-                            [rgb_value_width, layout.row_height],
+                            [rgb_value_width, row_height],
                             egui::Label::new(
                                 RichText::new(format!("{}%", brightness_percent as u8))
                                     .size(12.0 * scale)

@@ -39,7 +39,7 @@ use pictogram_origin::LEGACY_NAME_LOOKUPS;
 use pictogram_origin::is_known_migrated_stock_pictogram;
 
 #[path = "action_admission.rs"]
-mod action_admission;
+pub(crate) mod action_admission;
 #[path = "app_init.rs"]
 mod app_init;
 #[path = "startup_device.rs"]
@@ -163,7 +163,7 @@ use layout_indicator_window::StickyLayoutViewportEventQueue;
 #[path = "ui/layout_options_settings.rs"]
 mod layout_options_settings_ui;
 #[path = "ui/layout_shared.rs"]
-mod layout_shared;
+pub(crate) mod layout_shared;
 use layout_shared::*;
 #[path = "ui/top_menu_icon_catalog.rs"]
 mod top_menu_icon_catalog;
@@ -211,6 +211,11 @@ mod qube_display_contract;
 mod mouse_keys_settings_ui;
 #[path = "ui/onboarding_tour.rs"]
 mod onboarding_tour;
+#[path = "ui/feature_editor_guide.rs"]
+mod feature_editor_guide;
+use feature_editor_guide::FeatureEditorGuideStep;
+#[path = "ui/feature_tutorial.rs"]
+mod feature_tutorial;
 #[path = "ui/qmk_settings_write_queue.rs"]
 mod qmk_settings_write_queue;
 use qmk_settings_write_queue::QmkSettingsWriteQueue;

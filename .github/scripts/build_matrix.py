@@ -4,7 +4,7 @@ import argparse
 import json
 import os
 
-# One inventory for all-platform and single-platform manual builds.
+# One inventory for default and explicitly selected manual builds.
 PLATFORMS = {
     'linux': dict(os='ubuntu-latest', kind='linux', artifact='entropy-linux',
                   binary='dist/test/*.AppImage', arch='x86_64'),
@@ -18,12 +18,19 @@ PLATFORMS = {
                         binary='dist/macos/*.app.zip', target='x86_64-apple-darwin'),
 }
 
+# Linux ARM64 remains available for targeted tests. The release workflow has
+# its own required ARM64 jobs and does not use this selector.
+OPT_IN_PLATFORMS = {'linux-aarch64'}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--platform', choices=('all', *PLATFORMS), default='all')
     args = parser.parse_args()
-    rows = list(PLATFORMS.values()) if args.platform == 'all' else [PLATFORMS[args.platform]]
+    if args.platform == 'all':
+        rows = [row for name, row in PLATFORMS.items() if name not in OPT_IN_PLATFORMS]
+    else:
+        rows = [PLATFORMS[args.platform]]
     matrix = json.dumps({'include': rows}, separators=(',', ':'))
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:

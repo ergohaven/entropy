@@ -53,6 +53,16 @@ Required distro packages are usually:
 - On match, swallows the last trigger key, removes the already typed trigger text through surrounding-text APIs in GUI clients, uses terminal erase bytes in terminal clients, and commits the replacement
 - Does not log keyboard input
 
+On GNOME Wayland, **Excluded applications** uses the existing Entropy GNOME
+integration (available in Autolayer) to list open applications and identify
+the active application. Update the integration through Autolayer if it does
+not provide application keys. Saved exclusions keep their existing keys; the
+Shell extension now produces them for both the picker and IBus. The installed
+IBus backend enforces saved exclusions
+even when the Entropy window is closed. If there are exclusions and GNOME
+cannot identify the current application, typing is passed through without
+expanding. This does not change other Linux desktops.
+
 ## Scope
 
 This is the Linux backend for Text Expander. Universal Symbols are implemented by supported RMK firmware and do not use IBus.
