@@ -1000,6 +1000,37 @@ mod tests {
     }
 
     #[test]
+    fn selected_keyboard_without_layout_shows_reconnecting_instead_of_fake_keys() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = EntropyApp::new_inert_for_test();
+        app.app_settings.language = crate::i18n::Language::English;
+        // A USB inventory refresh can retain the selected index before the
+        // full discovery pass has a chance to start the connection worker.
+        app.device_manager.replace_devices(vec![Device {
+            name: "Phenom".into(),
+            vendor_id: 0x1209,
+            product_id: 0x2327,
+            manufacturer: "Ergohaven".into(),
+            serial_number: "test".into(),
+            bus_type: "Usb".into(),
+            path: "test".into(),
+            instance_token: "test".into(),
+            firmware: FirmwareProtocol::Vial,
+        }]);
+        app.selected_device = Some(0);
+        assert!(app.layout.is_none());
+        assert!(matches!(app.connect_state, ConnectState::Idle));
+        assert!(app.status_msg.is_empty());
+
+        let texts = start_screen_texts(&mut app);
+        assert!(
+            texts.iter().any(|text| text == "Reconnecting keyboard…"),
+            "expected reconnect status, painted: {texts:?}",
+        );
+        assert!(!texts.iter().any(|text| text == "K0" || text == "K47"));
+    }
+
+    #[test]
     fn start_screen_hides_application_layouts_with_cached_offline_device() {
         let _storage = crate::app::app_storage::ScopedTempConfig::new();
         let mut app = EntropyApp::new_inert_for_test();
@@ -2613,9 +2644,13 @@ impl eframe::App for EntropyApp {
                 return;
             }
 
-            if is_loading {
+            let awaiting_layout = !is_loading && self.layout.is_none() && self.status_msg.is_empty();
+            if is_loading || awaiting_layout {
                 let rect = ui.max_rect();
-                let text = if self.status_msg.is_empty()
+                let text = if awaiting_layout {
+                    crate::i18n::tr_catalog(self.app_settings.language, "connection.reconnecting_keyboard")
+                        .to_owned()
+                } else if self.status_msg.is_empty()
                     || (self.bluetooth_reconnect_active() && self.layout.is_none())
                 {
                     crate::i18n::tr_catalog(
@@ -2695,8 +2730,6 @@ impl eframe::App for EntropyApp {
                     FontId::proportional(16.0),
                     Color32::GRAY,
                 );
-            } else {
-                self.draw_placeholder(ui);
             }
         });
 
