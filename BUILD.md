@@ -1,11 +1,36 @@
-# Building and packaging Entropy on Linux
+# Building and packaging Entropy
 
-Linux packaging is driven by [go-task](https://taskfile.dev). `task` with no
-arguments lists every target with its description; this document explains what
-they do and when to reach for each one.
+For prebuilt downloads, see the [installation guide](docs/installation.md).
 
-Windows and macOS builds are still the plain `cargo` invocations described in
-[README > Development](README.md#development).
+## Local development
+
+Install the Rust toolchain pinned in this repository. On Linux, see
+[Prerequisites](#prerequisites) or run `task prepare` to install the native build
+and packaging dependencies. Then, from the repository root:
+
+```sh
+cargo run
+cargo build --release
+```
+
+If you use Nix, `nix develop` opens a shell with the toolchain and native dependencies.
+
+## macOS and Windows builds
+
+To build a macOS app bundle and DMG on macOS:
+
+```sh
+scripts/build_macos_app.sh
+```
+
+To build a Windows release binary from Linux with the GNU target:
+
+```sh
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+For Linux packages and AppImages, use [go-task](https://taskfile.dev). Run `task`
+without arguments to list the available targets.
 
 ## GitHub test builds and releases
 
