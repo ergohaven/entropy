@@ -32,22 +32,23 @@ cargo build --release --target x86_64-pc-windows-gnu
 For Linux packages and AppImages, use [go-task](https://taskfile.dev). Run `task`
 without arguments to list the available targets.
 
-## GitHub test builds and releases
+## Local checks and GitHub releases
 
-For test artifacts, run **Actions → Build → Run workflow** on the branch to test.
-Leave **platform** set to `all` to build the Linux x86_64 AppImage, Windows
-executable, and macOS application ZIPs for Apple Silicon and Intel in parallel.
-To test Linux ARM64, select `linux-aarch64` explicitly. The `linux`, `windows`,
-`macos-arm64`, and `macos-x86_64` options build only their selected platform.
-Linux ARM64 is still required for release preparation.
-The workflow uses the existing native packagers,
-without Nix, Docker, distribution-package builds or full test suites. The files
-appear in that run's Artifacts; this does not create a tag or a GitHub release.
-These are native test builds, not the pinned Linux or stable-signed macOS release
-distributions.
+Branch pushes and pull requests do not start GitHub Actions. Build the change
+locally for the platform it affects and run its relevant tests before pushing or
+merging. For a Linux test AppImage, run `task linux:appimage`. For the local
+Windows and macOS build commands, see above. A native test artifact is not a
+substitute for the pinned Linux packages or stable-signed macOS DMGs.
 
-Pushes to `main` and pull requests to `main` or `rynk` run only the inexpensive
-workflow-contract checks. Artifact compilation remains a manual action.
+If you change release infrastructure, run the workflow contract tests locally:
+
+```sh
+python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+python3 scripts/test_macos_manual_workflow.py
+```
+
+An explicit release preparation run still qualifies both Linux architectures,
+Windows, and both macOS architectures on GitHub Actions.
 
 ### Prepare once, promote the same files
 

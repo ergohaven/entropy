@@ -73,78 +73,25 @@ def job(text, name):
 
 
 class EntropyCIContract(unittest.TestCase):
-    def test_build_preserves_direct_main_push_validation(self):
-        text = workflow('build.yml')
-        self.assertIn('push:\n    branches: [main]', text)
-        self.assertNotIn('disabled-auto-build', text)
-
-    def test_ordinary_build_only_dispatches_the_artifact_matrix(self):
-        text = workflow('build.yml')
-        self.assertRegex(text, r'(?m)^  pull_request:\n    branches: \[main, rynk\]$')
-        self.assertIn('  workflow_dispatch:', text)
-        self.assertNotIn('workflow_call:', text)
-        owner = job(text, 'build')
-        self.assertIn("if: github.event_name == 'workflow_dispatch'", owner)
-        self.assertIn('needs: plan', owner)
-        self.assertIn('matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}', owner)
-        for command in ('cargo test', 'cargo nextest', 'docker:', 'nix ', 'test_macos',
-                        'ci_policy.py', 'setup-task', 'secrets.'):
-            self.assertNotIn(command, owner)
-        self.assertNotIn('include:', owner)  # Inventory belongs to build_matrix.py.
-        self.assertIn('scripts/build_linux_appimage.sh "test-${GITHUB_SHA:0:8}"', owner)
-        self.assertIn('cargo build --release --locked --bin entropy', owner)
-        self.assertIn('TARGET="${{ matrix.target }}" scripts/build_macos_app.sh', owner)
-        self.assertIn('if-no-files-found: error', owner)
-        self.assertEqual(owner.count('cargo build'), 1)
-
-    def test_source_events_keep_only_cheap_workflow_checks(self):
-        text = workflow('build.yml')
-        self.assertEqual(set(re.findall(r'^  ([a-z-]+):$', text.split('jobs:\n')[1], re.M)),
-                         {'contracts', 'plan', 'build'})
-        owner = job(text, 'contracts')
-        self.assertIn("if: github.event_name != 'workflow_dispatch'", owner)
-        self.assertIn("python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v", owner)
-        for command in ('cargo ', 'nix ', 'docker:', 'ci_policy.py'):
-            self.assertNotIn(command, owner)
-
-    def test_manual_build_platform_choice_feeds_only_the_matrix_planner(self):
-        text = workflow('build.yml')
-        dispatch = text.split('  workflow_dispatch:\n', 1)[1].split('  push:', 1)[0]
-        self.assertIn('    inputs:\n      platform:\n', dispatch)
-        self.assertIn('        type: choice\n', dispatch)
-        self.assertIn('        default: all\n', dispatch)
-        self.assertIn('        required: true\n', dispatch)
-        self.assertEqual(re.findall(r'^          - (.+)$', dispatch, re.M),
-                         ['all', 'linux', 'linux-aarch64', 'windows', 'macos-arm64', 'macos-x86_64'])
-        plan = job(text, 'plan')
-        self.assertIn("if: github.event_name == 'workflow_dispatch'", plan)
-        self.assertIn('runs-on: ubuntu-latest', plan)
-        self.assertIn('matrix: ${{ steps.select.outputs.matrix }}', plan)
-        self.assertIn('persist-credentials: false', plan)
-        self.assertIn('      - id: select\n', plan)
-        self.assertIn("BUILD_PLATFORM: ${{ inputs.platform || 'all' }}", plan)
-        self.assertIn('run: python3 .github/scripts/build_matrix.py --platform "$BUILD_PLATFORM"', plan)
-        for command in ('cargo ', 'nix ', 'docker:', 'ci_policy.py', 'secrets.', 'unittest'):
-            self.assertNotIn(command, plan)
-        self.assertEqual(text.count('inputs.platform'), 1)
-
-    def test_manual_build_and_source_contract_steps_are_preserved_byte_for_byte(self):
-        # Frozen from c9ba31be8be144af2b718e7ac47c179079a065e5 before platform selection.
-        import hashlib
-        text = workflow('build.yml')
-        steps = job(text, 'build').split('    steps:\n', 1)[1]
-        # Reverse only the AppImage name gaining the matrix architecture
-        # (x86_64 or aarch64); every other byte stays frozen.
-        per_arch = '"dist/test/entropy-test-${GITHUB_SHA:0:8}-${{ matrix.arch }}.AppImage"'
-        self.assertEqual(steps.count(per_arch), 1)
-        steps = steps.replace(per_arch, '"dist/test/entropy-test-${GITHUB_SHA:0:8}-x86_64.AppImage"', 1)
-        self.assertEqual(hashlib.sha256(steps.encode()).hexdigest(),
-                         'f8db7c15d11f240762a11c0674b0587407b250ceabf728fb7aab74c83080112d')
-        self.assertEqual(hashlib.sha256(job(text, 'contracts').encode()).hexdigest(),
-                         '62c3d1b6859471c6cf87a5de18da43614c10cbf2368b887f42a750bc7bdd6254')
+    def test_only_release_workflows_can_run_on_github(self):
+        root = ROOT / '.github/workflows'
+        self.assertEqual({p.name for p in root.iterdir() if p.suffix in ('.yml', '.yaml')},
+                         {'release.yml', 'release-validation.yml', 'nix.yml'})
+        text = workflow('release.yml')
+        events = re.search(r'^on:\n((?: +[^\n]*\n)+)', text, re.M)
+        if events is None:
+            self.fail('Missing release workflow triggers')
+        header = events.group(1)
+        self.assertEqual(re.findall(r'^  ([a-z_]+):', header, re.M),
+                         ['workflow_dispatch', 'push'])
+        # A tag promotes an existing candidate; a branch push must never enter
+        # Actions. Full release qualification requires an explicit dispatch.
+        self.assertEqual(header.split('  push:\n', 1)[1], "    tags:\n      - 'v0.*'\n")
+        self.assertIn("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.prepare_release == true",
+                      job(text, 'plan'))
 
     def test_source_contract_checkout_keeps_full_history_without_credentials(self):
-        for filename, name in (('build.yml', 'contracts'), ('release-validation.yml', 'plan'), ('nix.yml', 'plan')):
+        for filename, name in (('release-validation.yml', 'plan'), ('nix.yml', 'plan')):
             with self.subTest(workflow=filename, job=name):
                 owner = job(workflow(filename), name)
                 checkout = re.search(r'      - uses: actions/checkout@[^\n]+\n(.*?)(?=      - |\Z)', owner, re.S)
@@ -306,7 +253,7 @@ class EntropyCIContract(unittest.TestCase):
         self.assertIn('ci-proof-nix-${{ github.run_id }}-${{ github.run_attempt }}', owner)
 
     def test_only_same_event_and_ref_are_cancelled(self):
-        for name in ('build.yml', 'release-validation.yml', 'nix.yml'):
+        for name in ('release-validation.yml', 'nix.yml'):
             with self.subTest(workflow=name):
                 text = workflow(name)
                 self.assertIn('github.event_name', text)
