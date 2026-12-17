@@ -115,7 +115,7 @@ class EntropyCIContract(unittest.TestCase):
         self.assertIn('        default: all\n', dispatch)
         self.assertIn('        required: true\n', dispatch)
         self.assertEqual(re.findall(r'^          - (.+)$', dispatch, re.M),
-                         ['all', 'linux', 'windows', 'macos-arm64', 'macos-x86_64'])
+                         ['all', 'linux', 'linux-aarch64', 'windows', 'macos-arm64', 'macos-x86_64'])
         plan = job(text, 'plan')
         self.assertIn("if: github.event_name == 'workflow_dispatch'", plan)
         self.assertIn('runs-on: ubuntu-latest', plan)
@@ -133,6 +133,11 @@ class EntropyCIContract(unittest.TestCase):
         import hashlib
         text = workflow('build.yml')
         steps = job(text, 'build').split('    steps:\n', 1)[1]
+        # Reverse only the AppImage name gaining the matrix architecture
+        # (x86_64 or aarch64); every other byte stays frozen.
+        per_arch = '"dist/test/entropy-test-${GITHUB_SHA:0:8}-${{ matrix.arch }}.AppImage"'
+        self.assertEqual(steps.count(per_arch), 1)
+        steps = steps.replace(per_arch, '"dist/test/entropy-test-${GITHUB_SHA:0:8}-x86_64.AppImage"', 1)
         self.assertEqual(hashlib.sha256(steps.encode()).hexdigest(),
                          'f8db7c15d11f240762a11c0674b0587407b250ceabf728fb7aab74c83080112d')
         self.assertEqual(hashlib.sha256(job(text, 'contracts').encode()).hexdigest(),
@@ -195,12 +200,35 @@ class EntropyCIContract(unittest.TestCase):
 
     def test_build_gates_all_expensive_owners(self):
         text = workflow('release-validation.yml')
-        for name in ('build', 'container', 'packages'):
+        for name in ('build', 'container', 'packages', 'container-aarch64', 'packages-aarch64'):
             with self.subTest(job=name):
                 owner = job(text, name)
                 self.assertIn("needs.plan.outputs.run == 'true'", owner)
                 self.assertIn('needs:', owner)
         self.assertIn('needs: [plan, container]', job(text, 'packages'))
+        self.assertIn('needs: [plan, container-aarch64]', job(text, 'packages-aarch64'))
+
+    def test_linux_aarch64_mirrors_the_container_owner_on_native_arm(self):
+        text = workflow('release-validation.yml')
+        owner = job(text, 'container-aarch64')
+        self.assertIn('runs-on: ubuntu-24.04-arm', owner)
+        self.assertIn('run: task docker:repro', owner)
+        self.assertIn('cp target/repro/a/linux/* dist/linux/', owner)
+        self.assertIn('scripts/test_linux_packages.sh', owner)
+        self.assertIn('name: entropy-linux-packages-aarch64', owner)
+        self.assertIn('name: release-assets-ubuntu-24.04-arm', owner)
+        self.assertIn('scripts/verify_linux_appimage.py --arch aarch64 --artifact "dist/linux/entropy-v$(sh scripts/public_version.sh)-aarch64.AppImage"', owner)
+        self.assertIn('name: linux-release-startup-aarch64', owner)
+        # Same pinned packager as x86_64, never a host toolchain or credentials.
+        for forbidden in ('cargo build', 'rust-toolchain', 'Install Linux dependencies', 'secrets.MACOS', 'ERGOHAVEN_RELEASE_TOKEN'):
+            self.assertNotIn(forbidden, owner)
+        self.assertIn('cp dist/linux/*.pkg.tar.zst "dist/release/$prefix-aarch64.pkg.tar.zst"', owner)
+        self.assertLess(owner.index('task docker:repro'), owner.index('Stage qualified Linux aarch64 release artifacts'))
+        installer = job(text, 'packages-aarch64')
+        self.assertIn('runs-on: ubuntu-24.04-arm', installer)
+        self.assertIn('name: entropy-linux-packages-aarch64', installer)
+        self.assertIn('name: Clean-install on Debian, Fedora and Arch Linux ARM', installer)
+        self.assertIn('run: scripts/test_linux_install.sh', installer)
 
     def test_build_retains_platform_and_packaging_coverage(self):
         text = workflow('release-validation.yml')
@@ -251,13 +279,13 @@ class EntropyCIContract(unittest.TestCase):
 
     def test_build_proof_requires_complete_full_graph(self):
         owner = job(workflow('release-validation.yml'), 'complete')
-        self.assertIn('needs: [plan, build, container, packages]', owner)
+        self.assertIn('needs: [plan, build, container, packages, container-aarch64, packages-aarch64]', owner)
         self.assertIn('always()', owner)
         self.assertIn('toJSON(needs)', owner)
         self.assertIn("needs.plan.outputs.run == 'true'", owner)
         self.assertIn('ci_policy.py record --profile build', owner)
         self.assertIn('ci-proof-build-${{ github.run_id }}-${{ github.run_attempt }}', owner)
-        self.assertIn("('build', 'container', 'packages')", owner)
+        self.assertIn("('build', 'container', 'packages', 'container-aarch64', 'packages-aarch64')", owner)
 
     def test_nix_plan_and_both_systems_remain(self):
         text = workflow('nix.yml')
@@ -303,7 +331,7 @@ class EntropyCIContract(unittest.TestCase):
         return True
 
     def test_actual_completion_gates_reject_incomplete_or_failed_coverage(self):
-        for filename, names in [('release-validation.yml', ('build', 'container', 'packages')), ('nix.yml', ('flake',))]:
+        for filename, names in [('release-validation.yml', ('build', 'container', 'packages', 'container-aarch64', 'packages-aarch64')), ('nix.yml', ('flake',))]:
             code = self.completion_code(filename)
             good = dict.fromkeys(names, 'success')
             skipped = dict.fromkeys(names, 'skipped')
@@ -320,7 +348,7 @@ class EntropyCIContract(unittest.TestCase):
                         self.assertFalse(self.accepts(code, 'true', 'success', bad))
 
     def test_gate_assertions_detect_isolated_removal_of_failures(self):
-        for filename, names in [('release-validation.yml', ('build', 'container', 'packages')), ('nix.yml', ('flake',))]:
+        for filename, names in [('release-validation.yml', ('build', 'container', 'packages', 'container-aarch64', 'packages-aarch64')), ('nix.yml', ('flake',))]:
             code = self.completion_code(filename)
             mutant = re.sub(r'(?m)^(\s*)raise SystemExit\(.*\)$', r'\1pass', code)
             self.assertNotEqual(code, mutant)

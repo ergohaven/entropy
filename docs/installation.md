@@ -9,16 +9,22 @@
 Look for these filenames in the release assets
 (`VERSION` is the release number, for example `0.6`):
 
-- `entropy-vVERSION-x86_64.AppImage` — portable Linux app
-- `entropy-vVERSION-amd64.deb` — Debian/Ubuntu package
-- `entropy-vVERSION-x86_64.rpm` — Fedora/openSUSE package
-- `entropy-vVERSION-x86_64.pkg.tar.zst` — Arch package
+| Linux format | x86_64 | ARM64 |
+| --- | --- | --- |
+| Portable AppImage | `entropy-vVERSION-x86_64.AppImage` | `entropy-vVERSION-aarch64.AppImage` |
+| Debian/Ubuntu | `entropy-vVERSION-amd64.deb` | `entropy-vVERSION-arm64.deb` |
+| Fedora/openSUSE | `entropy-vVERSION-x86_64.rpm` | `entropy-vVERSION-aarch64.rpm` |
+| Arch / Arch Linux ARM | `entropy-vVERSION-x86_64.pkg.tar.zst` | `entropy-vVERSION-aarch64.pkg.tar.zst` |
+
+Windows and macOS downloads:
+
 - `entropy-vVERSION-windows-x86_64.exe`
 - `entropy-vVERSION-macos-arm64.dmg`
 - `entropy-vVERSION-macos-x86_64.dmg`
 
-Older releases may not include the Linux packages. Install packages with your
-system package manager; the in-app updater continues to select the AppImage.
+Older releases may not include all Linux formats or architectures. Install native
+packages with your system package manager. On Linux, the in-app updater selects
+the AppImage for your architecture.
 
 ## Windows
 
