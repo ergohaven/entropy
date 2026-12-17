@@ -21,8 +21,12 @@ through a reviewed pull request and the next application build.
 5. Remove the copied `[legacy]` section; it is only for migrating historical
    saved selections, not for naming new profiles
 6. Replace the key entries with the intended variant's displayed legends
-7. Describe the specific layout/OS variant and supply screenshots of App Settings,
-   the canvas, picker and number-row symbols in the pull request
+7. [Build and run Entropy](../BUILD.md#local-development). Select the family and
+   variant in App Settings, then check the keyboard view, picker and search,
+   Shift-number symbols, and image export. Check font coverage for the script
+8. Describe the specific layout/OS variant, link to the source for the key mapping,
+   and include screenshots of App Settings, the keyboard view, picker, and
+   number-row symbols in the pull request
 
 The build script discovers the TOML files automatically in stable ID order. No
 new Rust enum variant, UI option list or per-language renderer is needed. Include

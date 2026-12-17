@@ -1596,8 +1596,8 @@ impl EntropyApp {
             || title.eq_ignore_ascii_case("Encoders")
             || title.eq_ignore_ascii_case("Touchpad settings")
             || title.eq_ignore_ascii_case("Trackpad settings")
-            // Advertised Phenom Universal settings use their own QSIDs, never
-            // the packed module/layout-options word. Reuse typed GET/SET UI.
+            // Advertised Universal settings use their own QSIDs, never the
+            // packed module/layout-options word. Reuse typed GET/SET UI.
             || title.eq_ignore_ascii_case("Universal Symbols")
         {
             return true;

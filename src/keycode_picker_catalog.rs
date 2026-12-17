@@ -40,6 +40,7 @@ impl TabStyle {
 // the tests below verify that.
 pub(super) const fn tab_style(tab: KeycodeTab) -> TabStyle {
     match tab {
+        KeycodeTab::CurrentKeyboard => TabStyle::new("▦", [219, 180, 191], [134, 70, 96]),
         KeycodeTab::Basic => TabStyle::new("⌨", [150, 196, 235], [44, 104, 150]),
         KeycodeTab::Symbols => TabStyle::new("@", [232, 194, 130], [146, 96, 24]),
         KeycodeTab::UniversalSymbols => TabStyle::new("🌐", [140, 208, 178], [26, 118, 84]),

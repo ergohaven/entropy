@@ -20,6 +20,12 @@ pub(super) enum EncoderSettingsRow {
     Field(usize, usize),
 }
 
+#[derive(Clone, Copy)]
+enum EncoderPageRow {
+    Group(&'static str),
+    Setting(EncoderSettingsRow),
+}
+
 // The legacy file is model-wide. Keep it unchanged so every serial can
 // inherit the same default; the per-device marker makes imports one-shot.
 fn migrate_hidden_encoders(
@@ -413,11 +419,26 @@ impl EntropyApp {
                     return;
                 }
 
+                let mut page_rows: Vec<_> =
+                    rows.iter().copied().map(EncoderPageRow::Setting).collect();
+                if let Some(first_visibility) = rows
+                    .iter()
+                    .position(|row| matches!(row, EncoderSettingsRow::Visibility(..)))
+                {
+                    if first_visibility > 0 {
+                        page_rows.insert(
+                            first_visibility,
+                            EncoderPageRow::Group("device_sections.encoder_visibility"),
+                        );
+                        page_rows
+                            .insert(0, EncoderPageRow::Group("device_sections.encoder_behavior"));
+                    }
+                }
                 let list = allocate_adaptive_settings_list_viewport(
                     ui,
                     "encoder_settings",
                     metrics,
-                    rows.len(),
+                    page_rows.len(),
                     0.0,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
@@ -425,7 +446,19 @@ impl EntropyApp {
                     ui.set_min_size(list.content_rect.size());
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for row_idx in list.first_visible_row..list.last_visible_row {
-                        match rows[row_idx] {
+                        let row = match page_rows[row_idx] {
+                            EncoderPageRow::Group(key) => {
+                                crate::ui_style::settings_list_group_heading(
+                                    ui,
+                                    list.row_content_width,
+                                    list.row_height,
+                                    crate::i18n::tr_catalog(lang, key),
+                                );
+                                continue;
+                            }
+                            EncoderPageRow::Setting(row) => row,
+                        };
+                        match row {
                             EncoderSettingsRow::Visibility(encoder_idx, option_idx) => {
                                 self.draw_encoder_visibility_setting_row(
                                     ui,

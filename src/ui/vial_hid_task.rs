@@ -319,6 +319,10 @@ impl EntropyApp {
 #[cfg(not(target_arch = "wasm32"))]
 const BATTERY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 #[cfg(not(target_arch = "wasm32"))]
+const BATTERY_VIEW_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(not(target_arch = "wasm32"))]
+const BATTERY_VIEW_MIN_REFRESH_GAP: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(not(target_arch = "wasm32"))]
 const BATTERY_REFRESH_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 #[cfg(not(target_arch = "wasm32"))]
 const BATTERY_INCOMPLETE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
@@ -355,6 +359,7 @@ pub(super) enum VialHidOperation {
         remember_ever_pressed: bool,
     },
     BatteryRefresh,
+    BatteryStatusRefresh,
     KeyWrite {
         layer: usize,
         key_index: usize,
@@ -568,6 +573,11 @@ fn run_vial_hid_operation_with_progress(
             .get_switch_matrix(rows, cols)
             .map(VialHidOutcome::Matrix),
         VialHidOperation::BatteryRefresh => hid.get_battery_halves().map(VialHidOutcome::Battery),
+        VialHidOperation::BatteryStatusRefresh => hid
+            .as_rynk()
+            .ok_or_else(|| anyhow::anyhow!("Rynk battery status requires a Rynk connection"))?
+            .cached_split_battery()
+            .map(|battery| VialHidOutcome::Battery(Some(battery))),
         VialHidOperation::KeyWrite {
             layer,
             row,
@@ -732,7 +742,14 @@ impl EntropyApp {
             .device_about_info
             .as_ref()
             .filter(|info| info.supports_battery_halves)
-            .map(|_| std::time::Instant::now() + battery_refresh_delay(battery));
+            .map(|info| {
+                let delay = if info.battery_refresh_mode.is_view_driven() {
+                    BATTERY_VIEW_REFRESH_INTERVAL
+                } else {
+                    battery_refresh_delay(battery)
+                };
+                std::time::Instant::now() + delay
+            });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -740,27 +757,51 @@ impl EntropyApp {
         &mut self,
         ctx: &egui::Context,
         main_window_hidden_to_tray: bool,
+        battery_view_attended: bool,
     ) {
-        if main_window_hidden_to_tray
-            || self.bluetooth_reconnect_active()
-            || !self
-                .device_about_info
-                .as_ref()
-                .map(|info| info.supports_battery_halves)
-                .unwrap_or(false)
-        {
-            return;
-        }
-        let Some(next_refresh_at) = self.next_battery_refresh_at else {
+        let Some(info) = self.device_about_info.as_ref().filter(|info| info.supports_battery_halves)
+        else {
+            self.battery_view_visible = false;
             return;
         };
+        let mode = info.battery_refresh_mode;
+        let view_driven = mode.is_view_driven();
+        let reconnecting = self.bluetooth_reconnect_active();
+        let visible =
+            view_driven && !main_window_hidden_to_tray && !reconnecting && battery_view_attended;
+        let was_visible = std::mem::replace(&mut self.battery_view_visible, visible);
+        if main_window_hidden_to_tray || reconnecting || (view_driven && !visible) {
+            return;
+        }
         let now = std::time::Instant::now();
-        if now < next_refresh_at {
+        let Some(next_refresh_at) = self.next_battery_refresh_at else {
+            // A refresh in flight owns the next deadline.
+            return;
+        };
+        // On return, refresh promptly unless we just read (or tried to read)
+        // the battery. Brief tab/focus changes should not hammer the link.
+        let resume_window = BATTERY_VIEW_REFRESH_INTERVAL - BATTERY_VIEW_MIN_REFRESH_GAP;
+        let refresh_on_return = visible && !was_visible && next_refresh_at <= now + resume_window;
+        if now < next_refresh_at && !refresh_on_return {
             ctx.request_repaint_after(next_refresh_at.saturating_duration_since(now));
             return;
         }
+        if refresh_on_return {
+            self.next_battery_refresh_at = Some(now);
+        }
 
-        match self.start_vial_hid_operation(ctx, VialHidOperation::BatteryRefresh) {
+        if view_driven
+            && (self.hid_write_lifecycle_busy() || self.unlock_open || self.vial_unlock_polling)
+        {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            return;
+        }
+        let operation = match mode {
+            BatteryRefreshMode::RynkCached => VialHidOperation::BatteryStatusRefresh,
+            BatteryRefreshMode::RynkMapped => VialHidOperation::BatteryRefresh,
+            BatteryRefreshMode::Legacy => VialHidOperation::BatteryRefresh,
+        };
+        match self.start_vial_hid_operation(ctx, operation) {
             VialHidTaskStart::Started => {
                 self.next_battery_refresh_at = None;
             }
@@ -769,6 +810,7 @@ impl EntropyApp {
             }
             VialHidTaskStart::NoDevice => {
                 self.next_battery_refresh_at = Some(now + BATTERY_REFRESH_RETRY_INTERVAL);
+                ctx.request_repaint_after(BATTERY_REFRESH_RETRY_INTERVAL);
             }
         }
     }
@@ -1753,8 +1795,13 @@ impl EntropyApp {
                 );
             }
             VialHidOperation::Matrix { .. } => self.fail_matrix_tester_poll(error),
-            VialHidOperation::BatteryRefresh => {
+            VialHidOperation::BatteryRefresh | VialHidOperation::BatteryStatusRefresh => {
                 log::warn!("Battery refresh failed: {error}");
+                if matches!(operation, VialHidOperation::BatteryStatusRefresh) {
+                    if let Some(battery) = self.device_about_info.as_mut().and_then(|info| info.battery_halves.as_mut()) {
+                        battery.usb_powered = [None; 2];
+                    }
+                }
                 self.next_battery_refresh_at =
                     Some(std::time::Instant::now() + BATTERY_REFRESH_RETRY_INTERVAL);
             }
@@ -2763,6 +2810,7 @@ mod tests {
             battery_refresh_delay(Some(crate::hid::BatteryHalves {
                 left: Some(80),
                 right: Some(75),
+                ..Default::default()
             })),
             BATTERY_REFRESH_INTERVAL
         );
@@ -2770,6 +2818,7 @@ mod tests {
             battery_refresh_delay(Some(crate::hid::BatteryHalves {
                 left: Some(80),
                 right: None,
+                ..Default::default()
             })),
             BATTERY_INCOMPLETE_REFRESH_INTERVAL
         );

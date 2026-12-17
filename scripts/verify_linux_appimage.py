@@ -12,8 +12,13 @@ import subprocess
 import tempfile
 import time
 
+# ELF e_machine of the executable each public AppImage name promises.
+ELF_MACHINES = {'x86_64': 62, 'aarch64': 183}
 
-def verify(artifact, version, output, *, timeout=45):
+
+def verify(artifact, version, output, *, arch='x86_64', timeout=45):
+    if arch not in ELF_MACHINES:
+        raise ValueError('unsupported AppImage architecture')
     image = Path(artifact).resolve(strict=True)
     output = Path(output)
     if not re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', version):
@@ -30,14 +35,14 @@ def verify(artifact, version, output, *, timeout=45):
     if not os.access(app, os.X_OK) or not os.access(binary, os.X_OK):
         raise ValueError('AppRun or executable is not executable')
     header = binary.read_bytes()[:64]
-    if len(header) < 64 or header[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<H', header, 18)[0] != 62:
-        raise ValueError('expected ELF64 x86_64')
+    if len(header) < 64 or header[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<H', header, 18)[0] != ELF_MACHINES[arch]:
+        raise ValueError('expected ELF64 ' + arch)
     if re.findall(r'^X-AppImage-Version=(.+)$', desktop.read_text(), re.M) != [version]:
         raise ValueError('AppImage version mismatch')
     subprocess.run(['desktop-file-validate', str(desktop)], check=True, capture_output=True)
     receipt = dict(appimage_sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
                    executable_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
-                   version=version, architecture='x86_64', hardware_test=False)
+                   version=version, architecture=arch, hardware_test=False)
     with tempfile.TemporaryDirectory(prefix='entropy-release-smoke-', dir=os.environ.get('TMPDIR')) as private:
         env = {key: value for key, value in os.environ.items()
                if not any(word in key.upper() for word in ('TOKEN', 'PASSWORD', 'SECRET'))}
@@ -86,5 +91,6 @@ if __name__ == '__main__':
     parser.add_argument('--artifact', required=True, type=Path)
     parser.add_argument('--version', required=True)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--arch', choices=sorted(ELF_MACHINES), default='x86_64')
     args = parser.parse_args()
-    print(json.dumps(verify(args.artifact, args.version, args.output), indent=2))
+    print(json.dumps(verify(args.artifact, args.version, args.output, arch=args.arch), indent=2))

@@ -66,6 +66,8 @@ pub(crate) struct ApplicationDiscoverySnapshot {
     pub(crate) foreground: Option<DetectedApplication>,
     pub(crate) foreground_status: ForegroundStatus,
     pub(crate) available: Vec<DetectedApplication>,
+    #[cfg(target_os = "linux")]
+    pub(crate) gnome_exclusion_keys: Option<Vec<String>>,
     #[cfg(target_os = "macos")]
     pub(crate) text_expander_names: Vec<String>,
 }
@@ -73,6 +75,8 @@ pub(crate) struct ApplicationDiscoverySnapshot {
 #[derive(Default)]
 struct ApplicationScan {
     available: Vec<DetectedApplication>,
+    #[cfg(target_os = "linux")]
+    gnome_exclusion_keys: Option<Vec<String>>,
     #[cfg(target_os = "macos")]
     text_expander_names: Vec<String>,
 }
@@ -80,6 +84,8 @@ struct ApplicationScan {
 struct DiscoveryState {
     receiver: Option<mpsc::Receiver<ApplicationScan>>,
     available: Vec<DetectedApplication>,
+    #[cfg(target_os = "linux")]
+    gnome_exclusion_keys: Option<Vec<String>>,
     #[cfg(target_os = "macos")]
     text_expander_names: Vec<String>,
     next_scan: Instant,
@@ -364,6 +370,8 @@ pub(crate) fn application_discovery_snapshot() -> ApplicationDiscoverySnapshot {
         Mutex::new(DiscoveryState {
             receiver: None,
             available: Vec::new(),
+            #[cfg(target_os = "linux")]
+            gnome_exclusion_keys: None,
             #[cfg(target_os = "macos")]
             text_expander_names: Vec::new(),
             next_scan: Instant::now(),
@@ -378,6 +386,10 @@ pub(crate) fn application_discovery_snapshot() -> ApplicationDiscoverySnapshot {
             Ok(mut scan) => {
                 scan.available.retain(platform_application_is_user_facing);
                 state.available = scan.available;
+                #[cfg(target_os = "linux")]
+                {
+                    state.gnome_exclusion_keys = scan.gnome_exclusion_keys;
+                }
                 #[cfg(target_os = "macos")]
                 {
                     state.text_expander_names = scan.text_expander_names;
@@ -396,9 +408,9 @@ pub(crate) fn application_discovery_snapshot() -> ApplicationDiscoverySnapshot {
         if std::thread::Builder::new()
             .name("application-discovery".to_owned())
             .spawn(move || {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let scan = platform_available_apps();
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let scan = ApplicationScan {
                     available: platform_available_apps(),
                 };
@@ -424,6 +436,8 @@ pub(crate) fn application_discovery_snapshot() -> ApplicationDiscoverySnapshot {
         foreground: status.focused().cloned(),
         foreground_status: status,
         available: state.available.clone(),
+        #[cfg(target_os = "linux")]
+        gnome_exclusion_keys: state.gnome_exclusion_keys.clone(),
         #[cfg(target_os = "macos")]
         text_expander_names: state.text_expander_names.clone(),
     }
@@ -489,6 +503,45 @@ fn platform_application_is_user_facing(application: &DetectedApplication) -> boo
 #[cfg(not(target_os = "linux"))]
 fn platform_application_is_user_facing(_application: &DetectedApplication) -> bool {
     true
+}
+
+/// A presentation-only lookup: the saved GNOME key remains authoritative for
+/// IBus. Prefer the same running choices as Autolayer, then installed metadata
+/// for a saved exclusion whose window has closed.
+#[cfg(target_os = "linux")]
+pub(crate) fn gnome_exclusion_display_name<'a>(
+    key: &str,
+    running_choices: &'a [DetectedApplication],
+) -> Option<&'a str> {
+    let identity = key.strip_prefix("gnome:")?;
+    application_name_for_identity(identity, running_choices).or_else(|| {
+        let catalog = LINUX_APPLICATION_CATALOG.get()?;
+        application_name_for_identity(identity, &catalog.visible)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn application_name_for_identity<'a>(
+    identity: &str,
+    applications: &'a [DetectedApplication],
+) -> Option<&'a str> {
+    let mut best_score = 0;
+    let mut name = None;
+    for application in applications {
+        let score = crate::application_layouts::application_identity_match_score(
+            [identity],
+            std::iter::once(application.executable.as_str())
+                .chain(application.identities.iter().map(String::as_str)),
+        );
+        if score > best_score {
+            best_score = score;
+            name = Some(application.name());
+        } else if score != 0 && score == best_score && name != Some(application.name()) {
+            // Ambiguous aliases should not put another application's name here.
+            name = None;
+        }
+    }
+    name
 }
 
 pub(crate) fn refresh_application_discovery() {
@@ -759,6 +812,9 @@ const GNOME_EXTENSION_PATH: &str = "/org/ergohaven/Entropy/Foreground1";
 const GNOME_EXTENSION_INTERFACE: &str = "org.ergohaven.Entropy.Foreground1";
 #[cfg(target_os = "linux")]
 const GNOME_EXTENSION_PROTOCOL_VERSION: u32 = 4;
+// The keyed methods extend v4 without changing the existing methods or signals.
+#[cfg(target_os = "linux")]
+const GNOME_EXTENSION_PACKAGE_VERSION: u32 = 5;
 #[cfg(target_os = "linux")]
 static GNOME_SHELL_CONNECTION: OnceLock<zbus::blocking::Connection> = OnceLock::new();
 
@@ -919,9 +975,12 @@ fn gnome_shell_application(
 }
 
 #[cfg(target_os = "linux")]
-fn linux_gnome_wayland_applications() -> Vec<DetectedApplication> {
+type GnomeWindow = (String, String, String, u32);
+
+#[cfg(target_os = "linux")]
+fn linux_gnome_wayland_windows() -> (Vec<GnomeWindow>, Option<Vec<String>>) {
     let Ok(connection) = zbus::blocking::Connection::session() else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let Ok(proxy) = zbus::blocking::Proxy::new(
         &connection,
@@ -929,13 +988,35 @@ fn linux_gnome_wayland_applications() -> Vec<DetectedApplication> {
         GNOME_EXTENSION_PATH,
         GNOME_EXTENSION_INTERFACE,
     ) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    let Ok(windows) = proxy.call::<_, _, Vec<(String, String, String, u32)>>("GetOpenWindows", &())
-    else {
-        return Vec::new();
-    };
-    gnome_shell_applications_from_payload(windows)
+    match proxy.call::<_, _, Vec<(String, String, String, u32, String)>>(
+        "GetOpenWindowsWithKeys",
+        &(),
+    ) {
+        Ok(rows) => {
+            let mut keys: Vec<_> = rows
+                .iter()
+                .filter(|(_, _, _, pid, key)| *pid != std::process::id() && !key.is_empty())
+                .map(|(_, _, _, _, key)| key.clone())
+                .collect();
+            keys.sort_unstable();
+            keys.dedup();
+            let windows = rows
+                .into_iter()
+                .map(|(id, class, title, pid, _)| (id, class, title, pid))
+                .collect();
+            (windows, Some(keys))
+        }
+        Err(zbus::Error::MethodError(name, _, _))
+            if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" =>
+        {
+            // Older integrations can still supply the Autolayer list. Do not
+            // reconstruct Text Expander keys from the old payload.
+            (proxy.call("GetOpenWindows", &()).unwrap_or_default(), None)
+        }
+        Err(_) => (Vec::new(), None),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1038,11 +1119,13 @@ fn install_gnome_shell_integration_detailed() -> Result<GnomeIntegrationInstallR
         .output();
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("Cannot create GNOME integration directory: {error}"))?;
-    let extension = if major >= 45 {
+    let extension_entry = if major >= 45 {
         include_str!("../assets/gnome-shell-extension/extension-modern.js")
     } else {
         include_str!("../assets/gnome-shell-extension/extension-legacy.js")
     };
+    let application_key = include_str!("../assets/gnome-shell-extension/application-key.js");
+    let extension = format!("{extension_entry}\n{application_key}");
     std::fs::write(directory.join("extension.js"), extension)
         .map_err(|error| format!("Cannot install GNOME integration: {error}"))?;
     let metadata = gnome_extension_metadata(major);
@@ -1051,8 +1134,8 @@ fn install_gnome_shell_integration_detailed() -> Result<GnomeIntegrationInstallR
     std::fs::write(directory.join("metadata.json"), metadata)
         .map_err(|error| format!("Cannot install GNOME integration metadata: {error}"))?;
 
-    // Validate before enabling. The old installer wrote package version 2 but
-    // immediately required protocol 3, producing the reported false failure.
+    // Validate the installed package before enabling and check the actual
+    // D-Bus methods below; GNOME may still have the older code cached.
     verify_gnome_integration_files(&directory)?;
 
     let enabled_by_command = Command::new("gnome-extensions")
@@ -1091,7 +1174,7 @@ fn gnome_extension_metadata(major: u32) -> serde_json::Value {
         "uuid": GNOME_EXTENSION_UUID,
         "name": "Entropy application focus",
         "description": "Reports the focused GNOME window to Entropy without accessibility access",
-        "version": GNOME_EXTENSION_PROTOCOL_VERSION,
+        "version": GNOME_EXTENSION_PACKAGE_VERSION,
         "shell-version": [major.to_string()]
     })
 }
@@ -1124,9 +1207,9 @@ fn verify_gnome_integration_files(directory: &Path) -> Result<(), String> {
     if metadata_json
         .get("version")
         .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(GNOME_EXTENSION_PROTOCOL_VERSION))
+        != Some(u64::from(GNOME_EXTENSION_PACKAGE_VERSION))
     {
-        return Err("Installed GNOME integration has the wrong protocol version".to_owned());
+        return Err("Installed GNOME integration has the wrong package version".to_owned());
     }
     Ok(())
 }
@@ -1166,6 +1249,7 @@ fn gnome_extension_protocol_available() -> bool {
     proxy
         .call::<_, _, u32>("GetProtocolVersion", &())
         .is_ok_and(|version| version == GNOME_EXTENSION_PROTOCOL_VERSION)
+        && proxy.call::<_, _, String>("GetActiveApplicationKey", &()).is_ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -1238,17 +1322,20 @@ fn parse_gsettings_string_array(value: &str) -> Vec<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn platform_available_apps() -> Vec<DetectedApplication> {
+fn platform_available_apps() -> ApplicationScan {
     // Only applications with visible windows belong in the picker. The
     // installed desktop catalog is kept as metadata so runtime process IDs
     // still receive friendly names and stable identities without exposing
     // control panels and helper launchers to the user.
     let mut applications = Vec::new();
+    let mut gnome_exclusion_keys = None;
     // Each window-list tool only answers inside its own session. Running the
     // others on every scan just spawns processes that fail.
     match linux_foreground_backend() {
         LinuxForegroundBackend::GnomeWayland => {
-            merge_applications(&mut applications, linux_gnome_wayland_applications());
+            let (windows, keys) = linux_gnome_wayland_windows();
+            gnome_exclusion_keys = keys;
+            merge_applications(&mut applications, gnome_shell_applications_from_payload(windows));
         }
         LinuxForegroundBackend::Hyprland => {
             if let Some(output) = command_stdout("hyprctl", &["-j", "clients"]) {
@@ -1274,7 +1361,7 @@ fn platform_available_apps() -> Vec<DetectedApplication> {
     for application in &mut applications {
         enrich_application_from_catalog(application, &catalog);
     }
-    applications
+    ApplicationScan { available: applications, gnome_exclusion_keys }
 }
 
 #[cfg(target_os = "linux")]
@@ -4004,7 +4091,7 @@ mod tests {
         let metadata = gnome_extension_metadata(46);
         assert_eq!(
             metadata.get("version").and_then(serde_json::Value::as_u64),
-            Some(u64::from(GNOME_EXTENSION_PROTOCOL_VERSION))
+            Some(u64::from(GNOME_EXTENSION_PACKAGE_VERSION))
         );
         assert_eq!(
             metadata
@@ -4157,6 +4244,9 @@ mod tests {
             assert!(source.contains("GetActiveWindow"));
             assert!(source.contains("GetProtocolVersion"));
             assert!(source.contains("GetOpenWindows"));
+            assert!(source.contains("GetOpenWindowsWithKeys"));
+            assert!(source.contains("GetActiveApplicationKey"));
+            assert!(source.contains("ActiveApplicationKeyChanged"));
             assert!(source.contains("global.get_window_actors()"));
             assert!(source.contains("ActiveWindowChanged"));
             assert!(source.contains("notify::focus-window"));

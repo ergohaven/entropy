@@ -141,7 +141,141 @@ fn group_encoder_rects(
     groups
 }
 
+#[cfg(test)]
+#[path = "layout_action_description_tests.rs"]
+mod layout_action_description_tests;
+
+// A Combo member is a trigger action, not the label of that action or the
+// output of the Combo. Empty/transparent bindings never identify a member.
+fn layout_combo_trigger_matches(binding: crate::keyboard::KeyBinding, trigger: u16) -> bool {
+    use crate::keyboard::KeyBinding;
+    if trigger <= 1 {
+        return false;
+    }
+    match binding {
+        KeyBinding::Vial(value) => value == trigger,
+        KeyBinding::Rynk(action) => crate::rynk::keycode::vial_keycode_action(trigger) == Some(action),
+        KeyBinding::Rmk(action) => layout_vial_native_combo_trigger_matches(action, trigger),
+        KeyBinding::VialTapHold { tap, hold, .. } => layout_vial_native_combo_trigger_matches(
+            rmk_types::action::KeyAction::TapHold(tap, hold, Default::default()), trigger,
+        ),
+    }
+}
+
+fn layout_vial_native_combo_trigger_matches(action: rmk_types::action::KeyAction, trigger: u16) -> bool {
+    use rmk_types::action::KeyAction;
+    // Both firmware generations match tap/hold actions, independent of timing.
+    let action = match action {
+        KeyAction::TapHold(tap, hold, _) => KeyAction::TapHold(tap, hold, Default::default()),
+        action => action,
+    };
+    let upgraded = crate::rynk::native_v1::upgrade_native_v1_key_action(action);
+    upgraded.losses.is_empty()
+        && crate::rynk::keycode::vial_keycode_action(trigger) == Some(upgraded.action)
+}
+
+fn layout_override_trigger_matches(
+    binding: crate::keyboard::KeyBinding, layer: usize, entry: &KeyOverrideEntry,
+) -> bool {
+    use crate::keyboard::KeyBinding;
+    if !entry.options.enabled || entry.trigger.is_no() {
+        return false;
+    }
+    if entry.native.is_some() {
+        let (Ok(fork), Ok(action)) = (crate::rynk::dynamic::fork(entry), crate::rynk::keycode::binding_action(binding)) else {
+            return false;
+        };
+        return !matches!(action, rmk_types_rynk::action::KeyAction::No | rmk_types_rynk::action::KeyAction::Transparent)
+            && action == fork.trigger
+            && (fork.layers == u32::MAX || layer < 32 && fork.layers & (1u32 << layer) != 0);
+    }
+    layer < 16 && entry.layers & (1u16 << layer) != 0
+        && matches!(binding, KeyBinding::Vial(value) if value > 1 && binding == entry.trigger)
+}
+
 impl EntropyApp {
+    fn layout_binding_hover_text(
+        &self,
+        binding: crate::keyboard::KeyBinding,
+        custom: &[crate::keyboard::CustomKeycode],
+        matrix_key: bool,
+        show_binding: bool,
+    ) -> String {
+        use crate::action_description::{append_note, nonblank, ActionSlot};
+        use crate::keyboard::KeyBinding;
+        let language = self.app_settings.language;
+        let resource = ActionSlot::direct_binding(binding);
+        let resource_metadata = resource.map(|slot| {
+            let (names, descriptions) = match slot {
+                ActionSlot::Macro(_) => (&self.keycode_picker.macro_names, &self.keycode_picker.macro_descriptions),
+                _ => (&self.keycode_picker.tap_dance_names, &self.keycode_picker.tap_dance_descriptions),
+            };
+            (slot, names.get(slot.index()).map_or("", String::as_str), descriptions.get(slot.index()).map_or("", String::as_str))
+        });
+        // A direct action can use the resource title in place of its generic binding
+        // help. For TapHold keep the full binding help and add the note separately.
+        let compound = matches!(binding,
+            KeyBinding::VialTapHold { .. }
+                | KeyBinding::Rmk(rmk_types::action::KeyAction::TapHold(..))
+                | KeyBinding::Rynk(rmk_types_rynk::action::KeyAction::TapHold(..))
+        );
+        let mut tip = if show_binding {
+            let text = if let Some((slot, name, _)) = resource_metadata.filter(|_| !compound) {
+                slot.resource_title(name)
+            } else {
+                key_binding_tooltip_with_macro_names(
+                    binding, custom, &self.layer_names, &self.keycode_picker.macro_names,
+                    &[], &self.keycode_picker.tap_dance_names,
+                )
+            };
+            crate::i18n::tr_text(language, &text)
+        } else {
+            String::new()
+        };
+        if let Some((slot, name, description)) = resource_metadata {
+            if nonblank(description).is_some() {
+                if !show_binding {
+                    tip = slot.resource_title(name);
+                }
+                // The normal TapHold help can already name the macro. Don't repeat its title.
+                append_note(&mut tip, None, description);
+            }
+        }
+        let mut rule_note = |kind: RuleMetadataFeature, index: usize| {
+            let Some(description) = nonblank(self.rule_metadata_value(kind, index, true)) else { return; };
+            let name = self.rule_metadata_value(kind, index, false);
+            let title = kind.action_slot(index).rule_title(language, name);
+            append_note(&mut tip, Some(&title), description);
+        };
+        // The displayed layer is a preview, not the board's live layer stack.
+        // Don't guess inherited triggers or whether a rotary event follows the
+        // same chord/override dispatch as an ordinary switch on this backend.
+        if matrix_key {
+            for (index, entry) in self.combo_entries.iter().enumerate() {
+                if entry.layer.is_none_or(|layer| usize::from(layer) == self.selected_layer)
+                    && entry.keys.iter().any(|&trigger| layout_combo_trigger_matches(binding, trigger))
+                {
+                    rule_note(RuleMetadataFeature::Combo, index);
+                }
+            }
+            for (index, entry) in self.key_override_entries.iter().enumerate() {
+                if layout_override_trigger_matches(binding, self.selected_layer, entry) {
+                    rule_note(RuleMetadataFeature::KeyOverride, index);
+                }
+            }
+        }
+        if binding == KeyBinding::Vial(crate::keycode::QK_ALT_REPEAT_KEY) {
+            for (index, entry) in self.alt_repeat_entries.iter().enumerate() {
+                let keyed_rule = entry.keycode > 1;
+                let fallback_rule = entry.options.default_to_this_alt_key && entry.alt_keycode > 1;
+                if entry.options.enabled && (keyed_rule || fallback_rule) {
+                    rule_note(RuleMetadataFeature::AltRepeat, index);
+                }
+            }
+        }
+        tip
+    }
+
     pub(super) fn draw_layout_keyboard_canvas(
         &mut self,
         ui: &mut egui::Ui,
@@ -210,13 +344,6 @@ impl EntropyApp {
                 Some((ei, rect))
             })
             .collect();
-        self.register_tour_target(
-            TourTarget::BottomHints,
-            egui::Rect::from_center_size(
-                egui::pos2(ui.max_rect().center().x, ui.max_rect().bottom() - 34.0),
-                Vec2::new(ui.max_rect().width().min(560.0), 52.0),
-            ),
-        );
         // Match encoder press keys before applying local cosmetic hiding. This
         // also covers K:03/Imperial44 geometric press keys with no module option:
         // hiding their encoder must not leave an orphan keycap behind.
@@ -352,18 +479,12 @@ impl EntropyApp {
                     hovered_key = Some(*ki); // keep hovered_key for layer keys too
                     if self.app_settings.layer_hover_preview {
                         self.hover_layer = Some(preview_layer_idx);
-                    } else {
-                        let tip = key_binding_tooltip_with_macro_names(
-                            binding,
-                            &layout.custom_keycodes,
-                            &self.layer_names,
-                            &self.keycode_picker.macro_names,
-                            &self.keycode_picker.macro_descriptions,
-                            &self.keycode_picker.tap_dance_names,
-                        );
-                        *response = response
-                            .clone()
-                            .on_hover_text(crate::i18n::tr_text(self.app_settings.language, &tip));
+                    }
+                    let tip = self.layout_binding_hover_text(
+                        binding, &layout.custom_keycodes, true, !self.app_settings.layer_hover_preview,
+                    );
+                    if !tip.is_empty() {
+                        *response = response.clone().on_hover_text(tip);
                     }
                 }
                 if response.secondary_clicked() && preview_layer_idx != self.selected_layer {
@@ -374,17 +495,10 @@ impl EntropyApp {
                     self.secondary_click_handled = true;
                 }
             } else if response.hovered() {
-                let tip = key_binding_tooltip_with_macro_names(
-                    binding,
-                    &layout.custom_keycodes,
-                    &self.layer_names,
-                    &self.keycode_picker.macro_names,
-                    &self.keycode_picker.macro_descriptions,
-                    &self.keycode_picker.tap_dance_names,
-                );
+                let tip = self.layout_binding_hover_text(binding, &layout.custom_keycodes, true, true);
                 *response = response
                     .clone()
-                    .on_hover_text(crate::i18n::tr_text(self.app_settings.language, &tip));
+                    .on_hover_text(tip);
             }
         }
 
@@ -698,19 +812,17 @@ impl EntropyApp {
             }
             let ctrl_held = ui.input(|i| i.modifiers.ctrl);
             if top_resp.hovered() {
-                if let Some((_, kc)) = cw {
+                if let Some((visual_idx, kc)) = cw {
                     hovered_encoder_keycode = Some(*kc);
-                    let tip = keycode_tooltip_with_macro_names(
-                        *kc,
+                    let tip = self.layout_binding_hover_text(
+                        layout.get_encoder_binding(self.selected_layer, *visual_idx),
                         &layout.custom_keycodes,
-                        &self.layer_names,
-                        &self.keycode_picker.macro_names,
-                        &self.keycode_picker.macro_descriptions,
-                        &self.keycode_picker.tap_dance_names,
+                        false,
+                        true,
                     );
                     let _ = top_resp
                         .clone()
-                        .on_hover_text(crate::i18n::tr_text(self.app_settings.language, &tip));
+                        .on_hover_text(tip);
                 }
             }
             if interaction_enabled && top_resp.secondary_clicked() {
@@ -739,17 +851,10 @@ impl EntropyApp {
                     hovered_key = Some(press_ki);
                     let binding = layout.get_key_binding(self.selected_layer, press_ki);
                     hovered_encoder_keycode = Some(binding.vial_keycode());
-                    let tip = key_binding_tooltip_with_macro_names(
-                        binding,
-                        &layout.custom_keycodes,
-                        &self.layer_names,
-                        &self.keycode_picker.macro_names,
-                        &self.keycode_picker.macro_descriptions,
-                        &self.keycode_picker.tap_dance_names,
-                    );
+                    let tip = self.layout_binding_hover_text(binding, &layout.custom_keycodes, true, true);
                     let _ = middle_resp
                         .clone()
-                        .on_hover_text(crate::i18n::tr_text(self.app_settings.language, &tip));
+                        .on_hover_text(tip);
                 }
                 if interaction_enabled && middle_resp.secondary_clicked() {
                     let binding = layout.get_key_binding(self.selected_layer, press_ki);
@@ -770,19 +875,17 @@ impl EntropyApp {
                 }
             }
             if bottom_resp.hovered() {
-                if let Some((_, kc)) = ccw {
+                if let Some((visual_idx, kc)) = ccw {
                     hovered_encoder_keycode = Some(*kc);
-                    let tip = keycode_tooltip_with_macro_names(
-                        *kc,
+                    let tip = self.layout_binding_hover_text(
+                        layout.get_encoder_binding(self.selected_layer, *visual_idx),
                         &layout.custom_keycodes,
-                        &self.layer_names,
-                        &self.keycode_picker.macro_names,
-                        &self.keycode_picker.macro_descriptions,
-                        &self.keycode_picker.tap_dance_names,
+                        false,
+                        true,
                     );
                     let _ = bottom_resp
                         .clone()
-                        .on_hover_text(crate::i18n::tr_text(self.app_settings.language, &tip));
+                        .on_hover_text(tip);
                 }
             }
             if interaction_enabled && bottom_resp.secondary_clicked() {

@@ -532,6 +532,27 @@ impl Device {
             && (K04_QUBE_PRODUCT_ID_START..=K04_QUBE_PRODUCT_ID_END).contains(&self.product_id)
     }
 
+    /// The published standalone builds have a left central and a right
+    /// peripheral. On BLE the OS may omit modalias IDs; in that case use
+    /// the IDs in the board's own definition, not the advertised name.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_k04_standalone(&self, definition: &serde_json::Value) -> bool {
+        let definition_id = |key| {
+            let value = definition.get(key)?;
+            if let Some(raw) = value.as_str() {
+                u16::from_str_radix(raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X"))?, 16).ok()
+            } else {
+                u16::try_from(value.as_u64()?).ok()
+            }
+        };
+        let vendor = definition_id("vendorId");
+        let product = definition_id("productId");
+        vendor == Some(ERGOHAVEN_VENDOR_ID)
+            && matches!(product, Some(0x0074..=0x0076))
+            && (self.vendor_id == 0 || vendor == Some(self.vendor_id))
+            && (self.product_id == 0 || product == Some(self.product_id))
+    }
+
     /// A Rynk board as its bus describes it; `path` is the link's id.
     #[cfg(not(target_arch = "wasm32"))]
     fn from_rynk_board(board: crate::rynk::transport::FoundBoard) -> Self {

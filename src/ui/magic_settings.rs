@@ -1,5 +1,28 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+enum MagicRow {
+    Group(&'static str),
+    Setting(usize),
+}
+
+const MAGIC_ROWS: &[MagicRow] = &[
+    MagicRow::Group("device_sections.caps_lock"),
+    MagicRow::Setting(0),
+    MagicRow::Setting(1),
+    MagicRow::Group("device_sections.modifier_keys"),
+    MagicRow::Setting(2),
+    MagicRow::Setting(3),
+    MagicRow::Setting(4),
+    MagicRow::Setting(8),
+    MagicRow::Setting(9),
+    MagicRow::Group("device_sections.other_key_swaps"),
+    MagicRow::Setting(5),
+    MagicRow::Setting(6),
+    MagicRow::Group("device_sections.simultaneous_keys"),
+    MagicRow::Setting(7),
+];
+
 impl EntropyApp {
     pub(super) fn draw_magic_settings_page(&mut self, ui: &mut egui::Ui, content_rect: egui::Rect) {
         let lang = self.app_settings.language;
@@ -38,13 +61,12 @@ impl EntropyApp {
                     return;
                 }
 
-                const TOTAL_ROWS: usize = 10;
                 let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
                 let list = allocate_adaptive_settings_list_viewport(
                     ui,
                     "magic_settings",
                     metrics,
-                    TOTAL_ROWS,
+                    MAGIC_ROWS.len(),
                     0.0,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
@@ -84,8 +106,20 @@ impl EntropyApp {
         let switch_width = (row_height / 54.0).clamp(1.0, 1.12) * 46.0;
         let switch_size = egui::vec2(switch_width, (row_height / 54.0).clamp(1.0, 1.12) * 24.0);
         let gui = crate::keycode::gui_mod_name();
-        for row_idx in row_range {
-            let (bit, label, tooltip) = match row_idx {
+        for row in &MAGIC_ROWS[row_range] {
+            let setting_idx = match *row {
+                MagicRow::Group(key) => {
+                    crate::ui_style::settings_list_group_heading(
+                        ui,
+                        content_width,
+                        row_height,
+                        crate::i18n::tr_catalog(self.app_settings.language, key),
+                    );
+                    continue;
+                }
+                MagicRow::Setting(setting_idx) => setting_idx,
+            };
+            let (bit, label, tooltip) = match setting_idx {
                 0 => (
                     0,
                     crate::i18n::tr_catalog(

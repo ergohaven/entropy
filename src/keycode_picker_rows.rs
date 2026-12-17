@@ -284,8 +284,8 @@ impl KeycodePicker {
             KeycodeTab::Special => self.special_rows(),
             KeycodeTab::Bluetooth => self.custom_keycode_rows(true),
             KeycodeTab::Custom => self.custom_keycode_rows(false),
-            // Editors, not key grids.
-            KeycodeTab::Macro | KeycodeTab::TapDance => Vec::new(),
+            // Not populated by the action catalog.
+            KeycodeTab::CurrentKeyboard | KeycodeTab::Macro | KeycodeTab::TapDance => Vec::new(),
         };
         let mut admitted = Vec::new();
         for row in rows {

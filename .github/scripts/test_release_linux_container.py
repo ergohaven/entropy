@@ -147,5 +147,59 @@ class LinuxReleaseContainer(unittest.TestCase):
         self.run_collection_fixture('v0.6', task_exit=27)
 
 
+class AArch64LinuxReleaseContainer(unittest.TestCase):
+    """The aarch64 owner stages AppImage, deb, rpm and the Arch Linux ARM package."""
+
+    def setUp(self):
+        owner = block((ROOT / '.github/workflows/release-validation.yml').read_text().split('\njobs:\n', 1)[1],
+                      'container-aarch64')
+        stage = next(s for s in owner.split('\n      - ')
+                     if 'name: Stage qualified Linux aarch64 release artifacts\n' in s)
+        self.shell = textwrap.dedent(stage.split('run: |\n', 1)[1])
+
+    def collect(self, tag, *, missing=None):
+        with tempfile.TemporaryDirectory(prefix='release-linux-aarch64-', dir=os.environ.get('TMPDIR')) as tmp:
+            root = Path(tmp)
+            for directory in ['dist/linux', 'scripts', 'target/release']:
+                (root / directory).mkdir(parents=True)
+            shutil.copy2(ROOT / 'scripts/glibc_baseline.sh', root / 'scripts/glibc_baseline.sh')
+            (root / 'scripts/public_version.sh').write_text('printf "%s\\n" "$FIXTURE_PUBLIC_VERSION"\n')
+            fixture_binary = shutil.which('true')
+            assert fixture_binary is not None
+            shutil.copy2(fixture_binary, root / 'target/release/entropy')
+            version = tag[1:]
+            built = {
+                'deb': f'ergohaven-entropy_{version}_arm64.deb',
+                'rpm': f'ergohaven-entropy-{version}-1.aarch64.rpm',
+                'archlinux': f'ergohaven-entropy-{version}-1-aarch64.pkg.tar.zst',
+                'appimage': f'entropy-{tag}-aarch64.AppImage',
+            }
+            for kind, name in built.items():
+                if kind != missing:
+                    (root / 'dist/linux' / name).write_bytes(f'collection fixture only: {kind}'.encode())
+            env = dict(os.environ, FIXTURE_PUBLIC_VERSION=version)
+            result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', self.shell], cwd=root, env=env,
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            files = ({f.name: f.read_bytes() for f in (root / 'dist/release').iterdir()}
+                     if (root / 'dist/release').exists() else {})
+            return result, files
+
+    def test_collection_uses_public_aarch64_names(self):
+        result, files = self.collect('v0.6')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(files, {
+            'entropy-v0.6-aarch64.AppImage': b'collection fixture only: appimage',
+            'entropy-v0.6-arm64.deb': b'collection fixture only: deb',
+            'entropy-v0.6-aarch64.rpm': b'collection fixture only: rpm',
+            'entropy-v0.6-aarch64.pkg.tar.zst': b'collection fixture only: archlinux',
+        })
+
+    def test_collection_rejects_a_missing_artifact(self):
+        for missing in ('deb', 'rpm', 'archlinux', 'appimage'):
+            with self.subTest(missing=missing):
+                result, _ = self.collect('v0.6', missing=missing)
+                self.assertNotEqual(result.returncode, 0)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

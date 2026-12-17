@@ -246,7 +246,7 @@ mod tests {
         let _storage = crate::app::app_storage::ScopedTempConfig::new();
         let desired = u8::from(cfg!(target_os = "macos"));
         // New app/transport, same device storage: second connection must only GET.
-        for name in ["Phenom", "Phenom Mini", "Phenom Micro"] {
+        for name in ["Phenom", "Phenom Mini", "Phenom Micro", "SM62", "Macropad v2", "Macropad v3"] {
             let value = std::sync::Arc::new(std::sync::Mutex::new(1 - desired));
             for reconnect in [false, true] {
                 let (mut app, ctx, requests) = connection_app();
@@ -1436,10 +1436,11 @@ impl EntropyApp {
                     );
                 }
                 self.device_about_info = Some(r.about_info.clone());
+                self.battery_view_visible = false;
                 if !self.headless {
                     self.remember_connected_application_layout_device();
                 }
-                if staged_bluetooth_load {
+                if staged_bluetooth_load || r.about_info.battery_refresh_mode.is_view_driven() {
                     self.schedule_initial_battery_refresh();
                 } else {
                     self.schedule_battery_refresh_for_result(r.about_info.battery_halves);
@@ -1462,23 +1463,24 @@ impl EntropyApp {
                 self.combo_edit_revision = self.combo_edit_revision.wrapping_add(1);
                 self.combo_attempted_revision = None;
                 self.key_override_entries = r.key_override_entries.clone();
-                let mut invalid_modifier_triggers = 0;
-                for entry in &mut self.key_override_entries {
+                self.key_override_pending_slots.clear();
+                for (slot, entry) in self.key_override_entries.iter_mut().enumerate() {
                     if entry.native.is_none() && matches!(entry.trigger, crate::keyboard::KeyBinding::Vial(0x00E0..=0x00E7)) && entry.options.enabled {
                         Self::normalize_key_override_entry(entry);
-                        invalid_modifier_triggers += 1;
+                        self.key_override_pending_slots.insert(slot, false);
                     }
                 }
-                if invalid_modifier_triggers > 0 {
+                self.key_override_dirty = !self.key_override_pending_slots.is_empty();
+                if self.key_override_dirty {
                     log::warn!(
-                        "Disabled {invalid_modifier_triggers} invalid Key Override modifier trigger(s)"
+                        "Disabled {} invalid Key Override modifier trigger(s)",
+                        self.key_override_pending_slots.len()
                     );
-                    self.key_override_dirty = true;
                 }
                 self.alt_repeat_entries = r.alt_repeat_entries.clone();
                 self.alt_repeat_names = load_alt_repeat_names(&self.current_device_name);
-                self.alt_repeat_names
-                    .resize(self.alt_repeat_entries.len(), String::new());
+                self.alt_repeat_descriptions =
+                    load_rule_descriptions(RuleMetadataFeature::AltRepeat, &self.current_device_name);
                 self.alt_repeat_undo_stack.clear();
                 self.selected_alt_repeat = 0;
                 self.alt_repeat_visible_count = if self.alt_repeat_entries.is_empty() {
@@ -1487,15 +1489,14 @@ impl EntropyApp {
                     1.min(self.alt_repeat_entries.len())
                 };
                 self.key_override_names = load_key_override_names(&self.current_device_name);
-                self.key_override_names
-                    .resize(self.key_override_entries.len(), String::new());
+                self.key_override_descriptions =
+                    load_rule_descriptions(RuleMetadataFeature::KeyOverride, &self.current_device_name);
                 self.key_override_visible_count = 1;
                 self.key_override_undo_stack.clear();
-                self.key_override_recovery_pending = false;
                 self.selected_key_override = 0;
                 self.combo_names = load_combo_names(&self.current_device_name);
-                self.combo_names
-                    .resize(self.combo_entries.len(), String::new());
+                self.combo_descriptions =
+                    load_rule_descriptions(RuleMetadataFeature::Combo, &self.current_device_name);
                 self.combo_colors = load_combo_colors(&self.current_device_name);
                 migrate_legacy_combo_default_colors(&mut self.combo_colors);
                 normalize_combo_colors(&mut self.combo_colors, self.combo_entries.len());
@@ -1635,6 +1636,9 @@ impl EntropyApp {
                     r.vial_features.persistent_default_layer;
                 self.keycode_picker.layer_count = r.layout.layers.len().max(1);
                 self.keycode_picker.tap_dance_names = load_tap_dance_names(&device_name);
+                self.keycode_picker.tap_dance_descriptions =
+                    load_tap_dance_descriptions(&device_name);
+                self.keycode_picker.tap_dance_metadata_dirty = false;
                 // Vial GUI maps customKeycodes to USER00.. at QK_KB + index.
                 // Protocol v6: QK_KB = 0x7E00. Do not use QK_USER (0x7E40):
                 // assigning those values writes the wrong keycodes to firmware.
@@ -1701,9 +1705,13 @@ impl EntropyApp {
                         self.update_application_layout_runtime();
                         self.force_current_application_layout_resend();
                         // Lend the HID owner only after normal connection setup has finished.
-                        if let Some((group, field)) = self.phenom_universal_field(101) {
+                        if let Some((group, field)) = self.qmk_universal_field(101) {
                             // Device setting, not a Live EN/RU toggle or global Ctrl/GUI swap.
-                            self.write_module_setting_value(group, &field, u16::from(cfg!(target_os = "macos")));
+                            self.write_module_setting_value(
+                                group,
+                                &field,
+                                u16::from(cfg!(target_os = "macos")),
+                            );
                         }
                     }
                 }

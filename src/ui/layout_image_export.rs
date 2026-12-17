@@ -468,7 +468,7 @@ impl EntropyApp {
                     ui.add_space(metrics.value(24.0));
                 }
 
-                let total_rows = 4 + layer_count;
+                let total_rows = 6 + layer_count;
                 let list = allocate_adaptive_settings_list_viewport(
                     ui,
                     "layout_image_export",
@@ -571,7 +571,15 @@ impl EntropyApp {
 
         for row_idx in row_range {
             match row_idx {
-                0 => {
+                0 | 5 => {
+                    let title = crate::i18n::tr_catalog(lang, if row_idx == 0 {
+                        "app_sections.layout_export_file"
+                    } else {
+                        "app_sections.layout_export_layers"
+                    });
+                    crate::ui_style::settings_list_group_heading(ui, content_width, row_height, title);
+                }
+                1 => {
                     let before = self.app_settings.layout_image_export.format;
                     let mut format = before;
                     crate::ui_style::settings_list_row_with_tooltip(
@@ -589,7 +597,7 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                1 => {
+                2 => {
                     let before = self.app_settings.layout_image_export.theme;
                     let mut theme = before;
                     crate::ui_style::settings_list_row_with_tooltip(
@@ -607,7 +615,7 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                2 => {
+                3 => {
                     let before = self.app_settings.layout_image_export.key_legend_layout;
                     let mut key_legend_layout = before;
                     crate::ui_style::settings_list_row_with_tooltip(
@@ -633,7 +641,7 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                3 => {
+                4 => {
                     let before = self.app_settings.layout_image_export.show_layer_names;
                     let mut show_layer_names = before;
                     crate::ui_style::settings_list_row_with_tooltip(
@@ -659,7 +667,7 @@ impl EntropyApp {
                     }
                 }
                 layer_row => {
-                    let layer_idx = layer_row - 4;
+                    let layer_idx = layer_row - 6;
                     let Some(selected) = self
                         .app_settings
                         .layout_image_export

@@ -38,6 +38,28 @@ use crate::keycode_picker::TapDanceEntry;
 const COMMIT_POLL: Duration = Duration::from_millis(100);
 const COMMIT_LIMIT: Duration = Duration::from_secs(60);
 
+fn k04_battery_snapshot(
+    left: rmk_types_rynk::battery::BatteryStatus,
+    right: rmk_types_rynk::battery::BatteryStatus,
+) -> BatteryHalves {
+    use rmk_types_rynk::battery::{BatteryStatus, ChargeState};
+    let decode = |status| match status {
+        BatteryStatus::Unavailable => (None, None),
+        BatteryStatus::Available { charge_state, level } => (
+            level.filter(|&value| value <= 100),
+            match charge_state {
+                // K:04 derives these states from VBUS, not charging current.
+                ChargeState::Charging => Some(true),
+                ChargeState::Discharging => Some(false),
+                ChargeState::Unknown => None,
+            },
+        ),
+    };
+    let (left, left_power) = decode(left);
+    let (right, right_power) = decode(right);
+    BatteryHalves { left, right, usb_powered: [left_power, right_power] }
+}
+
 pub(crate) struct RynkSession {
     link: Arc<RynkLink>,
     morses: Mutex<Vec<Option<Morse>>>,
@@ -228,6 +250,34 @@ impl RynkSession {
         }
         *lock(&self.macros) = read.into_iter().map(Some).collect();
         Ok(buffer)
+    }
+
+    /// Portability requires the native cache to survive the editor projection
+    /// intact, not merely that the projected buffer fits.
+    pub(crate) fn cached_macro_projects_losslessly(&self, slot: usize) -> bool {
+        lock(&self.macros)
+            .get(slot)
+            .is_some_and(Self::macro_projects_losslessly)
+    }
+
+    pub(crate) fn cached_macro_pool_is_portable(&self, drafts: &[Vec<u8>]) -> bool {
+        let caps = self.capabilities();
+        let known = lock(&self.macros);
+        caps.macros_writable
+            && known.len() == usize::from(caps.max_macros)
+            && drafts.len() == known.len()
+            && known.iter().all(Self::macro_projects_losslessly)
+            && drafts.iter().all(|bytes| {
+                !bytes.contains(&0) && macros::vial_macro_ops(bytes).1.is_empty()
+            })
+    }
+
+    fn macro_projects_losslessly(ops: &Option<Vec<MacroOp>>) -> bool {
+        let Some(ops) = ops else {
+            return false;
+        };
+        let (bytes, losses) = macros::macro_vial_bytes(ops);
+        losses.is_empty() && macros::vial_macro_ops(&bytes).0 == *ops
     }
 
     /// Writes the macros of a Vial buffer that differ from what the board
@@ -442,7 +492,21 @@ impl RynkSession {
         Ok(BatteryHalves {
             left: level(halves.mask & 1 != 0, halves.left),
             right: level(halves.mask & 2 != 0, halves.right),
+            ..Default::default()
         })
+    }
+
+    /// On the admitted K:04 standalone topology, the central is the physical
+    /// left half and peripheral slot zero is the physical right half.
+    pub(crate) fn cached_split_battery(&self) -> Result<BatteryHalves> {
+        use rmk_types_rynk::battery::BatteryStatus;
+
+        let (left, right) = self.link.run(|client| {
+            let left = client.request::<command::GetBatteryStatus>(&())?;
+            let right = client.request::<command::GetPeripheralStatus>(&0)?;
+            Ok((left, right.connected.then_some(right.battery).unwrap_or(BatteryStatus::Unavailable)))
+        })?;
+        Ok(k04_battery_snapshot(left, right))
     }
 
     /// Lands staged writes, keeping `progress` at the count still pending.

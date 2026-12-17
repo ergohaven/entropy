@@ -3,6 +3,26 @@ use super::*;
 const AUTO_SHIFT_TIMEOUT_MIN_MS: u16 = 1;
 const AUTO_SHIFT_TIMEOUT_MAX_MS: u16 = 1000;
 
+#[derive(Clone, Copy)]
+enum AutoShiftRow {
+    Group(&'static str),
+    Setting(usize),
+}
+
+const AUTO_SHIFT_ROWS: &[AutoShiftRow] = &[
+    AutoShiftRow::Group("device_sections.activation"),
+    AutoShiftRow::Setting(0),
+    AutoShiftRow::Setting(7),
+    AutoShiftRow::Group("device_sections.key_scope"),
+    AutoShiftRow::Setting(1),
+    AutoShiftRow::Setting(2),
+    AutoShiftRow::Setting(3),
+    AutoShiftRow::Setting(4),
+    AutoShiftRow::Group("device_sections.key_repeat"),
+    AutoShiftRow::Setting(5),
+    AutoShiftRow::Setting(6),
+];
+
 impl EntropyApp {
     pub(super) fn draw_auto_shift_settings_page(
         &mut self,
@@ -67,13 +87,12 @@ impl EntropyApp {
         dark: bool,
         metrics: crate::ui_style::ResponsiveMetrics,
     ) {
-        const TOTAL_ROWS: usize = 8;
         let field_width = metrics.value(86.0);
         let list = allocate_adaptive_settings_list_viewport(
             ui,
             "auto_shift_settings",
             metrics,
-            TOTAL_ROWS,
+            AUTO_SHIFT_ROWS.len(),
             0.0,
         );
 
@@ -82,7 +101,19 @@ impl EntropyApp {
             ui.set_min_size(list.content_rect.size());
             ui.spacing_mut().item_spacing.y = 0.0;
             for row_idx in list.first_visible_row..list.last_visible_row {
-                self.draw_auto_shift_row(ui, row_idx, &list, field_width, dark);
+                match AUTO_SHIFT_ROWS[row_idx] {
+                    AutoShiftRow::Group(key) => {
+                        crate::ui_style::settings_list_group_heading(
+                            ui,
+                            list.row_content_width,
+                            list.row_height,
+                            crate::i18n::tr_catalog(self.app_settings.language, key),
+                        );
+                    }
+                    AutoShiftRow::Setting(setting_idx) => {
+                        self.draw_auto_shift_row(ui, setting_idx, &list, field_width, dark);
+                    }
+                }
             }
         });
 

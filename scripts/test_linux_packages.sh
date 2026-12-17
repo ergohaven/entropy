@@ -16,7 +16,9 @@ DIST="$(cd "$DIST" 2>/dev/null && pwd)" || {
   exit 1
 }
 VERSION="${VERSION:-$(sh "$ROOT/scripts/public_version.sh")}"
-HOST_ARCH="$(uname -m)"
+# shellcheck disable=SC1091
+source "$ROOT/scripts/appimagetool_pin.sh"
+APPIMAGE_ARCH="$(appimagetool_arch)"
 
 if ! command -v bsdtar >/dev/null 2>&1; then
   echo "need bsdtar to read deb/rpm/pkg.tar.zst (libarchive-tools on Debian/Ubuntu, bsdtar on openSUSE/Fedora, libarchive on Arch)" >&2
@@ -131,6 +133,9 @@ check_appimage() { # appimage
   trap "rm -rf '$work'" RETURN
 
   [[ -x $image ]] || { fail "AppImage is not executable"; return; }
+  # Имя — обещание пользователю, какую машину образ запустит.
+  [[ $image == *-"$APPIMAGE_ARCH".AppImage ]] ||
+    fail "AppImage: $(basename "$image") is not named for this host ($APPIMAGE_ARCH)"
   if ! (cd "$work" && "$image" --appimage-extract >/dev/null 2>&1); then
     fail "AppImage: --appimage-extract failed"
     return
@@ -164,10 +169,8 @@ check_appimage() { # appimage
 
 if appimage="$(find_one "$DIST/*.AppImage")"; then
   check_appimage "$appimage"
-elif [[ $HOST_ARCH == x86_64 ]]; then
-  fail "AppImage: expected exactly one image in $DIST"
 else
-  echo "skip: AppImage is x86_64-only, this host is $HOST_ARCH"
+  fail "AppImage: expected exactly one image in $DIST"
 fi
 
 ((failures == 0)) || {

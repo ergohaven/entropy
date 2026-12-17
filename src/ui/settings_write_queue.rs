@@ -37,6 +37,7 @@ enum SettingsWriteTarget {
         field_title: String,
         display_label: String,
         verified_readback: bool,
+        universal: bool,
     },
     Touchpad {
         display_label: String,
@@ -181,6 +182,13 @@ struct SettingsWriteRequest {
     target: SettingsWriteTarget,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl SettingsWriteRequest {
+    fn is_qmk_universal(&self, qsid: u16) -> bool {
+        self.qsid == qsid && matches!(self.target, SettingsWriteTarget::Module { universal: true, .. })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SettingsWriteStatusEntry {
     request_id: u64,
@@ -298,9 +306,9 @@ fn run_settings_write(
     hid: &crate::device_session::DeviceSession,
     request: &SettingsWriteRequest,
 ) -> (Result<u16, ModuleSettingWritebackError>, bool) {
-    // Only the descriptor-admitted Phenom automatic host setting uses read-before-write.
+    // Only the descriptor-admitted Universal host setting uses read-before-write.
     // Run under the same HID owner and generation as every other settings request.
-    if request.qsid == 101 && matches!(request.target, SettingsWriteTarget::Module { verified_readback: true, .. }) {
+    if request.is_qmk_universal(101) {
         match hid.get_qmk_setting_u8(request.qsid) {
             Ok(value) if u16::from(value) == request.requested => return (Ok(u16::from(value)), false),
             Ok(_) => {},
@@ -567,6 +575,9 @@ impl EntropyApp {
         old_value: u16,
         requested: u16,
     ) {
+        let universal = self.qmk_universal_field(qsid).is_some_and(|(index, field)| {
+            self.module_settings.groups[index].title == group_title && field.title == field_title
+        });
         self.queue_settings_write(SettingsWriteRequest {
             id: 0,
             generation: self.settings_write_generation,
@@ -575,9 +586,10 @@ impl EntropyApp {
             old_value,
             requested,
             target: SettingsWriteTarget::Module {
-                verified_readback: self.phenom_universal_field(qsid).is_some()
+                verified_readback: universal
                     || (qsid == 352 && self.module_settings.groups.iter().any(|group|
                     group.title == group_title && group.is_k03_global_encoder_step())),
+                universal,
                 group_title,
                 field_title,
                 display_label,
@@ -840,6 +852,9 @@ impl EntropyApp {
                 if matches!(task.request.target, SettingsWriteTarget::LayerLed { .. }) {
                     self.invalidate_indication_setting(task.request.qsid);
                 }
+                if task.request.is_qmk_universal(103) {
+                    self.module_settings.values.remove(&task.request.qsid);
+                }
                 let error = crate::i18n::tr_catalog(
                     self.app_settings.language,
                     "settings_write.worker_failed",
@@ -895,6 +910,22 @@ impl EntropyApp {
             return;
         }
         self.hid_device = hid_device;
+        let universal_geometry = request.is_qmk_universal(103);
+        if universal_geometry {
+            // Even a superseded request describes the current device state until
+            // the next write finishes. Pending selection/status are separate.
+            match &result {
+                Ok(actual @ 0..=1)
+                | Err(ModuleSettingWritebackError::ReadbackMismatch { actual: actual @ 0..=1, .. }) => {
+                    self.module_settings.set_value(request.qsid, *actual);
+                }
+                _ => {
+                    // A SET may already have applied. Neither the old value nor
+                    // the requested one is confirmed after a lost/malformed GET.
+                    self.module_settings.values.remove(&request.qsid);
+                }
+            }
+        }
         if request.target.is_display() && !self.display_settings.sm62_supported {
             self.display_settings.invalidate_macropad_accent_dependents(request.qsid);
             if result.is_err() {
@@ -922,16 +953,18 @@ impl EntropyApp {
                     self.record_superseded_sm62_readback(&request, readback);
                 }
                 if current && newer_debounced_value.is_none() {
-                    request.target.reconcile_readback(
-                        &mut self.module_settings,
-                        &mut self.touchpad_settings,
-                        &mut self.tap_hold_settings,
-                        &mut self.one_shot_settings,
-                        &mut self.layer_led_settings,
-                        &mut self.display_settings,
-                        request.qsid,
-                        readback,
-                    );
+                    if !universal_geometry {
+                        request.target.reconcile_readback(
+                            &mut self.module_settings,
+                            &mut self.touchpad_settings,
+                            &mut self.tap_hold_settings,
+                            &mut self.one_shot_settings,
+                            &mut self.layer_led_settings,
+                            &mut self.display_settings,
+                            request.qsid,
+                            readback,
+                        );
+                    }
                     if request.target.is_touchpad() {
                         self.status_msg = crate::i18n::tr_catalog_format(
                             self.app_settings.language,
@@ -972,7 +1005,9 @@ impl EntropyApp {
                     }
                 }
                 if current && newer_debounced_value.is_none() {
-                    if let ModuleSettingWritebackError::ReadbackMismatch { actual, .. } = &error {
+                    if let (false, ModuleSettingWritebackError::ReadbackMismatch { actual, .. }) =
+                        (universal_geometry, &error)
+                    {
                         request.target.reconcile_readback(
                             &mut self.module_settings,
                             &mut self.touchpad_settings,
@@ -1244,6 +1279,7 @@ mod tests {
             field_title: "Mode".to_owned(),
             display_label: "Mode".to_owned(),
             verified_readback: false,
+            universal: false,
         }
         .reconcile_readback(
             &mut module_settings,
@@ -1630,6 +1666,7 @@ mod tests {
             field_title: "Mode".to_owned(),
             display_label: "Mode".to_owned(),
             verified_readback: false,
+            universal: false,
         };
         app.settings_write_queue.enqueue(module_request);
         let module_request = app

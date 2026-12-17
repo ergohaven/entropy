@@ -22,14 +22,14 @@ fn layer_operations_submenu_rect(
     egui::Rect::from_min_size(egui::pos2(x, y), submenu_size)
 }
 
-fn entlayout_import_label(lang: crate::i18n::Language) -> &'static str {
+pub(super) fn entlayout_import_label(lang: crate::i18n::Language) -> &'static str {
     match lang {
         crate::i18n::Language::Russian => "Импорт раскладки",
         crate::i18n::Language::English => "Import layout",
     }
 }
 
-fn entlayout_export_label(lang: crate::i18n::Language) -> &'static str {
+pub(super) fn entlayout_export_label(lang: crate::i18n::Language) -> &'static str {
     match lang {
         crate::i18n::Language::Russian => "Экспорт раскладки",
         crate::i18n::Language::English => "Export layout",
@@ -43,7 +43,7 @@ fn layout_image_export_label(lang: crate::i18n::Language) -> &'static str {
     }
 }
 
-fn about_device_label(lang: crate::i18n::Language) -> &'static str {
+pub(super) fn about_device_label(lang: crate::i18n::Language) -> &'static str {
     match lang {
         crate::i18n::Language::Russian => "Об устройстве",
         crate::i18n::Language::English => "About device",
@@ -167,19 +167,26 @@ impl EntropyApp {
                 .input(|i| i.pointer.hover_pos())
                 .map(|pos| hover_bridge_rect.contains(pos))
                 .unwrap_or(false);
-            let show_dropdown = !advanced_tab_hovered
+            #[cfg(not(target_arch = "wasm32"))]
+            let preview_export = self.tour_previews_layout_export();
+            #[cfg(target_arch = "wasm32")]
+            let preview_export = false;
+            let show_dropdown = !self.tour_state.active && !advanced_tab_hovered
                 && !settings_tab_hovered
                 && (device_tab_hovered
                     || (was_open
                         && (pointer_over_bridge
                             || (submenu_was_open && pointer_over_stored_layer_operations_bridge))));
 
-            if show_dropdown {
+            if show_dropdown || preview_export {
                 let area_id = ui.make_persistent_id("device_dropdown_area");
                 let mut device_clicked = false;
                 let mut layer_operations_row_rect = None;
                 let mut layer_operations_hovered = false;
                 show_top_dropdown(ctx, area_id, dropdown_rect.min, |ui| {
+                    if preview_export {
+                        ui.disable();
+                    }
                     ui.set_min_width(dropdown_size.x - 16.0);
 
                     let mut requested_device = None;
@@ -303,16 +310,17 @@ impl EntropyApp {
                             self.request_entlayout_import_after_full_load();
                             ctx.request_repaint();
                         }
-                        if top_dropdown_icon_item(
+                        let export = top_dropdown_icon_item(
                             ui,
                             dropdown_size.x - 16.0,
                             TopMenuIcon::ExportLayout,
                             entlayout_export_label(lang),
                             self.layout.is_some(),
                             false,
-                        )
-                        .clicked()
-                        {
+                        );
+                        if preview_export {
+                            self.register_tour_target(TourTarget::ExportLayout, export.rect);
+                        } else if export.clicked() {
                             self.close_top_dropdowns(ctx);
                             self.request_entlayout_export_after_full_load();
                             ctx.request_repaint();
@@ -373,6 +381,9 @@ impl EntropyApp {
                     }
                 });
 
+                if preview_export {
+                    return;
+                }
                 let mut submenu_open = false;
                 let mut submenu_rect_for_state = None;
                 if let Some(row_rect) = layer_operations_row_rect {

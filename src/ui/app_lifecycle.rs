@@ -115,6 +115,21 @@ fn connection_replaces_layout_canvas(connect_state: &ConnectState, layout_loaded
 }
 
 impl EntropyApp {
+    fn flush_tap_dance_metadata(&mut self) {
+        if !self.keycode_picker.tap_dance_metadata_dirty || self.current_device_name.is_empty() {
+            return;
+        }
+        save_tap_dance_names(
+            &self.keycode_picker.tap_dance_names,
+            &self.current_device_name,
+        );
+        save_tap_dance_descriptions(
+            &self.keycode_picker.tap_dance_descriptions,
+            &self.current_device_name,
+        );
+        self.keycode_picker.tap_dance_metadata_dirty = false;
+    }
+
     /// Services shared by the renderer and the Windows windowless tray loop.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn tick_background(&mut self, ctx: &egui::Context) {
@@ -196,7 +211,8 @@ impl EntropyApp {
             || self.cross_keyboard_import.is_some();
         #[cfg(target_arch = "wasm32")]
         let import_pending = false;
-        self.application_categories_open
+        self.tour_state.active
+            || self.application_categories_open
             || self.application_picker_open
             || self.text_expander_rule_editor.is_some()
             || self.keycode_picker.has_open_modal()
@@ -322,6 +338,8 @@ impl EntropyApp {
             self.keycode_picker.macro_metadata_dirty = false;
         }
 
+        self.flush_tap_dance_metadata();
+
         if self.combo_colors_dirty {
             save_combo_colors(&self.combo_colors, &self.current_device_name);
             self.combo_colors_dirty = false;
@@ -396,10 +414,6 @@ impl EntropyApp {
                 );
                 td_save_ok = false;
             }
-            save_tap_dance_names(
-                &self.keycode_picker.tap_dance_names,
-                &self.current_device_name,
-            );
             // Consume this attempt. Failed device entries remain different from the
             // synced snapshot and retry after the next edit or picker close.
             self.keycode_picker.tap_dance_dirty = false;
@@ -542,7 +556,12 @@ impl EntropyApp {
         self.maybe_begin_bluetooth_reconnect();
         #[cfg(unix)]
         self.poll_console_export(ctx);
-        self.maybe_start_periodic_battery_refresh(ctx, main_window_hidden_to_tray);
+        let battery_view_attended = !self.main_window_in_background()
+            && self.layout.is_some()
+            && (self.main_menu_tab == MainMenuTab::Keyboard
+                || (self.main_menu_tab == MainMenuTab::Settings && self.settings_tab == SettingsTab::AboutDevice))
+            && ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        self.maybe_start_periodic_battery_refresh(ctx, main_window_hidden_to_tray, battery_view_attended);
         self.maybe_start_deferred_device_load(ctx, main_window_hidden_to_tray);
         if self.application_layout_runtime_needed() {
             self.foreground_repaint_subscription.get_or_insert_with(||
@@ -978,6 +997,37 @@ mod tests {
             }).collect();
         }
         texts
+    }
+
+    #[test]
+    fn selected_keyboard_without_layout_shows_reconnecting_instead_of_fake_keys() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = EntropyApp::new_inert_for_test();
+        app.app_settings.language = crate::i18n::Language::English;
+        // A USB inventory refresh can retain the selected index before the
+        // full discovery pass has a chance to start the connection worker.
+        app.device_manager.replace_devices(vec![Device {
+            name: "Phenom".into(),
+            vendor_id: 0x1209,
+            product_id: 0x2327,
+            manufacturer: "Ergohaven".into(),
+            serial_number: "test".into(),
+            bus_type: "Usb".into(),
+            path: "test".into(),
+            instance_token: "test".into(),
+            firmware: FirmwareProtocol::Vial,
+        }]);
+        app.selected_device = Some(0);
+        assert!(app.layout.is_none());
+        assert!(matches!(app.connect_state, ConnectState::Idle));
+        assert!(app.status_msg.is_empty());
+
+        let texts = start_screen_texts(&mut app);
+        assert!(
+            texts.iter().any(|text| text == "Reconnecting keyboard…"),
+            "expected reconnect status, painted: {texts:?}",
+        );
+        assert!(!texts.iter().any(|text| text == "K0" || text == "K47"));
     }
 
     #[test]
@@ -2594,9 +2644,13 @@ impl eframe::App for EntropyApp {
                 return;
             }
 
-            if is_loading {
+            let awaiting_layout = !is_loading && self.layout.is_none() && self.status_msg.is_empty();
+            if is_loading || awaiting_layout {
                 let rect = ui.max_rect();
-                let text = if self.status_msg.is_empty()
+                let text = if awaiting_layout {
+                    crate::i18n::tr_catalog(self.app_settings.language, "connection.reconnecting_keyboard")
+                        .to_owned()
+                } else if self.status_msg.is_empty()
                     || (self.bluetooth_reconnect_active() && self.layout.is_none())
                 {
                     crate::i18n::tr_catalog(
@@ -2676,8 +2730,6 @@ impl eframe::App for EntropyApp {
                     FontId::proportional(16.0),
                     Color32::GRAY,
                 );
-            } else {
-                self.draw_placeholder(ui);
             }
         });
 
@@ -2849,8 +2901,58 @@ impl eframe::App for EntropyApp {
                 self.app_settings.show_shifted_number_symbols;
             let macro_data_state = self.picker_macro_data_state();
             let tap_dance_data_state = self.picker_tap_dance_data_state();
-            self.keycode_picker
-                .show(ctx, macro_data_state, tap_dance_data_state);
+            let show_current_keyboard = self.keycode_picker.is_open()
+                && self.main_menu_tab != MainMenuTab::Keyboard
+                && (self.combo_pick_target.is_some()
+                    || self.key_override_pick_target.is_some()
+                    || self.alt_repeat_pick_target.is_some()
+                    || self.keycode_picker.macro_step_destination().is_some()
+                    || self.keycode_picker.tap_dance_destination().is_some());
+            let keyboard_layout = self.layout.as_ref().filter(|_| show_current_keyboard);
+            let keyboard = if let Some(layout) = keyboard_layout {
+                use std::borrow::Cow;
+                let (layout, layer_names) = if self.application_layouts_supported() {
+                    (
+                        Cow::Owned(self.application_layout_rendered_copy(layout)),
+                        Cow::Owned(self.application_layout_editor_layer_names()),
+                    )
+                } else {
+                    (
+                        Cow::Borrowed(layout),
+                        Cow::Borrowed(self.layer_names.as_slice()),
+                    )
+                };
+                layout
+                    .layers
+                    .len()
+                    .checked_sub(1)
+                    .and_then(|last_layer| {
+                        let layer = self.selected_layer.min(last_layer);
+                        let visible = layout
+                            .keys
+                            .iter()
+                            .map(|key| self.exported_layout_key_visible(&layout, key))
+                            .collect::<Vec<_>>();
+                        visible
+                            .iter()
+                            .any(|&visible| visible)
+                            .then_some((layer, visible))
+                    })
+                    .map(|(layer, visible)| crate::keycode_picker::PickerKeyboard {
+                        layout,
+                        layer_names,
+                        layer,
+                        visible,
+                    })
+            } else {
+                None
+            };
+            self.keycode_picker.show_with_keyboard(
+                ctx,
+                macro_data_state,
+                tap_dance_data_state,
+                keyboard,
+            );
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(tab) = self.keycode_picker.deferred_retry_tab.take() {
                 self.retry_picker_deferred_data(tab);
@@ -2937,6 +3039,8 @@ impl eframe::App for EntropyApp {
             );
             self.keycode_picker.macro_metadata_dirty = false;
         }
+
+        self.flush_tap_dance_metadata();
 
         if self.combo_colors_dirty {
             save_combo_colors(&self.combo_colors, &self.current_device_name);
@@ -3039,10 +3143,6 @@ impl eframe::App for EntropyApp {
                 );
                 td_save_ok = false;
             }
-            save_tap_dance_names(
-                &self.keycode_picker.tap_dance_names,
-                &self.current_device_name,
-            );
             // Consume this attempt. Failed device entries remain different from the
             // synced snapshot and retry after the next edit or picker close.
             self.keycode_picker.tap_dance_dirty = false;
@@ -3085,6 +3185,8 @@ impl eframe::App for EntropyApp {
 
         // Right-click anywhere = pop back one step (only if NOT hovering a layer key and not handled by key)
         if !settings_page_navigation_handled
+            && !modal_or_popup_open_at_frame_start
+            && !self.tour_state.active
             && !self.jump_back_stack.is_empty()
             && !self.keycode_picker.is_open()
             && !self.secondary_click_handled

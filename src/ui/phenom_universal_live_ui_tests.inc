@@ -12,6 +12,7 @@ fn phenom_universal_live_ui_modules_hide_legacy_controls_without_losing_values()
         app.layout.as_mut().unwrap().name = name.into();
         app.module_settings =
             EntropyApp::module_settings_from_definition(&definition, &[100, 101, 102, 103]);
+        app.supported_qmk_settings = vec![100, 101, 102, 103];
         for (id, value) in [(100, 2), (101, 1), (102, 2), (103, 1)] {
             app.module_settings.values.insert(id, value);
         }
@@ -282,7 +283,7 @@ fn phenom_universal_live_ui_rapid_geometry_coalesces_unsent_values() {
             None
         }
     });
-    let (group, field) = app.phenom_universal_field(103).unwrap();
+    let (group, field) = app.qmk_universal_field(103).unwrap();
     app.write_module_setting_value(group, &field, 1);
     entered_rx
         .recv_timeout(std::time::Duration::from_secs(1))
@@ -316,24 +317,49 @@ fn phenom_universal_live_ui_rapid_geometry_coalesces_unsent_values() {
 }
 
 #[test]
-fn phenom_universal_live_ui_admission_requires_model_descriptor_and_advertisement() {
+fn universal_qmk_live_ui_reuses_geometry_route_on_other_supported_boards() {
+    // Synthetic names on the pinned wire-contract fixture; these are not hardware captures.
+    for name in ["SM62", "Macropad v3", "K03"] {
+        let (mut app, recorder) = phenom_live_fixture();
+        app.layout.as_mut().unwrap().name = name.into();
+        app.layout.as_mut().unwrap().custom_keycodes.clear();
+        assert!(app.live_features_available_for_selected_device(), "missing Live selector for {name}");
+        assert!(app.qmk_universal_field(101).is_some());
+        assert!(app.qmk_universal_field(103).is_some());
+        assert!(app.module_settings_rows().iter().all(|row| match row {
+            ModuleSettingsRow::Section(g) | ModuleSettingsRow::Field { group_idx: g, .. } =>
+                app.module_settings.groups[*g].title != "Universal Symbols",
+            _ => true,
+        }));
+        assert!(recorder.requests().is_empty());
+    }
+}
+
+#[test]
+fn universal_qmk_admission_requires_descriptor_and_advertisement() {
     for name in ["Phenom", "Phenom Mini", "Phenom Micro"] {
         let (mut app, _) = phenom_live_fixture();
         app.layout.as_mut().unwrap().name = name.into();
         for id in [101, 103] {
-            assert!(app.phenom_universal_field(id).is_some());
+            assert!(app.qmk_universal_field(id).is_some());
         }
         app.supported_qmk_settings.clear();
         for id in [101, 103] {
-            assert!(app.phenom_universal_field(id).is_none());
+            assert!(app.qmk_universal_field(id).is_none());
         }
     }
     let (mut app, _) = phenom_live_fixture();
-    app.layout.as_mut().unwrap().name = "K03".into();
+    app.supported_qmk_settings.retain(|qsid| *qsid != 103);
     for id in [101, 103] {
-        assert!(app.phenom_universal_field(id).is_none());
+        assert!(app.qmk_universal_field(id).is_none());
     }
-    app.layout.as_mut().unwrap().name = "Phenom".into();
+    app.supported_qmk_settings.push(103);
+    for family in [crate::action_support::FirmwareFamily::Rmk, crate::action_support::FirmwareFamily::Rynk] {
+        app.keycode_picker.action_firmware = family;
+        assert!(app.qmk_universal_field(101).is_none());
+        assert!(app.qmk_universal_field(103).is_none());
+    }
+    app.keycode_picker.action_firmware = crate::action_support::FirmwareFamily::Unknown;
     let group = app
         .module_settings
         .groups
@@ -344,7 +370,7 @@ fn phenom_universal_live_ui_admission_requires_model_descriptor_and_advertisemen
         field.title = "Different semantics".into();
     }
     for id in [101, 103] {
-        assert!(app.phenom_universal_field(id).is_none());
+        assert!(app.qmk_universal_field(id).is_none());
     }
 }
 
@@ -360,7 +386,7 @@ fn phenom_universal_live_ui_geometry_unknown_or_offline_cannot_open_popup() {
         let ctx = egui::Context::default();
         phenom_live_frame(&mut app, &ctx, vec![]);
         let frame = phenom_live_frame(&mut app, &ctx, vec![]);
-        let pos = phenom_live_text(&frame, "ANSI");
+        let pos = phenom_live_text(&frame, if unknown { "Unknown" } else { "ANSI" });
         phenom_live_click(&mut app, &ctx, pos);
         let popup = phenom_live_frame(&mut app, &ctx, vec![]);
         assert!(
@@ -375,8 +401,41 @@ fn phenom_universal_live_ui_geometry_unknown_or_offline_cannot_open_popup() {
 }
 
 #[test]
+fn universal_qmk_geometry_lost_readback_is_not_displayed_or_backed_up() {
+    let (mut app, recorder) = phenom_live_fixture();
+    let stored = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let device_value = stored.clone();
+    use std::sync::atomic::Ordering::SeqCst;
+    recorder.respond_by(move |r| match r[..4] {
+        [0xfe, 0x0b, 103, 0] => {
+            device_value.store(r[4], SeqCst);
+            Some(Ok(*r))
+        }
+        [0xfe, 0x0a, 103, 0] => Some(Err("scripted GET failure".into())),
+        _ => None,
+    });
+    assert!(app.entlayout_portable_settings_snapshot().iter().any(|s| s.qsid == 103 && s.value == 0));
+    let (group, field) = app.qmk_universal_field(103).unwrap();
+    app.write_module_setting_value(group, &field, 1);
+    let ctx = egui::Context::default();
+    drain_hid_writes(&mut app, &ctx);
+    assert_eq!(stored.load(SeqCst), 1);
+    assert_eq!(recorder.requests().iter().map(|r| r[1]).collect::<Vec<_>>(), [0x0b, 0x0a]);
+    assert!(matches!(app.settings_write_status(103), Some(super::super::settings_write_queue::SettingsWriteStatus::Failed(_))));
+    assert!(!app.entlayout_portable_settings_snapshot().iter().any(|s| s.qsid == 103), "stale geometry was exported");
+    phenom_live_frame(&mut app, &ctx, vec![]);
+    let frame = phenom_live_frame(&mut app, &ctx, vec![]);
+    phenom_live_text(&frame, "Unknown");
+    assert!(!frame.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if matches!(t.galley.text(), "ANSI" | "ISO"))));
+    assert_eq!(recorder.requests().len(), 2, "paint must not retry the write");
+}
+
+#[test]
 fn phenom_universal_live_ui_geometry_readback_mismatch_is_not_saved() {
     let (mut app, recorder) = phenom_live_fixture();
+    // The device reports ANSI even though the previous confirmation and the
+    // requested value were ISO. Publish the observation, not the old cache.
+    app.module_settings.values.insert(103, 1);
     recorder.respond_by(|r| {
         if r[..4] == [0xfe, 0x0b, 103, 0] {
             Some(Ok(*r))
@@ -386,7 +445,7 @@ fn phenom_universal_live_ui_geometry_readback_mismatch_is_not_saved() {
             None
         }
     });
-    let (group, field) = app.phenom_universal_field(103).unwrap();
+    let (group, field) = app.qmk_universal_field(103).unwrap();
     app.write_module_setting_value(group, &field, 1);
     let ctx = egui::Context::default();
     for _ in 0..1000 {
@@ -398,6 +457,7 @@ fn phenom_universal_live_ui_geometry_readback_mismatch_is_not_saved() {
     }
     assert!(!app.hid_write_task_active());
     assert_eq!(app.module_settings.value(103), 0);
+    assert!(app.entlayout_portable_settings_snapshot().iter().any(|s| s.qsid == 103 && s.value == 0));
     assert!(matches!(
         app.settings_write_status(103),
         Some(super::super::settings_write_queue::SettingsWriteStatus::Failed(_))
@@ -432,7 +492,7 @@ fn phenom_universal_live_ui_auto_same_value_does_not_set_and_both_chords_verify(
                         None
                     }
                 });
-                let (group, field) = app.phenom_universal_field(101).unwrap();
+                let (group, field) = app.qmk_universal_field(101).unwrap();
                 app.write_module_setting_value(group, &field, desired);
                 let ctx = egui::Context::default();
                 drain_hid_writes(&mut app, &ctx);
@@ -462,7 +522,7 @@ fn phenom_universal_live_ui_auto_read_failure_never_writes_blindly() {
             None
         }
     });
-    let (group, field) = app.phenom_universal_field(101).unwrap();
+    let (group, field) = app.qmk_universal_field(101).unwrap();
     app.write_module_setting_value(group, &field, 1);
     let ctx = egui::Context::default();
     drain_hid_writes(&mut app, &ctx);
@@ -493,12 +553,12 @@ fn phenom_universal_live_ui_generation_discards_old_result_and_pending_geometry(
             None
         }
     });
-    let (group, field) = app.phenom_universal_field(101).unwrap();
+    let (group, field) = app.qmk_universal_field(101).unwrap();
     app.write_module_setting_value(group, &field, 1);
     entered_rx
         .recv_timeout(std::time::Duration::from_secs(1))
         .unwrap();
-    let (group, field) = app.phenom_universal_field(103).unwrap();
+    let (group, field) = app.qmk_universal_field(103).unwrap();
     app.write_module_setting_value(group, &field, 1);
     app.reset_settings_write_context();
     app.connection_generation = app.connection_generation.wrapping_add(1);
@@ -539,12 +599,12 @@ fn phenom_universal_live_ui_disconnect_fails_pending_without_replaying() {
             None
         }
     });
-    let (group, field) = app.phenom_universal_field(101).unwrap();
+    let (group, field) = app.qmk_universal_field(101).unwrap();
     app.write_module_setting_value(group, &field, 1);
     entered_rx
         .recv_timeout(std::time::Duration::from_secs(1))
         .unwrap();
-    let (group, field) = app.phenom_universal_field(103).unwrap();
+    let (group, field) = app.qmk_universal_field(103).unwrap();
     app.write_module_setting_value(group, &field, 1);
     release_tx.send(()).unwrap();
     let ctx = egui::Context::default();

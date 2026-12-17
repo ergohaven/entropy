@@ -502,8 +502,10 @@ fn deferred_full_layout_data_ready(
 impl EntropyApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn selected_settings_deferred_sections(&self) -> &'static [DeferredLoadSection] {
-        if self.settings_tab == SettingsTab::Encoders && self.encoder_qube_module_route_retired() {
-            // Hiding the Modules route must not detach its global encoder owner.
+        if (self.settings_tab == SettingsTab::Encoders && self.encoder_qube_module_route_retired())
+            || (self.settings_tab == SettingsTab::LiveFeatures && self.qmk_universal_field(103).is_some())
+        {
+            // Moved controls still read through the Modules section on staged connections.
             &[DeferredLoadSection::Modules]
         } else {
             settings_tab_deferred_sections(self.settings_tab)
@@ -1053,8 +1055,6 @@ impl EntropyApp {
                 self.combo_dirty = false;
                 self.combo_edit_revision = self.combo_edit_revision.wrapping_add(1);
                 self.combo_attempted_revision = None;
-                self.combo_names
-                    .resize(self.combo_entries.len(), String::new());
                 normalize_combo_colors(&mut self.combo_colors, self.combo_entries.len());
                 let highest_used = self
                     .combo_entries
@@ -1091,25 +1091,23 @@ impl EntropyApp {
             }
             DeferredLoadPayload::KeyOverrides(entries) => {
                 self.key_override_entries = entries;
-                let mut invalid_modifier_triggers = 0;
-                for entry in &mut self.key_override_entries {
+                self.key_override_pending_slots.clear();
+                for (slot, entry) in self.key_override_entries.iter_mut().enumerate() {
                     if entry.native.is_none() && matches!(entry.trigger, crate::keyboard::KeyBinding::Vial(0x00E0..=0x00E7)) && entry.options.enabled {
                         Self::normalize_key_override_entry(entry);
-                        invalid_modifier_triggers += 1;
+                        self.key_override_pending_slots.insert(slot, false);
                     }
                 }
-                self.key_override_names
-                    .resize(self.key_override_entries.len(), String::new());
                 self.key_override_visible_count = 1;
                 self.selected_key_override = 0;
-                self.key_override_dirty = invalid_modifier_triggers > 0;
-                if invalid_modifier_triggers > 0 {
+                self.key_override_dirty = !self.key_override_pending_slots.is_empty();
+                if self.key_override_dirty {
                     log::warn!(
-                        "Disabled {invalid_modifier_triggers} invalid Key Override modifier trigger(s)"
+                        "Disabled {} invalid Key Override modifier trigger(s)",
+                        self.key_override_pending_slots.len()
                     );
                 }
                 self.key_override_undo_stack.clear();
-                self.key_override_recovery_pending = false;
                 self.deferred_device_load.set_section_status(
                     DeferredLoadSection::KeyOverrides,
                     DeferredLoadStatus::Loaded,
@@ -1117,8 +1115,6 @@ impl EntropyApp {
             }
             DeferredLoadPayload::AltRepeat(entries) => {
                 self.alt_repeat_entries = entries;
-                self.alt_repeat_names
-                    .resize(self.alt_repeat_entries.len(), String::new());
                 self.alt_repeat_visible_count = if self.alt_repeat_entries.is_empty() {
                     1
                 } else {
@@ -1458,6 +1454,9 @@ impl EntropyApp {
         }
         if let Some(previous) = self.device_about_info.as_ref() {
             result.about_info.battery_halves = previous.battery_halves;
+            if let Some(battery) = result.about_info.battery_halves.as_mut() {
+                battery.usb_powered = [None; 2];
+            }
         }
     }
 
@@ -2508,6 +2507,36 @@ mod tests {
             state.next_background_layer_step(),
             Some((1, BackgroundLayerStep::Keymap { local_offset: 0 }))
         );
+    }
+
+    #[test]
+    fn universal_qmk_live_features_reads_geometry_through_deferred_modules() {
+        let mut app = staged_app();
+        let mut context = context();
+        let definition = serde_json::from_str(include_str!(
+            "../../tests/fixtures/phenom-universal-symbols-test1.json"
+        ))
+        .unwrap();
+        app.layout = Some(KeyboardLayout::from_vial_json(&definition).unwrap());
+        app.supported_qmk_settings = vec![100, 101, 102, 103];
+        app.module_settings = EntropyApp::module_settings_from_definition(
+            &definition,
+            &app.supported_qmk_settings,
+        );
+        context.json = std::sync::Arc::new(definition);
+        context.modules_supported = true;
+        context.supported_qmk_settings = std::sync::Arc::new(app.supported_qmk_settings.clone());
+        app.deferred_device_load = DeferredDeviceLoadState::staged(context);
+        app.main_menu_tab = MainMenuTab::Settings;
+        app.settings_tab = SettingsTab::LiveFeatures;
+
+        assert_eq!(
+            app.deferred_request_for_current_view(false).and_then(|r| r.section()),
+            Some(DeferredLoadSection::Modules),
+        );
+        app.deferred_device_load
+            .set_section_status(DeferredLoadSection::Modules, DeferredLoadStatus::Loaded);
+        assert!(app.deferred_request_for_current_view(false).is_none());
     }
 
     #[test]
