@@ -2263,6 +2263,59 @@ mod repeat_lifecycle_tests {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn vial_macro_worker_fixture(
+    count: u8,
+    size: u16,
+    fault: Option<(usize, crate::hid::TestHidFault)>,
+) -> (EntropyApp, crate::hid::TestHidRecorder) {
+    let mut app = EntropyApp::new_inert_for_test();
+    let (hid, recorder) = crate::hid::HidDevice::test_device_with_fault_after_requests(fault);
+    recorder.respond_by(move |request| {
+        let mut reply = [0; 32];
+        match request[0] {
+            0x0C => reply[..2].copy_from_slice(&[0x0C, count]),
+            0x0D => {
+                reply[0] = 0x0D;
+                reply[1..3].copy_from_slice(&size.to_be_bytes());
+            }
+            // This fixture starts with an empty firmware macro pool.
+            0x0E => reply[..4].copy_from_slice(&request[..4]),
+            _ => return None,
+        }
+        Some(Ok(reply))
+    });
+    app.hid_device = Some(hid.into());
+    app.keycode_picker.macro_count = usize::from(count);
+    app.keycode_picker.supports_macro = count > 0;
+    (app, recorder)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn poll_until_vial_hid_idle(app: &mut EntropyApp, ctx: &egui::Context) {
+    // This is a deadlock guard, not a keyboard latency requirement. Wait for
+    // the real worker result and pass it unchanged through the completion owner.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Some(task) = app.vial_hid_task.as_mut() {
+        match task
+            .receiver
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        {
+            Ok(result) => {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                sender.send(result).unwrap();
+                task.receiver = receiver;
+            }
+            // Let the production owner apply its channel-failure path too.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("Keyboard HID worker did not complete before the deadlock guard");
+            }
+        }
+        app.poll_vial_hid_task(ctx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2330,34 +2383,6 @@ mod tests {
             supports_rmk_native_tap_dance_actions: false,
             supports_rmk_combo_layers: false,
         })
-    }
-
-    fn poll_until_vial_hid_idle(app: &mut EntropyApp, ctx: &egui::Context) {
-        // This is a deadlock guard, not a keyboard latency requirement. Wait
-        // for the actual worker's terminal result instead of racing its full
-        // protocol/readback workload against 100 one-millisecond UI polls.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while let Some(task) = app.vial_hid_task.as_mut() {
-            match task
-                .receiver
-                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-            {
-                Ok(result) => {
-                    // Put the unchanged result back at the owning poller's
-                    // boundary: generation, handle restoration and rollback
-                    // stay real. No fabricated completion or protocol bypass.
-                    let (sender, receiver) = std::sync::mpsc::channel();
-                    sender.send(result).unwrap();
-                    task.receiver = receiver;
-                }
-                // Let the production owner apply its channel-failure path too.
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    panic!("Keyboard HID worker did not complete before the deadlock guard");
-                }
-            }
-            app.poll_vial_hid_task(ctx);
-        }
     }
 
     #[test]
@@ -2453,7 +2478,7 @@ mod tests {
             ..Default::default()
         });
         let hid = crate::device_session::DeviceSession::from(hid);
-        crate::golden_frames::fake_rmk_keyboard(&recorder);
+        crate::golden_frames::fake_rmk_keyboard_with_macro_count(&recorder, 2);
         let key_write = |binding| VialHidOperation::KeyWrite {
             layer: 1,
             key_index: 0,
@@ -2495,7 +2520,12 @@ mod tests {
             VialHidOperation::MacroWrite {
                 macros: vec![b"ab".to_vec(), Vec::new()],
                 revision: 1,
-                capabilities: Default::default(),
+                capabilities: crate::action_support::Capabilities {
+                    firmware: crate::action_support::FirmwareFamily::Rmk,
+                    macro_count: 2,
+                    macros: true,
+                    ..Default::default()
+                },
                 macro_capabilities: Default::default(),
             },
         ];
@@ -2871,12 +2901,9 @@ mod tests {
     #[test]
     fn macro_write_uses_the_serialized_background_transport() {
         let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = EntropyApp::new(&creation_context);
-        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        let (mut app, recorder) = vial_macro_worker_fixture(32, 64, None);
         let mut macros = vec![Vec::new(); 32];
         macros[0] = vec![b'x'; 30];
-        app.hid_device = Some(hid.into());
         app.keycode_picker.macro_texts = macros;
         app.keycode_picker.mark_macros_dirty();
 
@@ -2889,25 +2916,24 @@ mod tests {
         poll_until_vial_hid_idle(&mut app, &ctx);
 
         assert!(app.hid_device.is_some());
-        assert!(!app.keycode_picker.macros_dirty);
+        assert!(!app.keycode_picker.macros_dirty, "{}", app.status_msg);
         let requests = recorder.requests();
-        assert_eq!(requests.len(), 4);
+        assert_eq!(requests.len(), 7);
         assert_eq!(requests[0][0], 0x0D);
-        assert_eq!(&requests[1][..4], &[0x0F, 0, 0, 28]);
-        assert_eq!(&requests[2][..4], &[0x0F, 0, 28, 28]);
-        assert_eq!(&requests[3][..4], &[0x0F, 0, 56, 6]);
+        assert_eq!(requests[1][0], 0x0C);
+        assert_eq!(&requests[2][..4], &[0x0E, 0, 0, 28]);
+        assert_eq!(&requests[3][..4], &[0x0E, 0, 28, 28]);
+        assert_eq!(&requests[4][..4], &[0x0F, 0, 0, 28]);
+        assert_eq!(&requests[5][..4], &[0x0F, 0, 28, 28]);
+        assert_eq!(&requests[6][..4], &[0x0F, 0, 56, 6]);
     }
 
     #[test]
     fn failed_background_macro_write_waits_for_a_new_edit_before_retrying() {
         let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = EntropyApp::new(&creation_context);
-        let (hid, recorder) = crate::hid::HidDevice::test_device_with_fault_after_requests(Some((
-            1,
-            crate::hid::TestHidFault::Timeout,
-        )));
-        app.hid_device = Some(hid.into());
+        // Fail the first SET, after size, count and the two prior-buffer GETs.
+        let (mut app, recorder) =
+            vial_macro_worker_fixture(32, 64, Some((4, crate::hid::TestHidFault::Timeout)));
         app.keycode_picker.macro_texts = vec![Vec::new(); 32];
         app.keycode_picker.mark_macros_dirty();
         let failed_revision = app.keycode_picker.macro_edit_revision;
@@ -2920,19 +2946,48 @@ mod tests {
             app.keycode_picker.macro_attempted_revision,
             Some(failed_revision)
         );
-        let request_count = recorder.requests().len();
+        let requests = recorder.requests();
+        assert_eq!(requests.len(), 5);
+        assert_eq!(&requests[4][..4], &[0x0F, 0, 0, 28]);
         app.maybe_start_macro_write(&ctx);
         assert!(!app.vial_hid_task_active());
-        assert_eq!(recorder.requests().len(), request_count);
+        assert_eq!(recorder.requests(), requests);
+    }
+
+    #[test]
+    fn disconnect_during_prior_macro_read_revokes_write_permission() {
+        let ctx = egui::Context::default();
+        let (mut app, recorder) =
+            vial_macro_worker_fixture(2, 64, Some((2, crate::hid::TestHidFault::Disconnect)));
+        app.layout = Some(single_key_layout(0x0004));
+        app.keycode_picker.macro_texts = vec![b"ab".to_vec(), Vec::new()];
+        app.keycode_picker.mark_macros_dirty();
+        let generation = app.connection_generation;
+
+        app.maybe_start_macro_write(&ctx);
+        assert!(app.vial_hid_task_active());
+        poll_until_vial_hid_idle(&mut app, &ctx);
+
+        assert_eq!(app.connection_generation, generation.wrapping_add(1));
+        assert!(app.hid_device.is_none());
+        assert!(app.layout.is_none());
+        assert!(!app.keycode_picker.supports_macro);
+        assert_eq!(app.keycode_picker.macro_count, 0);
+        assert!(app.status_msg.contains("HID device disconnected"));
+        assert_eq!(
+            recorder
+                .requests()
+                .iter()
+                .map(|request| request[0])
+                .collect::<Vec<_>>(),
+            [0x0D, 0x0C, 0x0E]
+        );
     }
 
     #[test]
     fn a_new_macro_edit_after_failure_can_start_another_write() {
         let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = EntropyApp::new(&creation_context);
-        let (hid, _) = crate::hid::HidDevice::test_device();
-        app.hid_device = Some(hid.into());
+        let (mut app, _) = vial_macro_worker_fixture(32, 64, None);
         app.keycode_picker.macro_texts = vec![Vec::new(); 32];
         app.keycode_picker.mark_macros_dirty();
         let failed_revision = app.keycode_picker.macro_edit_revision;
@@ -2988,10 +3043,7 @@ mod tests {
     #[test]
     fn macro_write_over_the_keyboard_memory_is_not_started_and_stays_dirty() {
         let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = EntropyApp::new(&creation_context);
-        let (hid, recorder) = crate::hid::HidDevice::test_device();
-        app.hid_device = Some(hid.into());
+        let (mut app, recorder) = vial_macro_worker_fixture(2, 16, None);
         app.device_about_info = Some(DeviceAboutInfo {
             macro_memory_bytes: Some(16),
             ..Default::default()
@@ -3028,10 +3080,7 @@ mod tests {
     #[test]
     fn macro_write_is_not_blocked_when_the_board_did_not_report_its_memory() {
         let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = EntropyApp::new(&creation_context);
-        let (hid, _) = crate::hid::HidDevice::test_device();
-        app.hid_device = Some(hid.into());
+        let (mut app, _) = vial_macro_worker_fixture(2, 64, None);
         app.device_about_info = Some(DeviceAboutInfo::default());
         app.keycode_picker.macro_texts = vec![vec![b'x'; 15], Vec::new()];
         app.keycode_picker.mark_macros_dirty();

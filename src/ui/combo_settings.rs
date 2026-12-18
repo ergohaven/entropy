@@ -1294,9 +1294,7 @@ mod tests {
             (egui::PointerButton::Primary, 0x242D, "Hold Alt/key"),
             (egui::PointerButton::Secondary, 0x342D, "Hold Alt/key"),
         ] {
-            let ctx = egui::Context::default();
-            let creation_context = eframe::CreationContext::_new_kittest(ctx);
-            let mut app = EntropyApp::new(&creation_context);
+            let mut app = EntropyApp::new_inert_for_test();
             app.combo_entries = vec![ComboEntry::default()];
             app.keycode_picker.language = crate::i18n::Language::English;
             app.open_combo_key_picker(0, ComboPickField::Output);
@@ -1327,14 +1325,12 @@ mod tests {
                 harness.state().keycode_picker.modifier_key_base()
             };
             assert_eq!(pending, Some(expected & 0xFF00));
-            let title_key = if is_mod_tap {
-                "key_picker.pick_tap_key_title"
-            } else {
-                "key_picker.pick_modifier_combo_title"
-            };
-            let title = crate::i18n::tr_catalog(crate::i18n::Language::English, title_key);
-            harness.get_by_label(title);
 
+            // Both phases stay in the shared picker. Select the key from the
+            // normal Symbols tab, not a phase-specific dialog.
+            harness.get_by_label("Key Picker");
+            harness.get_by_role_and_label(Role::Tab, "Symbols").click();
+            harness.run();
             harness.get_by_role_and_label(Role::Button, "_ -").click();
             harness.run();
             assert_eq!(

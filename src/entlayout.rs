@@ -43,7 +43,8 @@ fn preserve_local_default_metadata(
     // Default's display name is host metadata, not a resident FULL name. Layer
     // labels without a firmware QSID are likewise local metadata: preserve them
     // rather than inventing a conflict with generated firmware fallback labels.
-    // Supported native labels still require the strict physical comparison.
+    // Keep supported native labels in the physical baseline; a different
+    // authored label belongs to the separately captured host Default.
     default.name = authored.name.clone();
     for (layer, label) in default.layer_names.iter_mut().enumerate() {
         if !supported_qmk_settings.contains(&(200 + layer as u16)) {
@@ -684,7 +685,11 @@ mod version_compat_export_tests {
             Ok(_) => panic!("unsupported Magic import unexpectedly succeeded"),
             Err(error) => error,
         };
-        assert!(error.to_string().contains("0x7001"), "{error}");
+        let reason = error.to_string();
+        assert!(
+            reason.contains("Magic action") && reason.contains("capability mask"),
+            "{reason}"
+        );
         assert!(recorder.requests().is_empty(), "preflight wrote to HID");
     }
 
@@ -2210,8 +2215,14 @@ impl EntropyApp {
         preserve_local_default_metadata(&mut settings, known, &self.supported_qmk_settings,
             layout.live_features.qmk_settings_confirmed,
         )?;
+        // Match worker preparation: the standalone map and native labels
+        // come from the keyboard, not the separately captured host draft.
+        let mut bundle = self.entlayout_snapshot_with_profiles(Some(&settings));
         let prepared = prepare_host_application_library(settings, known.cloned(), &device, &records)?;
-        Ok(self.entlayout_snapshot_with_profiles(Some(&prepared)))
+        if let Some(bundle) = &mut bundle {
+            capture_host_application_library(bundle, &prepared);
+        }
+        Ok(bundle)
     }
 
     fn entlayout_snapshot(&self) -> Option<EntLayoutFile> {
@@ -6411,6 +6422,7 @@ mod tests {
             .unwrap()["definition"];
         let mut app = EntropyApp::new_inert_for_test();
         app.layout = Some(KeyboardLayout::from_vial_json(definition).unwrap());
+        app.keycode_picker.macro_texts.clear(); // No macro pool on this fixture.
         app.layer_count = 4;
         let key_count = app.layout.as_ref().unwrap().keys.len();
         app.layout.as_mut().unwrap().layers = vec![vec![0u16.into(); key_count]; 4];
@@ -6915,6 +6927,7 @@ mod tests {
             .unwrap()["definition"];
         let mut app = EntropyApp::new_inert_for_test();
         app.layout = Some(KeyboardLayout::from_vial_json(definition).unwrap());
+        app.keycode_picker.macro_texts.clear(); // No macro pool on this fixture.
         app.layer_count = 4;
         let key_count = app.layout.as_ref().unwrap().keys.len();
         app.layout.as_mut().unwrap().layers = vec![vec![0u16.into(); key_count]; 4];
@@ -7499,6 +7512,7 @@ mod tests {
             serde_json::from_str(include_str!("../tests/fixtures/k04-vial-b4709ab9.json")).unwrap();
         let mut app = EntropyApp::new_inert_for_test();
         app.layout = Some(KeyboardLayout::from_vial_json(&definition).unwrap());
+        app.keycode_picker.macro_texts.clear(); // No macro pool on this fixture.
         app.layer_count = 1;
         app.layout.as_mut().unwrap().layers =
             vec![vec![0u16.into(); app.layout.as_ref().unwrap().keys.len()]];
@@ -7664,6 +7678,7 @@ mod tests {
         (encoder.x, encoder.y, encoder.rotation_x, encoder.rotation_y) = (12.0, 6.0, 10.0, 6.0);
         let mut app = EntropyApp::new_inert_for_test();
         app.layout = Some(legacy);
+        app.keycode_picker.macro_texts.clear();
         app.layout_options_value = Some(1);
         let serialized = serde_json::to_string(&app.entlayout_snapshot().unwrap()).unwrap();
         (serde_json::from_str(&serialized).unwrap(), target)

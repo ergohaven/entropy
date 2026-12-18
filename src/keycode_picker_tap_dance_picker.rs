@@ -203,6 +203,9 @@ mod tests {
         let binding =
             crate::universal_symbols::binding(crate::universal_symbols::USER_SYMBOL_START);
         let mut picker = KeycodePicker {
+            supports_rmk_native_key_actions: true,
+            supports_rmk_native_tap_dance_actions: true,
+            supports_universal_symbols: true,
             tap_dance_entries: vec![TapDanceEntry::default()],
             ..Default::default()
         };
@@ -224,6 +227,9 @@ mod tests {
             for id in 0xB5..=0xB7 {
                 let binding = crate::universal_symbols::binding(id);
                 let mut picker = KeycodePicker {
+                    supports_rmk_native_key_actions: true,
+                    supports_rmk_native_tap_dance_actions: true,
+                    supports_universal_russian_letters: true,
                     tap_dance_entries: vec![TapDanceEntry::default()],
                     rynk_board,
                     ..Default::default()
@@ -254,6 +260,9 @@ mod tests {
     fn a_rynk_board_takes_tap_dance_picks_as_rynk_actions() {
         let user_id = crate::universal_symbols::USER_SYMBOL_START;
         let mut picker = KeycodePicker {
+            supports_rmk_native_key_actions: true,
+            supports_rmk_native_tap_dance_actions: true,
+            supports_universal_symbols: true,
             tap_dance_entries: vec![TapDanceEntry::default()],
             rynk_board: true,
             ..Default::default()

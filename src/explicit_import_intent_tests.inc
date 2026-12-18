@@ -167,7 +167,7 @@ fn import_first_owner_action(equal: bool, successor: u8) {
     app.qmk_hid_hosts[&owner].test_set_device_inventory(Vec::new());
     // Import through the production file reader, validation, sidecars, HID and persistence gates.
     let report = app.import_entlayout_from_path(&path).unwrap();
-    assert!(report.contains("Application layouts:"), "{report}");
+    assert!(report.contains("App profiles: 2"), "{report}");
     assert_eq!(app.app_settings.application_layouts[&key].layouts[&application].layers[0][0], 37);
     assert_eq!(load_app_settings().application_layouts[&key].layouts[&application].layers[0][0], 37);
     assert_eq!(load_app_settings().application_layouts["unrelated-import-device"], unrelated);

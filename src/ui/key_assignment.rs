@@ -1039,7 +1039,11 @@ mod tests {
         ] {
             let ctx = egui::Context::default();
             let mut app = EntropyApp::new_inert_for_test();
-            app.layout = Some(test_layout(&[0], &[]));
+            let mut layout = test_layout(&[0], &[]);
+            layout.layers.resize(4, vec![KeyBinding::Vial(0)]);
+            layout.encoder_layers.resize_with(4, Vec::new);
+            app.keycode_picker.layer_count = layout.layers.len();
+            app.layout = Some(layout);
             app.keycode_picker.supports_rmk_native_key_actions = true;
             let profile = VialMorseProfile {
                 raw: (1u64 << 45) | 180,
@@ -1165,6 +1169,7 @@ mod tests {
         app.combo_entries = vec![ComboEntry::default()];
         app.combo_pick_target = Some((0, ComboPickField::Output));
         app.keycode_picker.supports_rmk_native_combo_output = true;
+        app.keycode_picker.supports_universal_symbols = true;
         app.keycode_picker.result = Some(binding);
 
         app.apply_picker_results(&ctx);
@@ -1184,13 +1189,18 @@ mod tests {
         app.combo_pick_target = Some((0, ComboPickField::Trigger(0)));
         app.selected_key = Some((0, 0));
         app.keycode_picker.supports_rmk_native_combo_output = true;
+        app.keycode_picker.supports_universal_symbols = true;
+        app.keycode_picker.language = crate::i18n::Language::English;
         app.keycode_picker.result = Some(binding);
 
         app.apply_picker_results(&ctx);
 
         assert_eq!(app.combo_entries[0].keys[0], 0);
         assert!(!app.combo_dirty);
-        assert!(app.status_msg.contains("not supported"));
+        assert_eq!(
+            app.status_msg,
+            "Action assignment refused: The target does not support native actions"
+        );
     }
 
     #[test]
@@ -1228,12 +1238,17 @@ mod tests {
         }];
         app.key_override_pick_target = Some(KeyOverridePickField::Trigger);
         app.selected_key = Some((0, 0));
+        app.keycode_picker.supports_universal_symbols = true;
+        app.keycode_picker.language = crate::i18n::Language::English;
         app.keycode_picker.result = Some(binding);
 
         app.apply_picker_results(&ctx);
 
         assert_eq!(app.key_override_entries[0].trigger, crate::keyboard::KeyBinding::Vial(0x0004));
-        assert!(app.status_msg.contains("not supported"));
+        assert_eq!(
+            app.status_msg,
+            "Action assignment refused: The target does not support native actions"
+        );
     }
 
     #[test]
@@ -1586,6 +1601,9 @@ mod tests {
         use rmk_types_rynk::action::{Action, KeyAction};
         let ctx = egui::Context::default();
         let (mut app, state) = rynk_app(&ctx, "picker-universal-symbol");
+        app.keycode_picker.rynk_board = true;
+        app.keycode_picker.supports_rmk_native_key_actions = true;
+        app.keycode_picker.supports_universal_symbols = true;
         let user_id = crate::universal_symbols::USER_SYMBOL_START;
         app.selected_key = Some((0, 0));
         app.keycode_picker.result = Some(crate::universal_symbols::binding(user_id));
@@ -1662,6 +1680,9 @@ mod tests {
         use rmk_types_rynk::action::{Action, KeyAction};
         let ctx = egui::Context::default();
         let (mut app, state) = rynk_app(&ctx, "picker-during-write");
+        app.keycode_picker.rynk_board = true;
+        app.keycode_picker.supports_rmk_native_key_actions = true;
+        app.keycode_picker.supports_universal_symbols = true;
         // The first write takes the session until it returns.
         assert!(app.assign_key_binding(&ctx, 0, 1, crate::keyboard::KeyBinding::Vial(0x0006)));
         assert!(app.hid_write_task_active());

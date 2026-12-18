@@ -279,25 +279,31 @@ mod tests {
         let picker = KeycodePicker {
             session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::TapKey { base: 0x4400, original: None }, suspended: None }),
             language: crate::i18n::Language::English,
+            layer_count: 5,
             ..Default::default()
         };
         let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1_400.0, 1_000.0))
             .with_context_setup(setup_picker_test_fonts)
             .build_ui_state(
-            |ui, picker: &mut KeycodePicker| {
-                picker.show(
-                    ui.ctx(),
-                    DeferredPickerDataState::Ready,
-                    DeferredPickerDataState::Ready,
-                );
-            },
-            picker,
-        );
+                |ui, picker: &mut KeycodePicker| {
+                    picker.show(
+                        ui.ctx(),
+                        DeferredPickerDataState::Ready,
+                        DeferredPickerDataState::Ready,
+                    );
+                },
+                picker,
+            );
         harness.run();
-        harness.get_by_label(tr_picker(
-            crate::i18n::Language::English,
-            "key_picker.pick_tap_key_title",
-        ));
+        let language = crate::i18n::Language::English;
+        harness.get_by_label(tr_picker(language, "key_picker.title"));
+        assert!(harness
+            .query_by_label(tr_picker(language, "key_picker.pick_tap_key_title"))
+            .is_none());
+        harness.key_press(egui::Key::B);
+        harness.run();
+        assert_eq!(harness.state().result, Some(0x4405.into()));
     }
 
     #[test]
@@ -648,19 +654,6 @@ mod tests {
         assert!(!picker.macros_dirty);
     }
 
-    fn collect_text(shape: &egui::Shape, text: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Text(text_shape) => {
-                text.push(text_shape.galley.job.text.clone());
-            }
-            egui::Shape::Vec(shapes) => {
-                for shape in shapes {
-                    collect_text(shape, text);
-                }
-            }
-            _ => {}
-        }
-    }
 
     #[test]
     fn universal_symbols_are_hidden_without_firmware_capability() {
@@ -798,14 +791,18 @@ mod tests {
             .iter()
             .find(|keycode| keycode.name == "QK_ALT_REPEAT_KEY")
             .unwrap();
-        let picker = KeycodePicker {
+        let mut picker = KeycodePicker {
             supports_repeat_key: true,
             supports_alt_repeat_key: false,
             ..Default::default()
         };
-
+        picker.open_full_key_picker(KeycodeTab::Special);
         assert!(picker.vial_keycode_supported(repeat));
         assert!(!picker.vial_keycode_supported(alt_repeat));
+        picker.supports_repeat_key = false;
+        picker.supports_alt_repeat_key = true;
+        assert!(!picker.vial_keycode_supported(repeat));
+        assert!(picker.vial_keycode_supported(alt_repeat));
     }
 
     #[test]
@@ -848,6 +845,7 @@ mod tests {
             ..Default::default()
         };
 
+        picker.open_full_key_picker(KeycodeTab::Basic);
         let tabs = picker.visible_vial_tabs();
         assert!(tabs.contains(&KeycodeTab::Bluetooth));
         assert!(tabs.contains(&KeycodeTab::Custom));
@@ -879,35 +877,22 @@ mod tests {
     }
 
     #[test]
-    fn pending_modifier_picker_renders_layout_and_list_tabs() {
-        let ctx = egui::Context::default();
-        let mut picker = KeycodePicker::default();
-        picker.open_full_key_picker(picker.selected_tab);
-        picker.begin_picker_phase(PickerPhase::ModifierKey { base: 0x0100 });
+    fn pending_modifier_picker_uses_shared_basic_and_symbols_tabs() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
 
-        let mut render = || {
-            let mut input = egui::RawInput::default();
-            input.screen_rect = Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1_100.0, 800.0),
-            ));
-            crate::app::discard_texture_deltas(ctx.run_ui(input, |_ui| {
-                picker.show(
-                    &ctx,
-                    DeferredPickerDataState::Ready,
-                    DeferredPickerDataState::Ready,
-                );
-            }))
-        };
-        let _ = render();
-        let output = render();
-        let mut text = Vec::new();
-        for clipped_shape in &output.shapes {
-            collect_text(&clipped_shape.shape, &mut text);
-        }
-
-        assert!(text.iter().any(|value| value == "List"), "{text:?}");
-        assert!(text.iter().any(|value| value == "Layout"), "{text:?}");
+        let mut picker = english_picker();
+        assert!(picker.begin_picker_phase(PickerPhase::ModifierKey { base: 0x0100 }));
+        let mut harness = open_picker_harness(picker);
+        harness.get_by_role_and_label(Role::Tab, "Basic");
+        harness.get_by_role_and_label(Role::Tab, "Symbols").click();
+        harness.run();
+        assert_eq!(harness.state().selected_tab, KeycodeTab::Symbols);
+        assert_eq!(harness.state().modifier_key_base(), Some(0x0100));
+        assert!(harness.state().result.is_none());
+        harness.key_press(egui::Key::A);
+        harness.run();
+        assert_eq!(harness.state().result, Some(0x0104.into()));
     }
 
     #[test]
@@ -951,6 +936,9 @@ mod tests {
             let mut picker = KeycodePicker {
             session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
                 supports_rmk_native_key_actions: true,
+                supports_macro: true,
+                macro_count: 6,
+                layer_count: 4,
                 ..Default::default()
             };
             picker.finish_quantum_pending_key(base, 0x7705, true);
@@ -985,12 +973,25 @@ mod tests {
         use rmk_types::action::{Action, KeyAction};
         use rmk_types::keycode::HidKeyCode;
         use rmk_types::modifier::ModifierCombination;
+        let original = KeyAction::TapHold(
+            Action::TriggerMacro(5),
+            Action::LayerOn(3),
+            Default::default(),
+        );
         let mut picker = KeycodePicker {
-            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
+            supports_macro: true,
+            macro_count: 6,
+            layer_count: 4,
             ..Default::default()
         };
-        picker.finish_quantum_pending_key(0x4300, 0x0222, true);
+        picker.open_full_key_picker(KeycodeTab::Modifiers);
+        picker.set_native_endpoint_permission(true);
+        assert!(picker.begin_picker_phase(PickerPhase::TapKey {
+            base: 0x4300,
+            original: Some(original.into()),
+        }));
+        assert!(picker.assign_picker_binding(0x0222.into()));
         assert_eq!(
             picker.result,
             Some(
@@ -1029,6 +1030,9 @@ mod tests {
             )
         );
 
+        assert!(!picker.is_open());
+        picker.open_full_key_picker(KeycodeTab::Modifiers);
+        picker.set_native_endpoint_permission(true);
         picker.finish_quantum_pending_key(0x3100, 0x022F, true);
         assert_eq!(
             picker.result,
@@ -1152,6 +1156,9 @@ mod tests {
             assert!(picker.result.is_none());
             picker.open_full_key_picker(KeycodeTab::Modifiers);
             picker.supports_rmk_native_key_actions = true;
+            picker.supports_macro = true;
+            picker.macro_count = 7;
+            picker.layer_count = 4;
             picker.set_native_endpoint_permission(true);
             picker.begin_picker_phase(PickerPhase::TapKey { base: 0x4200, original: None });
             picker.finish_quantum_pending_key(0x4200, 0x7706, true);
@@ -1173,6 +1180,7 @@ mod tests {
     fn gui_chord_mod_tap_retarget_preserves_held_modifiers() {
         for (base, tap_key, expected) in [(0x2900, 0x0005, 0x2905), (0x2A00, 0x0006, 0x2A06)] {
             let mut picker = KeycodePicker::default();
+            picker.open_full_key_picker(KeycodeTab::Modifiers);
             picker.finish_quantum_pending_key(base, tap_key, true);
 
             assert_eq!(picker.result, Some(expected.into()));
@@ -1181,32 +1189,36 @@ mod tests {
 
     #[test]
     fn key_override_trigger_picker_accepts_qmk_and_rmk_fork_dual_role_values() {
-        let mut picker = KeycodePicker {
-            supports_rmk_native_key_actions: true,
-            ..Default::default()
-        };
+        for supports_rmk_native_key_actions in [false, true] {
+            let mut picker = KeycodePicker {
+                action_firmware: crate::action_support::FirmwareFamily::Qmk,
+                supports_rmk_native_key_actions,
+                layer_count: 2,
+                ..Default::default()
+            };
 
-        picker.open_key_override_trigger_picker(0x4104);
+            picker.open_key_override_trigger_picker(0x4104);
 
-        assert!(picker.is_open());
-        assert!(!picker.regular_grammar().is_some());
-        assert_eq!(picker.selected_tab, KeycodeTab::Modifiers);
-        assert!(!picker.native_endpoint_permission());
-        for value in [0x2204, 0x4104] {
-            assert!(picker.picker_value_supported(value));
+            assert!(picker.is_open());
+            assert!(!picker.regular_grammar().is_some());
+            assert_eq!(picker.selected_tab, KeycodeTab::Modifiers);
+            assert!(!picker.native_endpoint_permission());
+            for value in [0x2204, 0x4104] {
+                assert!(picker.picker_value_supported(value));
+            }
+            for value in [0x0000, 0x0001, 0x00E0, 0x00E7] {
+                assert!(!picker.picker_value_supported(value));
+            }
+
+            picker.assign_keycode_value(0x00E1);
+            assert!(picker.result.is_none());
+            assert!(picker.is_open());
+
+            // RMK Fork's Vial adapter converts this shared wire value to
+            // KeyAction::TapHold on-device; Entropy must not collapse it to zero.
+            picker.finish_quantum_pending_key(0x2200, 0x0004, true);
+            assert_eq!(picker.result, Some(0x2204.into()));
         }
-        for value in [0x0000, 0x0001, 0x00E0, 0x00E7] {
-            assert!(!picker.picker_value_supported(value));
-        }
-
-        picker.assign_keycode_value(0x00E1);
-        assert!(picker.result.is_none());
-        assert!(picker.is_open());
-
-        // RMK Fork's Vial adapter converts this shared wire value to
-        // KeyAction::TapHold on-device; Entropy must not collapse it to zero.
-        picker.finish_quantum_pending_key(0x2200, 0x0004, true);
-        assert_eq!(picker.result, Some(0x2204.into()));
     }
 
     #[test]
@@ -1223,6 +1235,7 @@ mod tests {
     fn magic_picker_rows_and_assignment_follow_the_target_bitmap() {
         let mut picker = KeycodePicker::default();
         picker.magic_keycodes = 1;
+        picker.open_full_key_picker(KeycodeTab::Special);
 
         assert!(picker.picker_value_supported(0x7000));
         assert!(!picker.picker_value_supported(0x7001));
@@ -1237,6 +1250,9 @@ mod tests {
 
         picker.assign_keycode_value(0x7001);
         assert!(picker.result.is_none());
+        assert!(picker.is_open());
+        picker.assign_keycode_value(0x7000);
+        assert_eq!(picker.result, Some(0x7000.into()));
     }
 }
 
@@ -1262,10 +1278,14 @@ mod version_compat_numero_tests {
         picker.supports_extended_russian_letters = true;
         assert_ne!(old, picker.row_fingerprint());
         for id in 0xB5..=0xB7 {
+            assert!(picker.is_open());
             let binding = crate::universal_symbols::binding(id);
             assert!(picker.cached_tab_rows(KeycodeTab::Special).iter().any(|r| r.action == PickerAction::Assign(binding)));
             picker.perform_picker_action(PickerAction::Assign(binding));
             assert_eq!(picker.result.take(), Some(binding));
+            assert!(!picker.is_open());
+            picker.open_full_key_picker(KeycodeTab::Special);
+            picker.set_native_endpoint_permission(true);
         }
         picker.supports_extended_russian_letters = false;
         assert!(!picker.cached_tab_rows(KeycodeTab::Special).iter().any(|r| r.action == PickerAction::Assign(crate::universal_symbols::binding(0xB5))));

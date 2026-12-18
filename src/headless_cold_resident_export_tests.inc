@@ -165,7 +165,12 @@ fn sm62_headless_cancel_during_resident_read_cannot_return_success() {
 #[test]
 fn sm62_resident_export_refuses_loss_of_authored_profiles_and_default_drafts() {
     let _storage = crate::app::app_storage::ScopedTempConfig::new();
-    for case in ["resident-draft", "default-draft", "supported-default-name-conflict"] {
+    for case in [
+        "resident-draft",
+        "default-draft",
+        "supported-default-name-conflict",
+        "invalid-default-geometry",
+    ] {
         let (mut app, session, recorder) = scripted_export_device_app(|_| None, true);
         resident_export_peer(&recorder, "");
         // Run the ordinary read-only preparation before introducing author data.
@@ -185,6 +190,8 @@ fn sm62_resident_export_refuses_loss_of_authored_profiles_and_default_drafts() {
             profile.layers = settings.layouts["default"].layers.clone();
             profile.layer_names[0] = "valuable unsaved native name".into();
             app.supported_qmk_settings.push(200);
+        } else if case == "invalid-default-geometry" {
+            profile.layers[0].pop();
         }
         settings.layouts.insert(profile.id.clone(), profile.clone());
         let key = app.application_layout_device_key().unwrap();
@@ -193,24 +200,27 @@ fn sm62_resident_export_refuses_loss_of_authored_profiles_and_default_drafts() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("valuable.entlayout");
         std::fs::write(&path, b"previous complete backup").unwrap();
-        if case == "resident-draft" {
-            // v10 carries both host authoring and byte-exact physical baselines.
-            let json = app.entlayout_export_json().unwrap().expect("lossless resident draft backup");
+        if case == "invalid-default-geometry" {
+            let error = app.entlayout_export_json().unwrap().expect_err(case);
+            assert!(format!("{error:#}").contains("geometry"), "{case}: {error:#}");
+            app.write_entlayout_export(&path);
+            assert_eq!(std::fs::read(&path).unwrap(), b"previous complete backup", "{case}");
+        } else {
+            // Keep the host drafts distinct from confirmed standalone state and
+            // retain the byte-exact physical resident archive in every case.
+            let json = app.entlayout_export_json().unwrap().expect("lossless draft backup");
             let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
             assert_eq!(saved["application_layouts"][&draft_id], serde_json::to_value(&profile).unwrap());
             assert_eq!(saved["application_raw_profiles"], baseline["application_raw_profiles"]);
             assert_eq!(saved["application_layouts"].as_object().unwrap().len(), 3);
+            assert_eq!(saved["data"]["keymap"], baseline["data"]["keymap"], "{case}");
+            assert_eq!(saved["data"]["layer_names"], baseline["data"]["layer_names"], "{case}");
             app.write_entlayout_export(&path);
             let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             assert_eq!(written["application_layouts"], saved["application_layouts"]);
             assert_eq!(written["application_raw_profiles"], saved["application_raw_profiles"]);
-        } else {
-            // Default has no raw baseline: unresolved physical/author conflicts
-            // must still refuse rather than overwrite the previous backup.
-            let error = app.entlayout_export_json().unwrap().expect_err(case);
-            assert!(format!("{error:#}").contains("author"), "{case}: {error:#}");
-            app.write_entlayout_export(&path);
-            assert_eq!(std::fs::read(&path).unwrap(), b"previous complete backup", "{case}");
+            assert_eq!(written["data"]["keymap"], saved["data"]["keymap"]);
+            assert_eq!(written["data"]["layer_names"], saved["data"]["layer_names"]);
         }
         assert_eq!(serde_json::to_value(&app.app_settings.application_layouts).unwrap(), before);
         assert!(recorder.requests().iter().all(|p| !is_write(p)), "{case}");

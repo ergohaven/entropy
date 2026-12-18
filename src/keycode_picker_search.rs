@@ -247,16 +247,23 @@ mod tests {
 
     #[test]
     fn single_section_heading_is_searchable() {
-        let mut picker = KeycodePicker::default();
+        let mut picker = KeycodePicker {
+            language: crate::i18n::Language::English,
+            ..Default::default()
+        };
         picker.open_full_key_picker(KeycodeTab::Basic);
         let basic_heading = picker.tab_heading(KeycodeTab::Basic).unwrap();
         let results = search(&mut picker, "standard keyboard layout");
-        assert!(!results.is_empty());
-        assert!(results.iter().all(|row| row.tab == KeycodeTab::Basic));
-        assert!(results.iter().all(|row| row.section.is_empty()));
-        assert!(results
-            .iter()
-            .all(|row| row.matches("standard keyboard layout", Some(basic_heading))));
+        assert!(results.iter().any(|row| row.tab == KeycodeTab::Basic));
+        assert!(results.iter().any(|row| row.tab == KeycodeTab::Special));
+        for row in results {
+            match row.tab {
+                KeycodeTab::Basic => assert!(row.section.is_empty()),
+                // The supplemental non-grid Basic keys use the same heading.
+                KeycodeTab::Special => assert_eq!(row.section, basic_heading),
+                _ => panic!("unexpected search result: {row:?}"),
+            }
+        }
     }
 
     #[test]
@@ -348,8 +355,15 @@ mod tests {
 
     #[test]
     fn results_keep_the_home_tab_and_section_users_see() {
+        use crate::firmware_action_evidence::{FirmwareActionEvidence, QmkOptionalAction};
+        let mut reply = [0; 32];
+        reply[4..10].copy_from_slice(b"QMAF\x01\x04");
+        reply[10] = QmkOptionalAction::SpaceCadet as u8;
         let mut picker = KeycodePicker {
             supports_mouse_keys: false,
+            action_firmware: crate::action_support::FirmwareFamily::Qmk,
+            action_evidence: FirmwareActionEvidence::from_vial_dynamic_entries(&reply),
+            magic_keycodes: 1,
             ..Default::default()
         };
         picker.open_full_key_picker(KeycodeTab::Basic);

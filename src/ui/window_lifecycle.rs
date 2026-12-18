@@ -1605,37 +1605,25 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn deferred_exit_does_not_wait_for_macros_their_write_found_over_memory() {
+        use super::super::vial_hid_task::{poll_until_vial_hid_idle, vial_macro_worker_fixture};
+
         let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = EntropyApp::new(&creation_context);
-        let (hid_device, recorder) = crate::hid::HidDevice::test_device();
-        recorder.respond_by(|request| {
-            (request[0] == 0x0D).then(|| {
-                let mut response = [0u8; 32];
-                response[..3].copy_from_slice(&[0x0D, 0, 8]);
-                Ok(response)
-            })
-        });
-        app.hid_device = Some(hid_device.into());
+        let (mut app, recorder) = vial_macro_worker_fixture(1, 8, None);
         app.device_about_info = Some(DeviceAboutInfo::default());
         app.keycode_picker.macro_texts = vec![vec![b'x'; 8]];
         app.keycode_picker.mark_macros_dirty();
+        assert_eq!(app.macro_memory_use(), None);
         app.maybe_start_macro_write(&ctx);
         assert!(
             app.vial_hid_task_active(),
             "an unknown size admits the write"
         );
-        for _ in 0..100 {
-            app.poll_vial_hid_task(&ctx);
-            if !app.vial_hid_task_active() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        poll_until_vial_hid_idle(&mut app, &ctx);
         assert!(
             !app.vial_hid_task_active(),
             "the macro write did not finish"
         );
+        assert!(app.hid_device.is_some(), "close must not rely on a disconnect");
         app.exit_after_hid_write = true;
 
         let output =
@@ -1651,7 +1639,9 @@ mod tests {
         assert!(app.keycode_picker.macros_dirty, "the edit is kept");
         assert_eq!(app.macro_memory_use(), Some((9, 8)));
         let requests = recorder.requests();
-        assert_eq!(requests.len(), 1, "only the size was read");
+        assert_eq!(requests.len(), 3, "preflight reads only; no SET");
         assert_eq!(requests[0][0], 0x0D);
+        assert_eq!(requests[1][0], 0x0C);
+        assert_eq!(&requests[2][..4], &[0x0E, 0, 0, 8]);
     }
 }

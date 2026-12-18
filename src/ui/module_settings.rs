@@ -2954,9 +2954,17 @@ mod tests {
                     assert!(positions
                         .iter()
                         .all(|pos| (pos.x - positions[0].x).abs() < 1.0));
-                    if width > 1000.0 {
-                        assert!(positions[0].x > width / 4.0, "settings list stays centered");
-                    }
+                    // The shared adaptive list widens at 1400 points; its left
+                    // edge is no longer necessarily past one quarter of the page.
+                    let screen = ctx.content_rect();
+                    let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(&ctx);
+                    let list_width = metrics.settings_page_content_width(screen.width());
+                    let expected_label_x = screen.center().x - list_width / 2.0 + 2.0;
+                    assert!(
+                        (positions[0].x - expected_label_x).abs() < 1.0,
+                        "settings list stays centered: label at {}, expected {expected_label_x}",
+                        positions[0].x,
+                    );
                     assert_eq!(app.module_settings.value(134), mode);
                     assert!(app.settings_write_task.is_none());
                 }

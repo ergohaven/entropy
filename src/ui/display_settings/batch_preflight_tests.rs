@@ -6,16 +6,28 @@ fn batch_preflight_rynk_keeps_its_existing_dynamic_write_policy() {
         testing::{board, link, Stored},
         RynkSession,
     };
-    let (mut app, ctx, _) = setup(false);
+    use rmk_types_rynk::protocol::rynk::ergohaven::caps;
+
+    let (mut app, ctx, _) = tap_dance_app();
     let mut stored = Stored::new(1, 2, 1);
+    stored.caps |= caps::UNIVERSAL_SYMBOLS;
     stored.combos = vec![rmk_types_rynk::combo::Combo::empty(); 2];
+    stored.capabilities.max_combos = 2;
     stored.morses = vec![rmk_types_rynk::morse::Morse::default(); 2];
     stored.capabilities.max_morse = 2;
     let (board, state) = board(stored);
     let session = RynkSession::new(link("batch-preflight-rynk", &board));
     session.read_morses().unwrap();
+    // Mirror the live action evidence normally installed by connection apply.
+    let picker = &mut app.keycode_picker;
+    picker.rynk_board = true;
+    picker.supports_rmk_native_key_actions = true;
+    picker.supports_rmk_native_combo_output = true;
+    picker.supports_rmk_native_tap_dance_actions = true;
+    picker.supports_universal_symbols = session.info().caps & caps::UNIVERSAL_SYMBOLS != 0;
     app.hid_device = Some(session.into());
     app.firmware = crate::firmware::FirmwareProtocol::Rynk;
+    app.layout.as_mut().unwrap().firmware = app.firmware;
     app.keycode_picker.tap_dance_entries = vec![Default::default(); 2];
     app.keycode_picker.tap_dance_synced_entries = vec![Default::default(); 2];
     let rynk_action = KeyBinding::Rynk(rmk_types_rynk::action::KeyAction::Single(
@@ -87,23 +99,19 @@ fn ui(app: &mut EntropyApp, ctx: &egui::Context) {
 }
 
 fn setup(numero: bool) -> (EntropyApp, egui::Context, crate::hid::TestHidRecorder) {
-    let (app, ctx, recorder) = tap_dance_app();
-    *app.hid_device
-        .as_ref()
-        .unwrap()
-        .as_vial()
-        .unwrap()
-        .native_capabilities
-        .lock()
-        .unwrap() = Some(crate::rmk_native::RmkNativeCapabilities {
-        version: 1,
-        key_actions: true,
-        tap_dance_actions: true,
-        combo_output: true,
-        universal_symbols: true,
-        universal_numero: numero,
-        ..Default::default()
-    });
+    let (mut app, ctx, recorder) = tap_dance_app();
+    set_native_capabilities(
+        &mut app,
+        crate::rmk_native::RmkNativeCapabilities {
+            version: 1,
+            key_actions: true,
+            tap_dance_actions: true,
+            combo_output: true,
+            universal_symbols: true,
+            universal_numero: numero,
+            ..Default::default()
+        },
+    );
     let storage = std::sync::Arc::new(std::sync::Mutex::new([[0u8; 10]; 256]));
     let native = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     recorder.respond_by(move |r| {
@@ -139,6 +147,25 @@ fn setup(numero: bool) -> (EntropyApp, egui::Context, crate::hid::TestHidRecorde
         }
     });
     (app, ctx, recorder)
+}
+
+fn set_native_capabilities(app: &mut EntropyApp, caps: crate::rmk_native::RmkNativeCapabilities) {
+    // Connection apply supplies the same evidence to the admission owner and
+    // the transport codec. Installing only the latter never reaches preflight.
+    let picker = &mut app.keycode_picker;
+    picker.supports_rmk_native_key_actions = caps.key_actions;
+    picker.supports_rmk_native_combo_output = caps.combo_output;
+    picker.supports_rmk_native_tap_dance_actions = caps.tap_dance_actions;
+    picker.supports_universal_symbols = caps.universal_symbols;
+    picker.supports_universal_numero = caps.universal_numero;
+    *app.hid_device
+        .as_ref()
+        .unwrap()
+        .as_vial()
+        .unwrap()
+        .native_capabilities
+        .lock()
+        .unwrap() = Some(caps);
 }
 
 fn writes(recorder: &crate::hid::TestHidRecorder, before: usize) -> Vec<[u8; 32]> {
@@ -276,20 +303,17 @@ fn batch_preflight_numero_capable_valid_batches_both_orders() {
 fn batch_preflight_combo_profile_mismatch_late_entry() {
     use rmk_types::action::{Action, KeyAction};
     let (mut app, ctx, recorder) = setup(true);
-    *app.hid_device
-        .as_ref()
-        .unwrap()
-        .as_vial()
-        .unwrap()
-        .native_capabilities
-        .lock()
-        .unwrap() = Some(crate::rmk_native::RmkNativeCapabilities {
-        version: 2,
-        key_actions: true,
-        combo_output: true,
-        profile_resolution: true,
-        ..Default::default()
-    });
+    set_native_capabilities(
+        &mut app,
+        crate::rmk_native::RmkNativeCapabilities {
+            version: 2,
+            key_actions: true,
+            combo_output: true,
+            profile_resolution: true,
+            universal_symbols: true,
+            ..Default::default()
+        },
+    );
     let storage = std::sync::Arc::new(std::sync::Mutex::new([0; 10]));
     recorder.respond_by(move |r| {
         if r[..3] == [8, 232, 8] {
@@ -327,7 +351,11 @@ fn batch_preflight_combo_profile_mismatch_late_entry() {
     );
     assert_eq!(app.combo_synced_entries, baseline);
     assert_eq!(app.combo_entries, pending);
-    assert!(app.status_msg.contains("profile"), "{}", app.status_msg);
+    assert!(
+        app.status_msg.contains("No exact profile match"),
+        "{}",
+        app.status_msg
+    );
     assert!(recorder.requests()[before..]
         .iter()
         .any(|r| r[..3] == [8, 232, 8]));
@@ -336,6 +364,8 @@ fn batch_preflight_combo_profile_mismatch_late_entry() {
 #[test]
 fn batch_preflight_combo_new_revision_while_worker_borrowed() {
     let (mut app, ctx, recorder) = setup(false);
+    app.app_settings.language = crate::i18n::Language::English;
+    app.keycode_picker.language = app.app_settings.language;
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let release_rx = std::sync::Mutex::new(release_rx);
@@ -388,7 +418,12 @@ fn batch_preflight_combo_new_revision_while_worker_borrowed() {
     assert_eq!(app.combo_synced_entries, synced);
     assert_eq!(app.combo_attempted_revision, Some(revision));
     assert!(app.combo_dirty);
-    assert!(app.status_msg.contains("Numero is not supported"));
+    assert!(
+        app.status_msg
+            .contains("The firmware does not advertise Numero"),
+        "{}",
+        app.status_msg
+    );
     let before = recorder.requests().len();
     ui(&mut app, &ctx);
     assert_eq!(

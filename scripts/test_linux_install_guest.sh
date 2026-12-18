@@ -28,6 +28,24 @@ run_quiet() {
 	fi
 }
 
+run_arch_pacman() {
+	local out
+	if out="$(pacman "$@" 2>&1)"; then
+		return 0
+	fi
+	# The disposable Arch container may be unable to apply a nested Landlock
+	# ruleset. Keep its outer confinement, pacman's syscall filter and all
+	# package verification intact. Do not retry other installation errors.
+	if [[ -f /.dockerenv && $out == *"the Landlock ruleset could not be applied: Operation not permitted"* ]]; then
+		echo 'Arch container: pacman cannot apply Landlock; retrying with only filesystem sandboxing disabled'
+		run_quiet pacman --disable-sandbox-filesystem "$@"
+	else
+		printf '%s\n' "$out" >&2
+		echo "command failed: pacman $*" >&2
+		return 1
+	fi
+}
+
 family() {
 	local id="" like=""
 	# shellcheck disable=SC1091
@@ -58,8 +76,8 @@ fedora)
 	installed="$(rpm -q --qf '%{VERSION}' "$NAME")"
 	;;
 arch)
-	run_quiet pacman -Sy --noconfirm
-	run_quiet pacman -U --noconfirm "$PKG_DIR"/*.pkg.tar.zst
+	run_arch_pacman -Sy --noconfirm
+	run_arch_pacman -U --noconfirm "$PKG_DIR"/*.pkg.tar.zst
 	installed="$(pacman -Q "$NAME" | awk '{ print $2 }')"
 	installed="${installed%-*}"
 	;;

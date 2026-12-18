@@ -966,8 +966,23 @@ mod tests {
     use super::super::combo_write::ComboWritePlan;
     use super::super::layer_operations::LayerSnapshot;
     use super::super::settings_write_queue::SettingsWriteStatus;
+    #[cfg(target_os = "linux")]
+    use super::super::vial_hid_task::vial_macro_worker_fixture;
     use super::*;
     use crate::keyboard::{KeyboardLayout, LayoutOption, PhysicalKey};
+
+    #[cfg(target_os = "linux")]
+    type TestScanReceiver =
+        std::sync::mpsc::Receiver<(bool, std::sync::mpsc::Sender<Result<Vec<Device>, String>>)>;
+
+    #[cfg(target_os = "linux")]
+    fn intercept_macro_fixture_scans(app: &mut EntropyApp) -> TestScanReceiver {
+        assert!(matches!(app.update_check, UpdateCheckState::Idle));
+        assert!(app.device_manager.devices().is_empty());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.test_device_scan_requests = Some(sender);
+        receiver
+    }
 
     fn start_screen_texts(app: &mut EntropyApp) -> Vec<String> {
         #[cfg(target_os = "linux")]
@@ -1171,17 +1186,23 @@ mod tests {
         let _storage = crate::app::app_storage::ScopedTempConfig::new();
         let mut app = choose_device_from_autolayer(Vec::new());
         let saved = app.app_settings.application_layouts.clone();
+        let mapping_title = crate::i18n::tr_catalog(
+            app.app_settings.language,
+            "autolayer_guide.mapping_title",
+        );
         let texts = start_screen_texts(&mut app);
         assert!(texts.iter().any(|t| t == crate::i18n::tr_catalog(
             crate::i18n::Language::English, "connection.waiting_for_keyboard")),
             "Choose device must show neutral waiting screen, not stale Autolayer: {texts:?}");
         assert!(!texts.iter().any(|t| ["Application layouts", "Autolayer", "Back to connection"].contains(&t.as_str())), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == mapping_title), "{texts:?}");
         assert_eq!(app.app_settings.application_layouts, saved, "saved profiles must survive navigation");
         assert!(!texts.iter().any(|t| ["Enable", "Edit", "Categories", "Add", "Delete"].contains(&t.as_str())), "no stale page actions: {texts:?}");
         // Navigation reset must not disable explicit offline library editing.
         app.open_application_layouts_page();
         let offline = start_screen_texts(&mut app);
-        assert!(offline.iter().any(|t| t == "Autolayer"), "{offline:?}");
+        assert!(offline.iter().any(|t| t == mapping_title), "{offline:?}");
+        assert!(offline.iter().any(|t| t == "Back to connection"), "{offline:?}");
     }
 
     #[test]
@@ -1404,14 +1425,20 @@ mod tests {
         // A non-Magic key a Rynk board cannot hold: ordinary losses still ask
         // for consent, while unsupported QMK Magic is a hard preflight error.
         let mut layout = KeyboardLayout::from_vial_json(&serde_json::json!({
+            "name": "Rynk import fixture",
             "matrix": { "rows": 1, "cols": 1 },
             "layouts": { "keymap": [["0,0"]] }
         }))
         .unwrap();
+        // A same-keyboard Rynk document exercises the loss prompt. A Vial
+        // document instead goes through cross-keyboard transfer review.
+        layout.firmware = FirmwareProtocol::Rynk;
+        app.firmware = FirmwareProtocol::Rynk;
         layout.layers = vec![vec![crate::keyboard::KeyBinding::Vial(0xFFFF)]];
         app.layout = Some(layout);
         let file = storage.path().join("lossy.entlayout");
         std::fs::write(&file, app.entlayout_export_json().unwrap().unwrap()).unwrap();
+        app.layout.as_mut().unwrap().layers[0][0] = 0x0004.into();
         let stored = crate::rynk::session::testing::Stored::new(1, 1, 1);
         let (board, state) = crate::rynk::session::testing::board(stored);
         let link = crate::rynk::session::testing::link("import-consent", &board);
@@ -1419,17 +1446,17 @@ mod tests {
             crate::rynk::session::RynkSession::new(link),
         ));
 
-        app.firmware = FirmwareProtocol::Rynk;
-
         // What the board would lose waits for the user, before any write.
         app.begin_entlayout_import(file.clone());
         app.handle_pending_imports(&ctx, 1.0);
         app.handle_pending_imports(&ctx, 1.1);
-        assert!(app
-            .entlayout_losses_prompt
-            .as_ref()
-            .is_some_and(|(path, _, _)| *path == file));
+        assert!(
+            app.entlayout_losses_prompt.as_ref().is_some_and(|(path, generation, message)|
+                *path == file && *generation == app.connection_generation && !message.is_empty()),
+            "{}", app.import_report_body
+        );
         assert!(!app.import_report_open);
+        assert!(app.cross_keyboard_import.is_none());
         assert_eq!(state.lock().unwrap().writes(), []);
 
         // Any other failure says why in the report window.
@@ -1446,6 +1473,8 @@ mod tests {
                 "status_messages.layout_import_failed_title",
             )
         );
+        assert!(app.import_report_body.contains("missing.entlayout"));
+        assert_eq!(state.lock().unwrap().writes(), []);
     }
 
     #[test]
@@ -1653,14 +1682,27 @@ mod tests {
     fn settings_task_defers_and_drains_hid_writes_before_exit() {
         let _storage = crate::app::app_storage::ScopedTempConfig::new();
         let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = EntropyApp::new(&creation_context);
+        let (mut app, scans) = EntropyApp::new_isolated_hid_for_test();
         let (hid_device, recorder) = crate::hid::HidDevice::test_device();
+        let mut tap_dance = [0; 10];
+        recorder.respond_by(move |request| {
+            let mut reply = [0; 32];
+            match request[..4] {
+                // The built-in replies supply a 64-byte, empty macro buffer.
+                [0x0C, ..] => reply[..2].copy_from_slice(&[0x0C, 1]),
+                [0xFE, 0x0D, 0x02, 0] => tap_dance.copy_from_slice(&request[4..14]),
+                [0xFE, 0x0D, 0x01, 0] => reply[1..11].copy_from_slice(&tap_dance),
+                _ => return None,
+            }
+            Some(Ok(reply))
+        });
         app.hid_device = Some(hid_device.into());
+        app.keycode_picker.supports_macro = true;
+        app.keycode_picker.macro_count = 1;
         app.queue_touchpad_setting_write("Sniper sensitivity".to_owned(), 121, 1, 1, 2);
         assert!(app.settings_write_task.is_some());
 
-        app.keycode_picker.macro_texts = vec![vec![1, 2, 3]];
+        app.keycode_picker.macro_texts = vec![b"abc".to_vec()];
         app.keycode_picker.mark_macros_dirty();
         app.combo_entries = vec![combo([0x0004, 0x0005, 0, 0], 0x0006)];
         app.combo_synced_entries = vec![ComboEntry::default()];
@@ -1680,14 +1722,24 @@ mod tests {
         app.keycode_picker.result = Some(0x0004.into());
         app.pending_tap_hold_numeric_writes.insert(7, 175);
         app.tap_hold_numeric_write_due = Some(std::time::Instant::now());
-        app.exit_after_hid_write = true;
+        let deferred =
+            crate::app::discard_texture_deltas(ctx.run_ui(egui::RawInput::default(), |_ui| {
+                assert!(app.defer_exit_until_hid_write_returns(&ctx));
+            }));
+        assert!(deferred.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose));
+        assert!(app.exit_after_hid_write);
+        assert!(app.keycode_picker.macros_dirty);
+        assert!(app.combo_dirty);
+        assert_eq!(app.pending_tap_hold_numeric_writes.get(&7), Some(&175));
 
         let mut frame = eframe::Frame::_new_kittest();
         let mut close_sent = false;
         for _ in 0..200 {
-            app.update_native_background(&ctx, 0.0, true, true);
             let output =
                 crate::app::discard_texture_deltas(ctx.run_ui(egui::RawInput::default(), |ui| {
+                    app.update_native_background(&ctx, 0.0, false, false);
                     eframe::App::ui(&mut app, ui, &mut frame);
                 }));
             close_sent |= output
@@ -1700,15 +1752,29 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
 
-        assert!(close_sent);
+        // Keep this unrelated scan pending rather than publishing an empty
+        // inventory against the synthetic connection during writeback.
+        let _scan_completion = scans.try_recv().expect("discovery was intercepted").1;
+        assert!(close_sent, "{}", app.status_msg);
+        assert!(app.hid_device.is_some(), "Close must not rely on disconnect");
         assert!(!app.hid_write_task_active());
         assert!(!app.keycode_picker.macros_dirty);
         assert!(!app.combo_dirty);
         assert!(!app.combo_term_dirty);
         assert!(!app.keycode_picker.tap_dance_dirty);
+        assert_eq!(
+            app.keycode_picker.tap_dance_entries,
+            app.keycode_picker.tap_dance_synced_entries
+        );
         assert!(!app.key_override_dirty);
         assert!(app.pending_tap_hold_numeric_writes.is_empty());
         let requests = recorder.requests();
+        assert!(requests
+            .iter()
+            .any(|request| request[..8] == *b"\x0f\x00\x00\x04abc\x00"));
+        assert!(requests
+            .iter()
+            .any(|request| request[..6] == [0xFE, 0x0D, 0x06, 0, 4, 0]));
         assert!(requests
             .iter()
             .any(|request| request[..3] == [0xfe, 0x0d, 0x04]));
@@ -2236,15 +2302,15 @@ mod tests {
 
     /// An app whose next macro edit waits behind a write still on the board.
     #[cfg(target_os = "linux")]
-    fn app_with_a_macro_edit_queued() -> (EntropyApp, egui::Context, crate::hid::TestHidRecorder) {
+    fn app_with_a_macro_edit_queued() -> (
+        EntropyApp,
+        egui::Context,
+        crate::hid::TestHidRecorder,
+        TestScanReceiver,
+    ) {
         let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = EntropyApp::new(&creation_context);
-        // Discovery is not under test: its requests go nowhere.
-        let (scans, _) = std::sync::mpsc::channel();
-        app.test_device_scan_requests = Some(scans);
-        let (hid, recorder) = crate::hid::HidDevice::test_device();
-        app.hid_device = Some(hid.into());
+        let (mut app, recorder) = vial_macro_worker_fixture(32, 64, None);
+        let scans = intercept_macro_fixture_scans(&mut app);
         app.keycode_picker.macro_texts = vec![Vec::new(); 32];
         app.keycode_picker.mark_macros_dirty();
         app.maybe_start_macro_write(&ctx);
@@ -2254,7 +2320,16 @@ mod tests {
         );
         app.keycode_picker.macro_texts[0] = b"newer".to_vec();
         app.keycode_picker.mark_macros_dirty();
-        (app, ctx, recorder)
+        (app, ctx, recorder, scans)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn macro_write_starts(recorder: &crate::hid::TestHidRecorder) -> Vec<[u8; 32]> {
+        recorder
+            .requests()
+            .into_iter()
+            .filter(|request| request[..3] == [0x0F, 0, 0])
+            .collect()
     }
 
     /// Passes of the tick `logic` runs, as a root without a window gets them:
@@ -2275,7 +2350,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_window_hidden_to_the_tray_writes_the_queued_edit_and_then_quits() {
-        let (mut app, ctx, recorder) = app_with_a_macro_edit_queued();
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let (mut app, ctx, recorder, scans) = app_with_a_macro_edit_queued();
         app.linux_hidden_to_tray = true;
         assert!(
             app.defer_exit_until_hid_write_returns(&ctx),
@@ -2292,22 +2368,24 @@ mod tests {
         }
         assert!(
             commands.contains(&egui::ViewportCommand::Close),
-            "Quit ends once the edit is on the board"
+            "Quit ends once the edit is on the board: {}",
+            app.status_msg
         );
+        let _scan_completion = scans.try_recv().expect("discovery was intercepted").1;
+        assert!(app.hid_device.is_some(), "Close must not rely on disconnect");
         assert!(!app.keycode_picker.macros_dirty);
         assert!(app.linux_hidden_to_tray, "the window stays hidden");
-        let writes = recorder
-            .requests()
-            .iter()
-            .filter(|request| request[0] == 0x0D)
-            .count();
-        assert_eq!(writes, 2, "both macro writes reached the board");
+        let writes = macro_write_starts(&recorder);
+        assert_eq!(writes.len(), 2, "both macro writes reached the board");
+        assert_eq!(&writes[0][4..10], &[0; 6]);
+        assert_eq!(&writes[1][4..10], b"newer\0");
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn a_window_hidden_to_the_tray_comes_back_for_an_edit_only_it_can_finish() {
-        let (mut app, ctx, _) = app_with_a_macro_edit_queued();
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let (mut app, ctx, _, _scans) = app_with_a_macro_edit_queued();
         app.linux_hidden_to_tray = true;
         // Hidden with the picker still open: the edit waits for it to close.
         app.keycode_picker.open_full_key_picker(app.keycode_picker.selected_tab);
@@ -2331,7 +2409,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_visible_window_leaves_the_queued_edit_to_ui() {
-        let (mut app, ctx, recorder) = app_with_a_macro_edit_queued();
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let (mut app, ctx, recorder, _scans) = app_with_a_macro_edit_queued();
         for pass in 0..2000 {
             tick(&mut app, &ctx, f64::from(pass) * 0.016);
             if !app.vial_hid_task_active() {
@@ -2341,12 +2420,7 @@ mod tests {
         }
         assert!(!app.vial_hid_task_active());
         assert!(app.keycode_picker.macros_dirty, "ui admits it, in its pass");
-        let writes = recorder
-            .requests()
-            .iter()
-            .filter(|request| request[0] == 0x0D)
-            .count();
-        assert_eq!(writes, 1);
+        assert_eq!(macro_write_starts(&recorder).len(), 1);
     }
 }
 

@@ -97,7 +97,7 @@ fn qmk_micro_home_row_actions_import_as_native_tap_hold() {
                 } else {
                     format!("RESERVED_{slot}")
                 },
-                label: String::new(),
+                label: if slot == 29 { "Scroll".into() } else { String::new() },
                 title: String::new(),
             })
             .collect();
@@ -116,8 +116,15 @@ fn qmk_micro_home_row_actions_import_as_native_tap_hold() {
             "{name}, row {row}"
         );
 
-        let (hid, recorder) = native_v1_board();
+        let (hid, recorder) = native_v1_board(false);
         target.hid_device = Some(hid.into());
+        let scroll = &target.layout.as_ref().unwrap().custom_keycodes[29];
+        target.keycode_picker.custom_keycodes = vec![(
+            scroll.name.clone(),
+            scroll.label.clone(),
+            scroll.title.clone(),
+            0x7e1d,
+        )];
         target.layout.as_mut().unwrap().layers[0][0] = KeyBinding::Vial(4);
         let (failures, _) = target
             .apply_entlayout_firmware_state(&bundle, &mapping)
@@ -343,7 +350,7 @@ fn native_fields_decode_by_file_version_and_target() {
 }
 
 /// A Vial board on native v1 firmware that keeps the actions it is sent.
-fn native_v1_board() -> (crate::hid::HidDevice, crate::hid::TestHidRecorder) {
+fn native_v1_board(universal_symbols: bool) -> (crate::hid::HidDevice, crate::hid::TestHidRecorder) {
     let (hid, recorder) = crate::hid::HidDevice::test_device();
     let mut stored = std::collections::HashMap::new();
     recorder.respond_by(move |request| {
@@ -352,7 +359,7 @@ fn native_v1_board() -> (crate::hid::HidDevice, crate::hid::TestHidRecorder) {
         if request[..3] == [0x08, 0xE8, 0x02] {
             let mut response = *request;
             response[3] = 1;
-            response[4] = 1; // Native key-action GET/SET only, not Numero.
+            response[4] = 1 | (u8::from(universal_symbols) << 1); // Not Numero.
             return Some(Ok(response));
         }
         // Ergohaven namespace, native key action.
@@ -375,6 +382,7 @@ fn native_v1_board() -> (crate::hid::HidDevice, crate::hid::TestHidRecorder) {
     assert_eq!(caps.version, 1);
     assert!(caps.key_actions);
     assert!(!caps.universal_numero);
+    assert_eq!(caps.universal_symbols, universal_symbols);
     (hid, recorder)
 }
 
@@ -390,7 +398,8 @@ fn a_version_10_layout_goes_to_a_vial_board_as_native_v1_actions() {
     let mut app = app_with(vec![KeyBinding::Vial(0x04); 3]);
     app.layer_count = 1;
     app.keycode_picker.supports_rmk_native_key_actions = true;
-    let (hid, recorder) = native_v1_board();
+    app.keycode_picker.supports_universal_symbols = true;
+    let (hid, recorder) = native_v1_board(true);
     app.hid_device = Some(hid.into());
     app.validate_entlayout_file(&bundle).unwrap();
     let (failures, _, _) = app.apply_entlayout(&bundle).unwrap();

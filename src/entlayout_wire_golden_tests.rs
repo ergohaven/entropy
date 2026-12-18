@@ -16,6 +16,8 @@ fn rmk_k04() -> EntropyApp {
     app.layer_names = vec![String::new(); 2];
     app.supported_qmk_settings.extend([2, 200, 201]);
     app.keycode_picker.supports_rmk_native_key_actions = true;
+    app.keycode_picker.supports_universal_symbols = true;
+    app.keycode_picker.supports_macro = true;
     app.keycode_picker.supports_rmk_native_combo_output = true;
     app.keycode_picker.supports_rmk_native_tap_dance_actions = true;
     app.supports_rmk_combo_layers = true;
@@ -90,6 +92,7 @@ fn import_into_rmk_keyboard_sends_the_same_vial_requests() {
     *hid.native_capabilities.lock().unwrap() = Some(crate::rmk_native::RmkNativeCapabilities {
         version: 1,
         key_actions: true,
+        universal_symbols: true,
         combo_output: true,
         tap_dance_actions: true,
         combo_layers: true,

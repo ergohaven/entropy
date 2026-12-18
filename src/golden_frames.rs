@@ -10,6 +10,13 @@ const UPDATE_ENV: &str = "ENTROPY_UPDATE_GOLDEN";
 /// native key and dynamic actions, combo layers and QMK settings read back
 /// exactly as written. Everything else falls back to the built-in replies.
 pub(crate) fn fake_rmk_keyboard(recorder: &crate::hid::TestHidRecorder) {
+    fake_rmk_keyboard_with_macro_count(recorder, 0);
+}
+
+pub(crate) fn fake_rmk_keyboard_with_macro_count(
+    recorder: &crate::hid::TestHidRecorder,
+    macro_count: u8,
+) {
     use std::collections::HashMap;
     let mut keycodes = HashMap::<[u8; 3], [u8; 2]>::new();
     let mut native = HashMap::<[u8; 4], Vec<u8>>::new();
@@ -20,6 +27,9 @@ pub(crate) fn fake_rmk_keyboard(recorder: &crate::hid::TestHidRecorder) {
     recorder.respond_by(move |request| {
         let mut reply = [0u8; 32];
         match request[..3] {
+            [0x0c, ..] if macro_count > 0 => {
+                reply[..2].copy_from_slice(&[0x0c, macro_count]);
+            }
             [0x0f, ..] => {
                 let offset = u16::from_be_bytes([request[1], request[2]]) as usize;
                 let len = usize::from(request[3]);

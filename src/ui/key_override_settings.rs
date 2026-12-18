@@ -2112,25 +2112,29 @@ mod tests {
 
     #[test]
     fn composite_trigger_reopens_in_the_full_modifiers_picker() {
-        let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx);
-        let mut app = EntropyApp::new(&creation_context);
-        app.key_override_entries = vec![KeyOverrideEntry {
-            trigger: 0x4104.into(),
-            ..Default::default()
-        }];
+        use crate::keycode_picker::KeycodeTab;
 
-        app.open_key_override_picker(KeyOverridePickField::Trigger);
+        // LT(1, A) can select its preferred tab only when layer 1 is reported.
+        for (layer_count, expected_tab) in [(1, KeycodeTab::Basic), (2, KeycodeTab::Modifiers)] {
+            let mut app = EntropyApp::new_inert_for_test();
+            app.keycode_picker.layer_count = layer_count;
+            let trigger = crate::keyboard::KeyBinding::Vial(0x4104);
+            app.key_override_entries = vec![KeyOverrideEntry {
+                trigger,
+                ..Default::default()
+            }];
 
-        assert!(matches!(
-            app.key_override_pick_target,
-            Some(KeyOverridePickField::Trigger)
-        ));
-        assert!(app.keycode_picker.is_open());
-        assert!(!app.keycode_picker.regular_grammar().is_some());
-        assert_eq!(
-            app.keycode_picker.selected_tab,
-            crate::keycode_picker::KeycodeTab::Modifiers
-        );
+            app.open_key_override_picker(KeyOverridePickField::Trigger);
+
+            assert!(matches!(
+                app.key_override_pick_target,
+                Some(KeyOverridePickField::Trigger)
+            ));
+            assert!(app.keycode_picker.is_open());
+            assert!(app.keycode_picker.regular_grammar().is_none());
+            assert_eq!(app.keycode_picker.selected_tab, expected_tab);
+            assert_eq!(app.key_override_entries[0].trigger, trigger);
+            assert!(!app.key_override_dirty);
+        }
     }
 }

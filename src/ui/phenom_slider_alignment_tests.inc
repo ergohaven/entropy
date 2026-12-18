@@ -39,17 +39,20 @@ fn phenom_slider_alignment_real_page_matches_text_reference() {
                     let left = h.get_by_label(slower).rect();
                     let right = h.get_by_label(faster).rect();
                     if width >= 600.0 {
-                        // Recorded from the frozen original production Text page, not
-                        // recalculated using the new shared layout helper.
-                        let old_start =
-                            if lang == Russian { 345.2 } else { 314.7 } + (width - 600.0) / 2.0;
+                        // Keep the frozen 600-point reference. On wide pages the
+                        // design grows the centered list, not the fixed track;
+                        // its right-aligned controls move by half that growth.
+                        let compact_start = if lang == Russian { 345.2 } else { 314.7 };
+                        let list_width = (width * 0.64_f32).clamp(470.0, 720.0);
+                        let expected_start = compact_start
+                            + (width - 600.0) / 2.0 + (list_width - 470.0) / 2.0;
                         assert!(
-                            (reference.left() - old_start).abs() < 0.1,
-                            "preserve original Text start: {reference:?} expected {old_start}"
+                            (reference.left() - expected_start).abs() < 0.1,
+                            "Text start at adaptive width: {reference:?} expected {expected_start}"
                         );
                         assert!(
-                            (reference.right() - (old_start + 110.0)).abs() < 0.1,
-                            "preserve original Text end"
+                            (reference.right() - (expected_start + 110.0)).abs() < 0.1,
+                            "Text track keeps its width at both page sizes"
                         );
                     }
                     assert!(

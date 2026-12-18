@@ -2538,12 +2538,8 @@ mod tests {
     #[test]
     fn macro_modifier_picker_physical_key_rejects_nested_modifiers_and_accepts_first_base() {
         let ctx = egui::Context::default();
-        let mut picker = KeycodePicker {
-            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::ModifierKey { base: 0x0F00 }, suspended: None }),
-            macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-            macro_texts: vec![vec![1, 1, 0x04]],
-            ..Default::default()
-        };
+        let mut picker = shared_macro_picker(MacroAction::Tap(0x04), true);
+        assert!(picker.begin_picker_phase(PickerPhase::ModifierKey { base: 0x0F00 }));
         let key = |key, modifiers| egui::Event::Key {
             key,
             physical_key: Some(key),
@@ -2577,15 +2573,17 @@ mod tests {
     #[test]
     fn macro_modifier_picker_secondary_click_selects_right_modifier() {
         let ctx = egui::Context::default();
-        let mut picker = KeycodePicker {
-            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::Action, suspended: None }),
-            language: crate::i18n::Language::English,
-            macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-            ..Default::default()
-        };
+        let mut picker = shared_macro_picker(MacroAction::Tap(0x04), true);
+        let row = shared_picker_search(&mut picker, &picker_mod_key_label(0x0100))
+            .into_iter()
+            .find(|row| row.action == PickerAction::PickModKey(0x0100))
+            .expect("Ctrl+Key constructor in shared search");
+        assert_eq!(row.secondary, Some(PickerAction::PickModKey(0x1100)));
+        let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
         let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
         let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-        let pos = macro_picker_text_position(&output, "Ctrl").expect("Ctrl modifier choice");
+        let pos = macro_picker_button_position(&output, &row.accessible_name())
+            .expect("Ctrl+Key on screen");
         macro_picker_click_button(&mut picker, &ctx, pos, egui::PointerButton::Secondary);
         assert_eq!(picker.modifier_key_base(), Some(0x1100));
         let _ = macro_picker_frame(
@@ -2608,40 +2606,43 @@ mod tests {
     }
 
     #[test]
-    fn macro_modifier_picker_cancel_button_preserves_action_and_keeps_picker_open() {
+    fn macro_modifier_picker_escape_keeps_child_open_and_preserves_suspended_parent() {
         let ctx = egui::Context::default();
-        let mut picker = KeycodePicker {
-            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::ModifierKey { base: 0x0F00 }, suspended: None }),
-            language: crate::i18n::Language::English,
-            macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-            macro_texts: vec![vec![1, 1, 0x04]],
-            ..Default::default()
-        };
+        let mut picker = shared_macro_picker(MacroAction::Tap(0x04), true);
+        picker.open_full_key_picker(KeycodeTab::Macro);
+        picker.open_macro_step_picker(0, 0);
+        assert!(picker.begin_picker_phase(PickerPhase::ModifierKey { base: 0x0F00 }));
         let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-        let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-        let pos = macro_picker_text_position(&output, "✕ Cancel").expect("Cancel button");
-        macro_picker_click(&mut picker, &ctx, pos);
+        let escape = |pressed| egui::Event::Key {
+            key: Key::Escape,
+            physical_key: Some(Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = macro_picker_frame(&mut picker, &ctx, vec![escape(true)]);
         assert!(picker.modifier_key_base().is_none());
         assert_eq!(picker.macro_step_destination(), Some((0, 0)));
+        let _ = macro_picker_frame(&mut picker, &ctx, vec![escape(false)]);
+        let _ = macro_picker_frame(&mut picker, &ctx, vec![escape(true)]);
+        assert!(picker.is_open());
+        assert_eq!(picker.selected_tab, KeycodeTab::Macro);
+        assert!(picker.macro_step_destination().is_none());
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x04)]);
         assert_eq!(picker.macro_texts[0], [1, 1, 0x04]);
         assert!(!picker.macros_dirty);
+        assert!(picker.macro_undo_stack.is_empty());
         assert!(picker.result.is_none());
     }
 
     #[test]
     fn macro_modifier_picker_rejects_extended_values_without_firmware_support() {
-        let mut picker = KeycodePicker {
-            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::Action, suspended: None }),
-            supports_macro_ext_keycodes: false,
-            macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-            ..Default::default()
-        };
-        picker.assign_picker_binding((0x0F6B).into());
+        let mut picker = shared_macro_picker(MacroAction::Tap(0x04), false);
+        assert!(!picker.assign_picker_binding(0x0F6B.into()));
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x04)]);
         assert_eq!(picker.macro_step_destination(), Some((0, 0)));
         assert!(!picker.macros_dirty);
-        picker.assign_picker_binding((0x006B).into());
+        assert!(picker.assign_picker_binding(0x006B.into()));
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x006B)]);
         assert_eq!(picker.macro_texts[0], [1, 1, 0x6B]);
     }
@@ -3294,8 +3295,10 @@ mod tests {
         ] {
             for width in [600.0, 1100.0] {
                 let ctx = egui::Context::default();
+                setup_picker_test_fonts(&ctx);
                 let mut picker = KeycodePicker {
                     language,
+                    macro_count: 1,
                     ..Default::default()
                 };
                 let mut render = || {
@@ -3346,6 +3349,7 @@ mod tests {
     fn explicit_slot_pick_assigns_macro_without_marking_contents_dirty() {
         let mut picker = KeycodePicker {
             session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::Action, suspended: None }),
+            supports_macro: true,
             macro_count: 8,
             ..Default::default()
         };
@@ -3593,9 +3597,11 @@ mod tests {
     #[test]
     fn macro_editor_warns_about_text_read_from_keyboard_without_rewriting_it() {
         let ctx = egui::Context::default();
+        setup_picker_test_fonts(&ctx);
         let text = "Привет — мир".to_owned();
         let mut picker = KeycodePicker {
             language: crate::i18n::Language::English,
+            macro_count: 1,
             macro_actions: vec![vec![MacroAction::Text(text.clone())]],
             macro_texts: vec![text.as_bytes().to_vec()],
             ..Default::default()
@@ -3615,23 +3621,15 @@ mod tests {
         assert!(!picker.macros_dirty);
     }
 
-    #[test]
-    fn macro_text_paste_replaces_typography_and_says_how_many_characters() {
-        let ctx = egui::Context::default();
-        let mut picker = KeycodePicker {
-            language: crate::i18n::Language::English,
-            macro_actions: vec![vec![MacroAction::Text(String::new())]],
-            ..Default::default()
-        };
-        let _ = macro_settings_frame(&mut picker, &ctx, vec![]);
-        let output = macro_settings_frame(&mut picker, &ctx, vec![]);
-        // The Text field ends right before the step's remove button.
-        let remove = macro_picker_text_position(&output, "×").expect("remove button");
-        let field = egui::pos2(remove.x - 100.0, remove.y);
+    fn open_empty_macro_text_preview(picker: &mut KeycodePicker, ctx: &egui::Context) {
+        let _ = macro_settings_frame(picker, ctx, vec![]);
+        let output = macro_settings_frame(picker, ctx, vec![]);
+        let hint = crate::i18n::tr_catalog(picker.language, "macro_editor.type_text_here");
+        let field = macro_picker_text_position(&output, hint).expect("empty Text preview");
         for pressed in [true, false] {
             let _ = macro_settings_frame(
-                &mut picker,
-                &ctx,
+                picker,
+                ctx,
                 vec![
                     egui::Event::PointerMoved(field),
                     egui::Event::PointerButton {
@@ -3643,6 +3641,23 @@ mod tests {
                 ],
             );
         }
+        let _ = macro_settings_frame(picker, ctx, vec![]);
+        let editor = picker.macro_text_editor.as_ref().expect("Text editor modal");
+        assert_eq!((editor.slot, editor.action), (0, 0));
+        assert!(ctx.memory(|memory| memory.has_focus(editor.text_id())));
+        assert!(!picker.macros_dirty);
+    }
+
+    #[test]
+    fn macro_text_paste_replaces_typography_and_says_how_many_characters() {
+        let ctx = egui::Context::default();
+        let mut picker = KeycodePicker {
+            language: crate::i18n::Language::English,
+            macro_count: 1,
+            macro_actions: vec![vec![MacroAction::Text(String::new())]],
+            ..Default::default()
+        };
+        open_empty_macro_text_preview(&mut picker, &ctx);
 
         let _ = macro_settings_frame(&mut picker, &ctx, vec![egui::Event::Paste("«Go»…".into())]);
         assert_eq!(
@@ -3673,29 +3688,11 @@ mod tests {
         let ctx = egui::Context::default();
         let mut picker = KeycodePicker {
             language: crate::i18n::Language::English,
+            macro_count: 1,
             macro_actions: vec![vec![MacroAction::Text(String::new())]],
             ..Default::default()
         };
-        let _ = macro_settings_frame(&mut picker, &ctx, vec![]);
-        let output = macro_settings_frame(&mut picker, &ctx, vec![]);
-        // The Text field ends right before the step's remove button.
-        let remove = macro_picker_text_position(&output, "×").expect("remove button");
-        let field = egui::pos2(remove.x - 100.0, remove.y);
-        for pressed in [true, false] {
-            let _ = macro_settings_frame(
-                &mut picker,
-                &ctx,
-                vec![
-                    egui::Event::PointerMoved(field),
-                    egui::Event::PointerButton {
-                        pos: field,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
+        open_empty_macro_text_preview(&mut picker, &ctx);
 
         let text = format!("{}«Go»…", "a".repeat(512));
         let _ = macro_settings_frame(&mut picker, &ctx, vec![egui::Event::Paste(text)]);

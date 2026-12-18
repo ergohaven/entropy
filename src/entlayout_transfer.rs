@@ -2619,9 +2619,6 @@ mod tests {
         use rmk_types::action::{Action, KeyAction};
         let definition: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/phenom-universal-symbols-test1.json")).unwrap();
         let mut target = fixture();
-        // Match the inert fixture's actual loaded snapshot, including empty
-        // macro slots; zero capacity with nonempty macro_texts is inconsistent.
-        target.keycode_picker.macro_count = target.keycode_picker.macro_texts.len();
         let custom = KeyboardLayout::from_vial_json(&definition).unwrap().custom_keycodes;
         target.keycode_picker.action_firmware = crate::action_support::FirmwareFamily::Qmk;
         target.keycode_picker.custom_keycodes = custom.iter().enumerate()
@@ -2689,6 +2686,7 @@ mod tests {
     fn macro_merge_reserves_empty_referenced_target_slots_and_checks_bytes() {
         let mut target = fixture();
         target.keycode_picker.macro_count = 3;
+        target.keycode_picker.supports_macro = true;
         target.keycode_picker.macro_texts = vec![b"occupied".to_vec(), Vec::new(), Vec::new()];
         target.device_about_info = Some(DeviceAboutInfo {
             macro_memory_bytes: Some(64),

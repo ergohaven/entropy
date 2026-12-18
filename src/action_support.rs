@@ -753,20 +753,24 @@ mod tests {
         let caps = reported_caps();
         for builder in [
             ActionBuilder::Layer(0x4000),
+            // An LT template can carry an old layer: selection replaces it.
+            ActionBuilder::Layer(0x4F00),
             ActionBuilder::Layer(0x5220),
             ActionBuilder::ModifierChord(0x0100),
             ActionBuilder::ModTap(0x2100),
         ] {
-            assert!(builder_support(builder, &caps).is_supported());
+            assert!(builder_support(builder, &caps).is_supported(), "{builder:?}");
         }
+        assert_eq!(layer_builder_value(0x4F00, 3), Some(0x4300));
+        assert!(!keycode_support(0x4F04, &caps).is_supported());
         for builder in [
-            ActionBuilder::Layer(0x4F00),
+            ActionBuilder::Layer(0x5000),
             ActionBuilder::Layer(0xFFFF),
             ActionBuilder::ModifierChord(0x0104),
             ActionBuilder::ModifierChord(0x1000),
             ActionBuilder::ModTap(0x2000),
         ] {
-            assert!(!builder_support(builder, &caps).is_supported());
+            assert!(!builder_support(builder, &caps).is_supported(), "{builder:?}");
         }
         assert!(
             !builder_support(ActionBuilder::Layer(0x4000), &Capabilities::default()).is_supported()

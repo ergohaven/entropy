@@ -95,6 +95,14 @@ fn assert_imperial_qube_product_presentation(json: serde_json::Value, product: &
     assert_classic_qube_product_presentation(json, product, 0x0044, 8, 2, "Imperial44 (Qube)", "Imperial44");
 }
 
+// Rynk shares a live link by PhysicalId. Every simulated attachment must get
+// its own endpoint, even for different descriptors running on the same thread.
+fn qube_presentation_path(model: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("qube-presentation-{model}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 fn assert_classic_qube_product_presentation(json: serde_json::Value, product: &str, pid: u16, rows: u8, encoders: u8, display: &str, storage: &str) {
     let _storage = crate::app::app_storage::ScopedTempConfig::new();
     let mut stored = Stored::new(rows, 6, 1);
@@ -106,9 +114,9 @@ fn assert_classic_qube_product_presentation(json: serde_json::Value, product: &s
     // Real protocol reads require an action for each physical encoder.
     for id in 0..encoders { stored.encoders.insert((0, id), Default::default()); }
     let (board, state) = board(stored);
-    let path = "imperial-qube-presentation";
-    let _held = link(path, &board);
-    let mut dev = rynk_device(path);
+    let path = qube_presentation_path(storage);
+    let _held = link(&path, &board);
+    let mut dev = rynk_device(&path);
     dev.name = product.into();
     dev.product_id = pid;
     let identity = dev.stable_identity();
@@ -122,8 +130,7 @@ fn assert_classic_qube_product_presentation(json: serde_json::Value, product: &s
     assert!(state.lock().unwrap().writes().is_empty());
 
     let ctx = egui::Context::default();
-    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-    let mut app = EntropyApp::new(&cc);
+    let mut app = EntropyApp::new_inert_for_test();
     app.headless = true;
     app.device_manager.replace_devices(vec![dev.clone()]);
     // Simulate an existing, normalized but topology-blind presentation cache.

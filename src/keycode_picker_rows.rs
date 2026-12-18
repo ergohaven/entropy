@@ -978,9 +978,12 @@ mod tests {
     fn approved_clear_eeprom_catalog_picker_search_and_assigned_ru_en() {
         use crate::i18n::{tr_text, Language};
         for language in [Language::Russian, Language::English] {
-            let mut picker = KeycodePicker::default();
-            picker.open_full_key_picker(KeycodeTab::Basic);
-            picker.language = language;
+            let mut picker = KeycodePicker {
+                language,
+                supports_alt_repeat_key: true,
+                ..Default::default()
+            };
+            picker.open_full_key_picker(KeycodeTab::Special);
             let rows = picker.special_rows();
             let row = rows
                 .iter()

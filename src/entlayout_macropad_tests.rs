@@ -1689,6 +1689,7 @@ fn sm62_full_macro_slots_capacity_and_changed_last_byte_verified_not_trimmed() {
     for (capacity,body_len,fits) in [(6066usize,5957usize,true),(5224,5957,false),(5224,5115,true)] {
         let (mut app,recorder,_)=fixture_for(true);
         app.keycode_picker.macro_count=109;
+        app.keycode_picker.supports_macro = true;
         app.keycode_picker.macro_texts=vec![vec![];109];
         app.keycode_picker.macro_texts[108]=vec![b'a';body_len];
         app.keycode_picker.macro_names=vec![String::new();109];
@@ -1962,7 +1963,7 @@ fn macropad_unified_import_restores_profiles_matching_and_persisted_device_only(
         .unwrap()
         .layers[15][14] = 42;
     let report = app.import_entlayout_from_path(&path).unwrap();
-    assert!(report.contains("Application layouts: 2"), "{report}");
+    assert!(report.contains("App profiles: 2"), "{report}");
     assert!(
         !report.contains("Text Expander"),
         "global text expansion settings were not imported"
@@ -2072,8 +2073,10 @@ fn shared_resources_round_trip_every_profile(sm62: bool) {
         }
     });
     app.keycode_picker.macro_count = 1;
+    app.keycode_picker.supports_macro = true;
     app.keycode_picker.macro_texts = vec![b"macro body".to_vec()];
     app.keycode_picker.tap_dance_entries = vec![crate::keycode_picker::TapDanceEntry::default()];
+    app.keycode_picker.supports_tap_dance = true;
     for profile in app
         .application_layout_settings_mut()
         .unwrap()
@@ -2245,7 +2248,16 @@ fn macropad_unified_remaps_custom_resources_in_every_key_and_encoder_stack() {
     }
     let path = storage.path().join("custom.entlayout");
     app.write_entlayout_export(&path);
-    app.layout.as_mut().unwrap().custom_keycodes.swap(0, 1);
+    let layout = app.layout.as_mut().unwrap();
+    layout.custom_keycodes.swap(0, 1);
+    app.keycode_picker.custom_keycodes = layout
+        .custom_keycodes
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            (k.name.clone(), k.label.clone(), k.title.clone(), 0x7e00 + i as u16)
+        })
+        .collect();
     app.import_entlayout_from_path(&path).unwrap();
     let persisted: AppSettings =
         serde_json::from_slice(&std::fs::read(app_settings_path()).unwrap()).unwrap();
@@ -2759,6 +2771,11 @@ fn macropad_application_navigation_round_trip_reloads_all_keys() {
     let _storage = crate::app::app_storage::ScopedTempConfig::new();
     let (mut app, recorder, application) = fixture();
     let path = _storage.path().join("navigation.entlayout");
+    // Synthetic descriptor slots used by the navigation payload.
+    app.keycode_picker.custom_keycodes = [("FIXTURE_ACTION_A", 0x7e05), ("FIXTURE_ACTION_B", 0x7e06)]
+        .into_iter()
+        .map(|(name, code)| (name.into(), name.into(), name.into(), code))
+        .collect();
     let source = if let Ok(private_path) = std::env::var("ENTROPY_PROFILE_REPLAY") {
         assert!(
             app.import_application_layout_from_path(Path::new(&private_path), &application)
@@ -2776,7 +2793,7 @@ fn macropad_application_navigation_round_trip_reloads_all_keys() {
             .layouts
             .get_mut(&application)
             .unwrap();
-        profile.layers[0][..5].copy_from_slice(&[4, 0x00A9, 0x00F0, 0x7E05, 0x7E06]);
+        profile.layers[0][..5].copy_from_slice(&[4, 0x00A9, 0x0073, 0x7E05, 0x7E06]);
         let source = profile.clone();
         source
     };
@@ -3280,6 +3297,7 @@ fn exercise_unified_device_menu_lifecycle(export: bool, nondefault: bool, failin
     }
     if failing_read == 0x0e {
         app.keycode_picker.macro_count = 1;
+        app.keycode_picker.supports_macro = true;
         app.keycode_picker.macro_texts = vec![b"m".to_vec()];
         app.keycode_picker.macro_names = vec!["Shared macro".into()];
         for profile in app
@@ -3568,7 +3586,9 @@ fn exercise_unified_device_menu_lifecycle(export: bool, nondefault: bool, failin
         let key = app.application_layout_device_key().unwrap();
         assert_eq!(
             load_app_settings().application_layouts[&key].layouts[&application].layers[0][0],
-            7
+            7,
+            "read={failing_read:#x}, nondefault={nondefault}: {}",
+            app.import_report_body,
         );
     }
     assert!(path.exists());
@@ -4296,6 +4316,7 @@ fn sm62_eager_failed_import_lifecycle_requires_reconnect_without_fake_retry() {
                 app.application_layout_settings_mut().unwrap().editor_layout_id = selected.clone();
                 if macros {
                     app.keycode_picker.macro_count = 1;
+                    app.keycode_picker.supports_macro = true;
                     app.keycode_picker.macro_texts = vec![b"old".to_vec()];
                 }
                 let mut bundle = app.entlayout_snapshot_with_profiles(None).unwrap();
@@ -4362,7 +4383,11 @@ fn sm62_eager_failed_import_lifecycle_requires_reconnect_without_fake_retry() {
                 assert!(app.status_msg.contains("failed"), "{}", app.status_msg);
                 app.import_report_open = false;
                 let writes = recorder.requests().iter().filter(|r| matches!(r[0],0x05|0x0f)).count();
-                assert!(writes > 0, "must fail after an accepted SET");
+                assert!(
+                    writes > 0,
+                    "must fail after an accepted SET (macros={macros}, mismatch={mismatch}, nondefault={nondefault}): {}",
+                    app.status_msg
+                );
                 let accepted_bytes = accepted.lock().unwrap().clone();
                 if macros {
                     assert!(accepted_bytes.1.starts_with(b"new\0"), "macro SET was not accepted: {accepted_bytes:?}");
@@ -4482,6 +4507,7 @@ fn exercise_uncertain_macro_import(sm62: bool, fault: u8, corrective: bool) {
     let storage = crate::app::app_storage::ScopedTempConfig::new();
     let (mut app, recorder, _) = fixture_for(sm62);
     app.keycode_picker.macro_count = 1;
+    app.keycode_picker.supports_macro = true;
     app.keycode_picker.macro_texts = vec![b"old".to_vec()];
     app.keycode_picker.macro_names = vec!["Keep draft metadata".into()];
     app.deferred_device_load = DeferredDeviceLoadState::staged(DeferredDeviceLoadContext { supports_universal_numero: false,
@@ -4553,7 +4579,7 @@ fn exercise_uncertain_macro_import(sm62: bool, fault: u8, corrective: bool) {
     let path = storage.path().join("uncertain.entlayout");
     write_entlayout_file(&path, &bundle, app.app_settings.language).unwrap();
     let result = app.import_entlayout_from_path(&path);
-    assert_eq!(&memory.lock().unwrap()[..8], b"changed\0");
+    assert_eq!(&memory.lock().unwrap()[..8], b"changed\0", "{result:?}");
     let requests = recorder.requests();
     assert_eq!(requests.iter().filter(|r| r[0] == 0x0f).count(), 1);
     assert_eq!(requests.iter().filter(|r| r[0] == 0x0e).count(), 1, "no hidden read retries");
@@ -4663,6 +4689,7 @@ fn changed_macro_upload_requires_readback(draft_state: u8) {
     let storage = crate::app::app_storage::ScopedTempConfig::new();
     let (mut app, recorder, _) = fixture();
     app.keycode_picker.macro_count = 1;
+    app.keycode_picker.supports_macro = true;
     app.keycode_picker.macro_texts = vec![b"old".to_vec()];
     let mut bundle = app.entlayout_snapshot().unwrap();
     bundle.data.macros.bytecode_base64 = vec![BASE64_STANDARD.encode(b"changed")];
@@ -5071,8 +5098,10 @@ fn ordinary_macro_restore(accept_write: bool) {
     let (mut app, recorder, _) = fixture();
     // An ordinary v7 document, with a Tap Dance that invokes macro 0.
     app.keycode_picker.macro_count = 1;
+    app.keycode_picker.supports_macro = true;
     app.keycode_picker.macro_texts = vec![b"restored".to_vec()];
     app.keycode_picker.tap_dance_entries = vec![crate::keycode_picker::TapDanceEntry::default()];
+    app.keycode_picker.supports_tap_dance = true;
     let mut bundle = app.entlayout_snapshot().unwrap();
     bundle.version = 7;
     bundle.application_layouts = None;
@@ -5207,6 +5236,7 @@ fn uncertain_macro_write_blocks_snapshot_until_read_only_recovery() {
         let storage = crate::app::app_storage::ScopedTempConfig::new();
         let (mut app, recorder, _) = fixture();
         app.keycode_picker.macro_count = 1;
+        app.keycode_picker.supports_macro = true;
         app.keycode_picker.macro_texts = vec![vec![b'x'; 40]];
         let mut bundle = app.entlayout_snapshot().unwrap();
         bundle.version = 7;

@@ -1913,7 +1913,10 @@ mod tests {
 
         // The user edits the Key Override while the export has the keyboard.
         app.key_override_entries[0].replacement = 0x0006.into();
-        app.key_override_dirty = true;
+        assert!(
+            !app.write_key_override(0),
+            "the edit should queue behind the export"
+        );
         for _ in 0..5 {
             frame(&mut app, &ctx, started);
         }

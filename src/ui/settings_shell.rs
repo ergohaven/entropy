@@ -445,6 +445,10 @@ mod tests {
     fn autolayer_settings_stays_in_place_when_master_switch_changes() {
         let ctx = egui::Context::default();
         let mut app = EntropyApp::new_inert_for_test();
+        app.app_settings.language = crate::i18n::Language::English;
+        // The switch and Add layout coexist in the full editor, not on one guide step.
+        app.app_settings.guided_settings_enabled = false;
+        let labels = ["Autolayer", "Automatic switching", "Add layout"];
         let device_key = "offline-macropad-vertical-position-test".to_owned();
         app.app_settings.application_layouts.insert(
             device_key.clone(),
@@ -472,12 +476,15 @@ mod tests {
                     app.draw_layout(ui, &layout, &ctx);
                 },
             ));
-            ["Autolayer", "Enable", "Add"].map(|label| {
+            labels.map(|label| {
                 output
                     .shapes
                     .iter()
                     .find_map(|shape| match &shape.shape {
-                        egui::Shape::Text(text) if text.galley.text() == label => {
+                        egui::Shape::Text(text)
+                            if text.galley.text() == label
+                                && shape.clip_rect.intersects(text.visual_bounding_rect()) =>
+                        {
                             Some(text.visual_bounding_rect().center().y)
                         }
                         _ => None,
@@ -498,7 +505,7 @@ mod tests {
             .unwrap()
             .automatic_switching_enabled = true;
         let restored = frame(&mut app);
-        for (label, (on_y, off_y, restored_y)) in ["Autolayer", "Enable", "Add"].into_iter().zip(
+        for (label, (on_y, off_y, restored_y)) in labels.into_iter().zip(
             on.into_iter()
                 .zip(off)
                 .zip(restored)
