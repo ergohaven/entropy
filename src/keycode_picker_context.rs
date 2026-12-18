@@ -10,8 +10,8 @@ impl KeycodePicker {
     pub(super) fn picker_assignment_target(&self) -> BindingTarget {
         match self.picker_destination() {
             Some(PickerDestination::External { target, .. }) => target,
-            Some(PickerDestination::MacroStep { slot, action }) => {
-                match self.macro_key_pick_kind(slot, action) {
+            Some(PickerDestination::MacroStep { .. } | PickerDestination::MacroAppend { .. }) => {
+                match self.macro_destination_kind() {
                     Some(MacroKeyPickKind::Down | MacroKeyPickKind::Up) => BindingTarget::MacroHold,
                     _ => BindingTarget::Macro,
                 }
@@ -39,8 +39,8 @@ impl KeycodePicker {
     fn picker_destination_valid(&self) -> bool {
         match self.picker_destination() {
             Some(PickerDestination::External { .. }) => true,
-            Some(PickerDestination::MacroStep { slot, action }) => {
-                slot < self.macro_count && self.macro_key_pick_kind(slot, action).is_some()
+            Some(PickerDestination::MacroStep { slot, .. } | PickerDestination::MacroAppend { slot, .. }) => {
+                slot < self.macro_count && self.macro_destination_kind().is_some()
             }
             Some(PickerDestination::TapDanceField { slot, .. }) => {
                 slot < self.tap_dance_entries.len()
@@ -110,10 +110,7 @@ impl KeycodePicker {
     /// Only the macro codec's supported universal USER aliases may change
     /// representation. Every other native payload remains lossless or refused.
     fn picker_project_binding(&self, binding: KeyBinding) -> Option<KeyBinding> {
-        if !matches!(
-            self.picker_destination(),
-            Some(PickerDestination::MacroStep { .. })
-        ) || matches!(binding, KeyBinding::Vial(_))
+        if self.macro_step_destination().is_none() || matches!(binding, KeyBinding::Vial(_))
         {
             return Some(binding);
         }
@@ -165,7 +162,7 @@ impl KeycodePicker {
                     || (momentary_layers
                         && self.layer_action_value_allowed(value, MacroKeyPickKind::Down))
             }
-            Some(PickerDestination::MacroStep { .. }) => true,
+            Some(PickerDestination::MacroStep { .. } | PickerDestination::MacroAppend { .. }) => true,
             Some(PickerDestination::TapDanceField { field, .. }) => {
                 self.tap_dance_binding_allowed(binding, field)
             }
@@ -175,7 +172,7 @@ impl KeycodePicker {
 
     fn picker_composition_key_allowed(&self, value: u16, is_mt: bool) -> bool {
         match self.picker_destination() {
-            Some(PickerDestination::MacroStep { .. }) => KEYCODES
+            Some(PickerDestination::MacroStep { .. } | PickerDestination::MacroAppend { .. }) => KEYCODES
                 .iter()
                 .any(|key| key.value == value && is_mod_key_tap_key_choice(key)),
             Some(PickerDestination::TapDanceField { .. }) => self.is_tap_dance_regular_key(value),
@@ -310,15 +307,7 @@ impl KeycodePicker {
         // Debug retains the full original native profile, including timing that
         // must not be reduced to the action's display projection. Nothing is stored separately.
         format!("{:?}", self.picker_phase()).hash(&mut hasher);
-        if let Some(PickerDestination::MacroStep { slot, action }) = self.picker_destination() {
-            self.macro_key_pick_kind(slot, action)
-                .map(|kind| match kind {
-                    MacroKeyPickKind::Tap => 0u8,
-                    MacroKeyPickKind::Down => 1,
-                    MacroKeyPickKind::Up => 2,
-                })
-                .hash(&mut hasher);
-        }
+        self.macro_destination_kind().hash(&mut hasher);
         self.picker_destination_valid().hash(&mut hasher);
         self.native_context_actions_available().hash(&mut hasher);
         hasher.finish()

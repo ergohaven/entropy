@@ -163,6 +163,7 @@ impl BasicPickerLayout {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeycodeTab {
+    CurrentKeyboard,
     Basic,
     Symbols,
     UniversalSymbols,
@@ -181,7 +182,8 @@ impl KeycodeTab {
     /// Every tab, including the ones the Vial picker reaches only through
     /// redirects or editors (Layers, Media, Macro, Tap Dance).
     #[cfg(test)]
-    pub const ALL: [KeycodeTab; 12] = [
+    pub const ALL: [KeycodeTab; 13] = [
+        KeycodeTab::CurrentKeyboard,
         KeycodeTab::Basic,
         KeycodeTab::Symbols,
         KeycodeTab::UniversalSymbols,
@@ -209,6 +211,7 @@ impl KeycodeTab {
 
     pub(super) fn i18n_key(self) -> &'static str {
         match self {
+            KeycodeTab::CurrentKeyboard => "key_picker.view_layout",
             KeycodeTab::Basic => "key_picker.tab_basic",
             KeycodeTab::Symbols => "key_picker.tab_symbols",
             KeycodeTab::UniversalSymbols => "key_picker.tab_universal_symbols",

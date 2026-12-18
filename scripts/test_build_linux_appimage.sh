@@ -21,11 +21,21 @@ hash_file() {
   fi
 }
 
-PINNED_TOOL="$TMP_DIR/pinned-appimagetool"
-curl --connect-timeout 30 --max-time 300 -fsSL \
-  "$APPIMAGETOOL_PINNED_URL" \
-  -o "$PINNED_TOOL"
-"$VERIFY" "$PINNED_TOOL" "$APPIMAGETOOL_PINNED_SHA256"
+# Каждый пин сверяется с настоящим релизом, а не только пин этого хоста:
+# сломанная aarch64-сумма иначе всплыла бы только на arm64-сборке релиза.
+for arch in x86_64 aarch64; do
+  PINNED_TOOL="$TMP_DIR/pinned-appimagetool-$arch"
+  curl --connect-timeout 30 --max-time 300 -fsSL \
+    "$(appimagetool_pinned_url "$arch")" \
+    -o "$PINNED_TOOL"
+  "$VERIFY" "$PINNED_TOOL" "$(appimagetool_pinned_sha256 "$arch")"
+done
+[[ "$(appimagetool_arch x86_64)" == x86_64 && "$(appimagetool_arch amd64)" == x86_64 ]]
+[[ "$(appimagetool_arch aarch64)" == aarch64 && "$(appimagetool_arch arm64)" == aarch64 ]]
+if appimagetool_arch riscv64 2>/dev/null || appimagetool_pinned_url riscv64 2>/dev/null; then
+  echo "Expected an architecture without a pinned appimagetool to be rejected" >&2
+  exit 1
+fi
 
 STUB_BIN="$TMP_DIR/bin"
 mkdir -p "$STUB_BIN"
@@ -86,7 +96,7 @@ MKSQUASHFS
   chmod 0755 squashfs-root/AppRun squashfs-root/usr/lib/appimagekit/mksquashfs
   exit 0
 fi
-printf 'ran\n' > "$APPIMAGETOOL_RUN_MARKER"
+printf '%s\n' "${ARCH:-}" > "$APPIMAGETOOL_RUN_MARKER"
 compression=""
 positionals=()
 while (( $# )); do
@@ -139,6 +149,8 @@ run_build "$FRESH_VALID" "$TRUSTED_TOOL"
 [[ -x "$FRESH_VALID/appimagetool" ]]
 [[ -f "$FRESH_VALID/curl-called" ]]
 [[ -f "$FRESH_VALID/tool-ran" ]]
+# Рантайм внутри образа appimagetool выбирает по ARCH: он обязан быть хостовым.
+[[ "$(<"$FRESH_VALID/tool-ran")" == "$(appimagetool_arch)" ]]
 [[ -f "$FRESH_VALID/entropy.AppImage" ]]
 # Многопоточный mksquashfs 4.3 делает образ невоспроизводимым.
 [[ "$(<"$FRESH_VALID/mksquashfs-args")" == *" -processors 1" ]]
@@ -246,6 +258,19 @@ reject_path "the build root itself as OUT" "$ROOT/target"
 reject_path "a tool download outside the build directories" "$VALID_OUT" \
   APPIMAGETOOL="$OUTSIDE/appimagetool"
 [[ ! -e "$OUTSIDE/appimagetool" ]]
+
+# Образ собирается только для архитектуры хоста: бинарник и appimagetool —
+# хостовые, и чужая метка дала бы файл с неверным именем и рантаймом.
+case "$(appimagetool_arch)" in
+  x86_64) FOREIGN_ARCH=aarch64 ;;
+  *) FOREIGN_ARCH=x86_64 ;;
+esac
+if guarded_build "$VALID_OUT" APPIMAGE_ARCH="$FOREIGN_ARCH" 2> "$TMP_DIR/stderr"; then
+  echo "Expected a foreign APPIMAGE_ARCH to be rejected" >&2
+  exit 1
+fi
+grep -q "cross-building an AppImage is not supported" "$TMP_DIR/stderr"
+[[ ! -e "$VALID_OUT" ]]
 
 # APPDIR из окружения больше не читается: унаследованное значение ничего не
 # удаляет и сборке не мешает.

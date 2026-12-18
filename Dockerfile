@@ -73,13 +73,15 @@ RUN set -eux; \
 # локальной сборки, — иначе в образе оказался бы не тот инструмент, который
 # проверяют тесты. Слой идёт последним: обновление пина не должно
 # инвалидировать всё, что выше.
+# Сборка инструмента берётся под архитектуру самого образа (x86_64 или aarch64).
 # APPIMAGE_EXTRACT_AND_RUN позволяет запускать его без FUSE внутри контейнера.
 COPY scripts/appimagetool_pin.sh /tmp/appimage-pin/
 RUN set -eux; \
 	. /tmp/appimage-pin/appimagetool_pin.sh; \
+	arch="$(appimagetool_arch)"; \
 	curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 300 \
-		"$APPIMAGETOOL_PINNED_URL" -o /usr/local/bin/appimagetool; \
-	bash /tmp/pins/verify_sha256.sh /usr/local/bin/appimagetool "$APPIMAGETOOL_PINNED_SHA256"; \
+		"$(appimagetool_pinned_url "$arch")" -o /usr/local/bin/appimagetool; \
+	bash /tmp/pins/verify_sha256.sh /usr/local/bin/appimagetool "$(appimagetool_pinned_sha256 "$arch")"; \
 	chmod +x /usr/local/bin/appimagetool; \
 	rm -rf /tmp/appimage-pin /tmp/pins
 ENV APPIMAGETOOL=/usr/local/bin/appimagetool

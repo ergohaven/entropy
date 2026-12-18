@@ -1,5 +1,12 @@
 use super::*;
-use super::text_expander_settings_ui::{text_expander_page_rows, TextExpanderPageRow};
+use super::text_expander_settings_ui::TextExpanderPageRow;
+
+fn excluded_application_label(key: &str) -> &str {
+    match key.strip_prefix("gnome:") {
+        Some(identity) => identity.strip_suffix(".desktop").unwrap_or(identity),
+        None => key,
+    }
+}
 
 fn text_width_for_font(ui: &egui::Ui, text: &str, font_id: &FontId) -> f32 {
     ui.fonts_mut(|fonts| {
@@ -39,25 +46,32 @@ fn truncate_prefixed_text_to_width(
 }
 
 impl EntropyApp {
+    pub(super) fn open_text_expander_rule_editor(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        field: TextExpanderRuleField,
+    ) {
+        self.text_expander_rule_editor = Some((idx, field));
+        self.text_expander_rule_editor_focus_pending = true;
+        egui::Popup::close_all(ctx);
+    }
+
     pub(super) fn draw_text_expander_editor_content(
         &mut self,
         ui: &mut egui::Ui,
-        row_range: std::ops::Range<usize>,
+        rows: &[TextExpanderPageRow],
         content_width: f32,
         row_height: f32,
         metrics: crate::ui_style::ResponsiveMetrics,
         suppress_tooltips: bool,
+        focused_control: bool,
     ) {
         let lang = self.app_settings.language;
         let switch_size = metrics.size(46.0, 24.0);
-        let switch_width = metrics.value(46.0);
         let tooltip = |text: &'static str| (!suppress_tooltips).then_some(text);
-        let rows = text_expander_page_rows(self.app_settings.text_expansion_rules.len());
 
-        for visible_row_idx in row_range {
-            let Some(page_row) = rows.get(visible_row_idx).copied() else {
-                continue;
-            };
+        for &page_row in rows {
             match page_row {
                 TextExpanderPageRow::Group(key) => {
                     let heading = crate::ui_style::settings_list_group_heading(
@@ -82,26 +96,28 @@ impl EntropyApp {
 
             if page_row == TextExpanderPageRow::Enabled {
                 let mut enabled = self.app_settings.text_expander_enabled;
-                crate::ui_style::settings_list_row_with_tooltip(
-                    ui,
-                    content_width,
-                    row_height,
-                    crate::i18n::tr_catalog(lang, "text_expander.enabled_label"),
-                    true,
-                    tooltip(crate::i18n::tr_catalog(
-                        lang,
-                        "text_expander.enabled_tooltip",
-                    )),
-                    switch_width,
-                    |ui| {
-                        crate::ui_style::settings_switch_sized_stable(
-                            ui,
-                            "text_expander_enabled",
-                            &mut enabled,
-                            switch_size,
-                        );
-                    },
-                );
+                let control = |ui: &mut egui::Ui| {
+                    crate::ui_style::settings_switch_sized_stable(
+                        ui,
+                        "text_expander_enabled",
+                        &mut enabled,
+                        switch_size,
+                    );
+                };
+                if focused_control {
+                    settings_guided_value_row(ui, content_width, row_height, switch_size, control);
+                } else {
+                    crate::ui_style::settings_list_row_with_tooltip(
+                        ui,
+                        content_width,
+                        row_height,
+                        crate::i18n::tr_catalog(lang, "text_expander.enabled_label"),
+                        true,
+                        tooltip(crate::i18n::tr_catalog(lang, "text_expander.enabled_tooltip")),
+                        switch_size.x,
+                        control,
+                    );
+                }
                 if enabled != self.app_settings.text_expander_enabled {
                     self.app_settings.text_expander_enabled = enabled;
                     self.save_text_expander_settings();
@@ -112,22 +128,34 @@ impl EntropyApp {
             if page_row == TextExpanderPageRow::ExcludedApplications {
                 let blacklist_entries =
                     parse_text_expander_blacklist(&self.app_settings.text_expander_app_blacklist);
-                let window_candidates = self.text_expander_window_candidates(&blacklist_entries);
-                let control_width = metrics.value(250.0);
+                #[cfg(target_os = "linux")]
+                let gnome_exclusions = crate::app_discovery::gnome_shell_integration_needed();
+                #[cfg(not(target_os = "linux"))]
+                let gnome_exclusions = false;
+                let add_tooltip = crate::i18n::tr_catalog(lang, if gnome_exclusions {
+                    "text_expander.blacklist_add_gnome_tooltip"
+                } else {
+                    "text_expander.blacklist_add_tooltip"
+                });
+                #[cfg(target_os = "linux")]
+                let running_choices = std::cell::OnceCell::new();
+                let application_name = |key: &str| {
+                    #[cfg(target_os = "linux")]
+                    if gnome_exclusions && key.starts_with("gnome:") {
+                        let choices = running_choices.get_or_init(|| {
+                            let discovery = crate::app_discovery::application_discovery_snapshot();
+                            crate::app_discovery::running_application_choices(&discovery.available)
+                        });
+                        if let Some(name) = crate::app_discovery::gnome_exclusion_display_name(key, choices) {
+                            return name.to_owned();
+                        }
+                    }
+                    excluded_application_label(key).to_owned()
+                };
+                let control_width = metrics.value(250.0).min(content_width);
                 let mut add_app: Option<String> = None;
                 let mut remove_app: Option<String> = None;
-                crate::ui_style::settings_list_row_with_tooltip(
-                    ui,
-                    content_width,
-                    row_height,
-                    crate::i18n::tr_catalog(lang, "text_expander.blacklist_label"),
-                    true,
-                    tooltip(crate::i18n::tr_catalog(
-                        lang,
-                        "text_expander.blacklist_tooltip",
-                    )),
-                    control_width,
-                    |ui| {
+                let control = |ui: &mut egui::Ui| {
                         let control_rect = ui.max_rect();
                         let dark = ui.visuals().dark_mode;
                         let chip_height = metrics.value(26.0);
@@ -166,10 +194,11 @@ impl EntropyApp {
                         }
 
                         for app_name in blacklist_entries.iter().take(visible_count) {
-                            let display = if app_name.chars().count() > 14 {
-                                format!("{}…", app_name.chars().take(13).collect::<String>())
+                            let name = application_name(app_name);
+                            let display = if name.chars().count() > 14 {
+                                format!("{}…", name.chars().take(13).collect::<String>())
                             } else {
-                                app_name.clone()
+                                name.to_owned()
                             };
                             let chip_rect = egui::Rect::from_min_size(
                                 egui::pos2(x, y),
@@ -184,7 +213,7 @@ impl EntropyApp {
                                     )),
                                     Sense::click(),
                                 )
-                                .on_hover_text(app_name.as_str());
+                                .on_hover_text(name);
                             if resp.hovered() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
@@ -293,24 +322,24 @@ impl EntropyApp {
                                         .show(ui, |ui| {
                                             ui.set_min_width(control_width);
                                             for app_name in blacklist_entries.iter() {
-                                                let display = if app_name.chars().count() > 28 {
+                                                let name = application_name(app_name);
+                                                let display = if name.chars().count() > 28 {
                                                     format!(
                                                         "{}…",
-                                                        app_name
+                                                        name
                                                             .chars()
                                                             .take(27)
                                                             .collect::<String>()
                                                     )
                                                 } else {
-                                                    app_name.clone()
+                                                    name.to_owned()
                                                 };
                                                 let (option_rect, option_resp) = ui
                                                     .allocate_exact_size(
                                                         egui::vec2(control_width, option_height),
                                                         Sense::click(),
                                                     );
-                                                let option_resp =
-                                                    option_resp.on_hover_text(app_name.as_str());
+                                                let option_resp = option_resp.on_hover_text(name);
                                                 if option_resp.hovered() {
                                                     ui.ctx().set_cursor_icon(
                                                         egui::CursorIcon::PointingHand,
@@ -378,10 +407,7 @@ impl EntropyApp {
                                 ui.make_persistent_id("text_expander_blacklist_add_window_chip"),
                                 Sense::click(),
                             )
-                            .on_hover_text(crate::i18n::tr_catalog(
-                                lang,
-                                "text_expander.blacklist_add_tooltip",
-                            ));
+                            .on_hover_text(add_tooltip);
                         if add_resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
@@ -417,6 +443,13 @@ impl EntropyApp {
                                 ui.set_min_width(control_width);
                                 ui.set_max_width(control_width);
                                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+                                if gnome_exclusions {
+                                    if add_resp.clicked() {
+                                        crate::app_discovery::refresh_application_discovery();
+                                    }
+                                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                                }
+                                let window_candidates = self.text_expander_window_candidates(&blacklist_entries);
                                 let option_height = metrics.value(34.0);
                                 let option_spacing = metrics.value(2.0);
                                 egui::ScrollArea::vertical()
@@ -429,10 +462,13 @@ impl EntropyApp {
                                     .show(ui, |ui| {
                                         ui.set_min_width(control_width);
                                         if window_candidates.is_empty() {
-                                            let (option_rect, _) = ui.allocate_exact_size(
+                                            let (option_rect, hint) = ui.allocate_exact_size(
                                                 egui::vec2(control_width, option_height),
                                                 Sense::hover(),
                                             );
+                                            if gnome_exclusions {
+                                                hint.on_hover_text(add_tooltip);
+                                            }
                                             ui.painter().text(
                                                 egui::pos2(
                                                     option_rect.left() + metrics.value(10.0),
@@ -449,7 +485,7 @@ impl EntropyApp {
                                         } else {
                                             for candidate in window_candidates.iter() {
                                                 let title = if candidate.title.is_empty() {
-                                                    candidate.exe.clone()
+                                                    application_name(&candidate.exe)
                                                 } else {
                                                     format!(
                                                         "{} — {}",
@@ -503,8 +539,27 @@ impl EntropyApp {
                                     });
                             },
                         );
-                    },
-                );
+                };
+                if focused_control {
+                    settings_guided_value_row(
+                        ui,
+                        content_width,
+                        row_height,
+                        egui::vec2(control_width, row_height),
+                        control,
+                    );
+                } else {
+                    crate::ui_style::settings_list_row_with_tooltip(
+                        ui,
+                        content_width,
+                        row_height,
+                        crate::i18n::tr_catalog(lang, "text_expander.blacklist_label"),
+                        true,
+                        tooltip(crate::i18n::tr_catalog(lang, "text_expander.blacklist_tooltip")),
+                        control_width,
+                        control,
+                    );
+                }
                 if let Some(app_name) = add_app {
                     self.add_text_expander_blacklist_app(&app_name);
                 }
@@ -1135,9 +1190,7 @@ impl EntropyApp {
             );
 
             if let Some(field) = edit_rule {
-                self.text_expander_rule_editor = Some((idx, field));
-                self.text_expander_rule_editor_focus_pending = true;
-                egui::Popup::close_all(ui.ctx());
+                self.open_text_expander_rule_editor(ui.ctx(), idx, field);
             }
 
             if delete_rule {

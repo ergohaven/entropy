@@ -1,27 +1,54 @@
-# Building and packaging Entropy on Linux
+# Building and packaging Entropy
 
-Linux packaging is driven by [go-task](https://taskfile.dev). `task` with no
-arguments lists every target with its description; this document explains what
-they do and when to reach for each one.
+For prebuilt downloads, see the [installation guide](docs/installation.md).
 
-Windows and macOS builds are still the plain `cargo` invocations described in
-[README > Development](README.md#development).
+## Local development
 
-## GitHub test builds and releases
+Install the Rust toolchain pinned in this repository. On Linux, see
+[Prerequisites](#prerequisites) or run `task prepare` to install the native build
+and packaging dependencies. Then, from the repository root:
 
-For test artifacts, run **Actions → Build → Run workflow** on the branch to test.
-Leave **platform** set to `all` to build Linux AppImage, Windows executable, and
-macOS application ZIPs for Apple Silicon and Intel in parallel. To build just one
-platform, select `linux`, `windows`, `macos-arm64` (Apple Silicon), or
-`macos-x86_64` (Intel). Only the selected platform's artifact is produced.
-The workflow uses the existing native packagers,
-without Nix, Docker, distribution-package builds or full test suites. The files
-appear in that run's Artifacts; this does not create a tag or a GitHub release.
-These are native test builds, not the pinned Linux or stable-signed macOS release
-distributions.
+```sh
+cargo run
+cargo build --release
+```
 
-Pushes to `main` and pull requests to `main` or `rynk` run only the inexpensive
-workflow-contract checks. Artifact compilation remains a manual action.
+If you use Nix, `nix develop` opens a shell with the toolchain and native dependencies.
+
+## macOS and Windows builds
+
+To build a macOS app bundle and DMG on macOS:
+
+```sh
+scripts/build_macos_app.sh
+```
+
+To build a Windows release binary from Linux with the GNU target:
+
+```sh
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+For Linux packages and AppImages, use [go-task](https://taskfile.dev). Run `task`
+without arguments to list the available targets.
+
+## Local checks and GitHub releases
+
+Branch pushes and pull requests do not start GitHub Actions. Build the change
+locally for the platform it affects and run its relevant tests before pushing or
+merging. For a Linux test AppImage, run `task linux:appimage`. For the local
+Windows and macOS build commands, see above. A native test artifact is not a
+substitute for the pinned Linux packages or stable-signed macOS DMGs.
+
+If you change release infrastructure, run the workflow contract tests locally:
+
+```sh
+python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+python3 scripts/test_macos_manual_workflow.py
+```
+
+An explicit release preparation run still qualifies both Linux architectures,
+Windows, and both macOS architectures on GitHub Actions.
 
 ### Prepare once, promote the same files
 
@@ -43,7 +70,7 @@ their existing checks. The separate opted-in signing-test branch is unchanged.
 The successful run retains a **release-candidate** artifact for 14 days. Repeating
 preparation for the same commit reuses an available qualified candidate instead
 of rerunning the matrix; the new run summary links to the original artifact. It binds
-the exact commit, tree, version, qualification proofs, signing evidence and seven
+the exact commit, tree, version, qualification proofs, signing evidence and eleven
 public binaries plus their checksum file. Nothing is published during preparation.
 
 To publish, create and push the intended annotated `v0.*` tag at that candidate's
@@ -113,8 +140,8 @@ your `PATH` wins — a system-wide `nfpm` is used as-is and never downloaded.
 Deleting `.cache/` undoes all of it.
 
 Every download is checksummed before use. The nfpm version and digests live in
-`scripts/tool_pins.sh`; the appimagetool release and digest live in
-`scripts/appimagetool_pin.sh` and are moved by
+`scripts/tool_pins.sh`; the appimagetool release and its x86_64 and aarch64
+digests live in `scripts/appimagetool_pin.sh` and are moved together by
 `bash scripts/update_appimagetool_pin.sh <release-tag>`. An unknown platform is
 an error rather than an unverified download.
 
@@ -133,10 +160,10 @@ an error rather than an unverified download.
 | `task linux:arch` | `.pkg.tar.zst` |
 | `task linux:pkg` | all three |
 | `task linux:appimage` | `.AppImage` |
-| `task linux:all` | packages + AppImage (AppImage only on x86_64) |
+| `task linux:all` | packages + AppImage |
 | `task linux:test` | assert the contents, modes and versions of what was built |
 | `task linux:repro` | build twice from the same tree and compare checksums |
-| `task linux:install-test` | clean-install the packages in Debian/Fedora/Arch containers |
+| `task linux:install-test` | clean-install the packages in Debian/Fedora/Arch containers (Arch Linux ARM on aarch64) |
 | `task docker:image` | build the `entropy-build:local` toolchain image |
 | `task docker:linux` | `linux:all` inside that image |
 | `task docker:repro` | `linux:repro` inside that image |
@@ -211,9 +238,10 @@ Two levels of checks cover this, both run during release validation:
   extracts the AppImage and runs it: the executable bit says nothing about
   whether it starts.
 - `scripts/test_linux_install.sh` (`task linux:install-test`) installs the
-  packages in pinned, minimal Debian, Fedora and Arch images with their own
-  package managers, starts the app there, checks the version ordering with the
-  distro's own comparator and then removes the package again. Only a clean image
+  packages in pinned, minimal Debian, Fedora and Arch images (Arch Linux ARM
+  on aarch64) with their own package managers, starts the app there, checks the
+  version ordering with the distro's own comparator and then removes the package
+  again. Only a clean image
   proves the hand-written dependencies resolve — on a build host everything they
   name is already present as a build dependency.
 
@@ -271,11 +299,19 @@ The label is checked against the binary with `readelf` before packaging, so a
 mismatch fails the build instead of shipping a package that installs and then
 does not start.
 
-The AppImage is x86_64-only, because the pinned `appimagetool` is an x86_64
-build. `task linux:appimage` says so and fails if you ask for it on arm64;
-`task linux:all` (and therefore `task docker:linux`) builds the three packages,
-prints why the AppImage is missing and succeeds — an arm64 host gets real
-packages instead of a build that always fails at the last step.
+The AppImage is built for the host as well: x86_64 or aarch64, each with the
+matching pinned `appimagetool` build, whose embedded runtime is what makes the
+image start on that architecture. There is no cross-building — the binary and
+the tool both run on the host — so `scripts/build_linux_appimage.sh` rejects an
+`APPIMAGE_ARCH` other than the host's, and any other host architecture fails
+with an explanation instead of an unverified download.
+
+Releases build aarch64 natively on an arm64 runner with the same toolchain
+container. They ship the AppImage, `.deb`, `.rpm` and Arch package for aarch64.
+The official `archlinux` image is x86_64-only, so on aarch64
+`scripts/test_linux_install.sh` clean-installs the Arch package in Arch Linux
+ARM instead: the community `menci/archlinuxarm` image, pinned by the digest of
+its arm64 manifest. That image only hosts the test; nothing from it ships.
 
 `VERSION` defaults to the version in `Cargo.toml` and can be overridden the same
 way (`task linux:pkg VERSION=0.3.10-rc.1`). Everything that can be overridden —

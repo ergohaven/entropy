@@ -241,6 +241,81 @@ mod tests {
         assert!(app.status_msg.starts_with("Connected:"), "{}", app.status_msg);
     }
 
+    #[test]
+    fn phenom_universal_live_ui_connect_auto_os_reads_before_writing_and_keeps_macros() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let desired = u8::from(cfg!(target_os = "macos"));
+        // New app/transport, same device storage: second connection must only GET.
+        for name in ["Phenom", "Phenom Mini", "Phenom Micro", "SM62", "Macropad v2", "Macropad v3"] {
+            let value = std::sync::Arc::new(std::sync::Mutex::new(1 - desired));
+            for reconnect in [false, true] {
+                let (mut app, ctx, requests) = connection_app();
+                app.app_settings.layout_sync_enabled = false;
+                app.start_connect(0);
+                let (_, tx) = requests.try_recv().unwrap();
+                let definition: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../tests/fixtures/phenom-universal-symbols-test1.json"
+                ))
+                .unwrap();
+                let mut result = connection_result(name);
+                result.layout = KeyboardLayout::from_vial_json(&definition).unwrap();
+                result.layout.name = name.into();
+                result.layout.custom_keycodes.clear(); // No live bridge: isolate settings connection path.
+                result.supported_qmk_settings = vec![100, 101, 102, 103];
+                result.module_settings = EntropyApp::module_settings_from_definition(
+                    &definition,
+                    &result.supported_qmk_settings,
+                );
+                result
+                    .module_settings
+                    .values
+                    .extend([(100, 2), (101, 0), (102, 3), (103, 1)]);
+                result.macro_texts = vec![vec![1, 2, 3]; 85];
+                let (hid, recorder) = crate::hid::HidDevice::test_device();
+                let wire = value.clone();
+                recorder.respond_by(move |r| {
+                    if r[..4] == [0xfe, 0x0a, 101, 0] {
+                        let mut reply = [0; 32];
+                        reply[1] = *wire.lock().unwrap();
+                        Some(Ok(reply))
+                    } else if r[..4] == [0xfe, 0x0b, 101, 0] {
+                        *wire.lock().unwrap() = r[4];
+                        Some(Ok(*r))
+                    } else {
+                        None
+                    }
+                });
+                result.hid_device = Some(hid.into());
+                tx.send(ConnectTaskMessage::Done(Box::new(Ok(result))))
+                    .unwrap();
+                app.poll_connect(&ctx);
+                for _ in 0..500 {
+                    app.poll_settings_write(&ctx);
+                    if !app.hid_write_task_active() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let writes = recorder.requests();
+                assert_eq!(
+                    writes.iter().map(|r| r[1]).collect::<Vec<_>>(),
+                    if reconnect {
+                        vec![0x0a]
+                    } else {
+                        vec![0x0a, 0x0b, 0x0a]
+                    },
+                    "must GET, SET only if different, verified GET; {writes:?}"
+                );
+                assert_eq!(*value.lock().unwrap(), desired);
+                assert_eq!(app.module_settings.value(101), u16::from(desired));
+                assert_eq!(app.module_settings.value(100), 2);
+                assert_eq!(app.module_settings.value(102), 3);
+                assert_eq!(app.keycode_picker.macro_texts, vec![vec![1, 2, 3]; 85]);
+                assert!(!app.app_settings.layout_sync_enabled);
+            }
+        }
+    }
+
     fn expire_connection(app: &mut EntropyApp, idle: bool) {
         let ConnectState::Loading {
             started_at,
@@ -1361,10 +1436,11 @@ impl EntropyApp {
                     );
                 }
                 self.device_about_info = Some(r.about_info.clone());
+                self.battery_view_visible = false;
                 if !self.headless {
                     self.remember_connected_application_layout_device();
                 }
-                if staged_bluetooth_load {
+                if staged_bluetooth_load || r.about_info.battery_refresh_mode.is_view_driven() {
                     self.schedule_initial_battery_refresh();
                 } else {
                     self.schedule_battery_refresh_for_result(r.about_info.battery_halves);
@@ -1387,23 +1463,24 @@ impl EntropyApp {
                 self.combo_edit_revision = self.combo_edit_revision.wrapping_add(1);
                 self.combo_attempted_revision = None;
                 self.key_override_entries = r.key_override_entries.clone();
-                let mut invalid_modifier_triggers = 0;
-                for entry in &mut self.key_override_entries {
+                self.key_override_pending_slots.clear();
+                for (slot, entry) in self.key_override_entries.iter_mut().enumerate() {
                     if entry.native.is_none() && matches!(entry.trigger, crate::keyboard::KeyBinding::Vial(0x00E0..=0x00E7)) && entry.options.enabled {
                         Self::normalize_key_override_entry(entry);
-                        invalid_modifier_triggers += 1;
+                        self.key_override_pending_slots.insert(slot, false);
                     }
                 }
-                if invalid_modifier_triggers > 0 {
+                self.key_override_dirty = !self.key_override_pending_slots.is_empty();
+                if self.key_override_dirty {
                     log::warn!(
-                        "Disabled {invalid_modifier_triggers} invalid Key Override modifier trigger(s)"
+                        "Disabled {} invalid Key Override modifier trigger(s)",
+                        self.key_override_pending_slots.len()
                     );
-                    self.key_override_dirty = true;
                 }
                 self.alt_repeat_entries = r.alt_repeat_entries.clone();
                 self.alt_repeat_names = load_alt_repeat_names(&self.current_device_name);
-                self.alt_repeat_names
-                    .resize(self.alt_repeat_entries.len(), String::new());
+                self.alt_repeat_descriptions =
+                    load_rule_descriptions(RuleMetadataFeature::AltRepeat, &self.current_device_name);
                 self.alt_repeat_undo_stack.clear();
                 self.selected_alt_repeat = 0;
                 self.alt_repeat_visible_count = if self.alt_repeat_entries.is_empty() {
@@ -1412,15 +1489,14 @@ impl EntropyApp {
                     1.min(self.alt_repeat_entries.len())
                 };
                 self.key_override_names = load_key_override_names(&self.current_device_name);
-                self.key_override_names
-                    .resize(self.key_override_entries.len(), String::new());
+                self.key_override_descriptions =
+                    load_rule_descriptions(RuleMetadataFeature::KeyOverride, &self.current_device_name);
                 self.key_override_visible_count = 1;
                 self.key_override_undo_stack.clear();
-                self.key_override_recovery_pending = false;
                 self.selected_key_override = 0;
                 self.combo_names = load_combo_names(&self.current_device_name);
-                self.combo_names
-                    .resize(self.combo_entries.len(), String::new());
+                self.combo_descriptions =
+                    load_rule_descriptions(RuleMetadataFeature::Combo, &self.current_device_name);
                 self.combo_colors = load_combo_colors(&self.current_device_name);
                 migrate_legacy_combo_default_colors(&mut self.combo_colors);
                 normalize_combo_colors(&mut self.combo_colors, self.combo_entries.len());
@@ -1560,6 +1636,9 @@ impl EntropyApp {
                     r.vial_features.persistent_default_layer;
                 self.keycode_picker.layer_count = r.layout.layers.len().max(1);
                 self.keycode_picker.tap_dance_names = load_tap_dance_names(&device_name);
+                self.keycode_picker.tap_dance_descriptions =
+                    load_tap_dance_descriptions(&device_name);
+                self.keycode_picker.tap_dance_metadata_dirty = false;
                 // Vial GUI maps customKeycodes to USER00.. at QK_KB + index.
                 // Protocol v6: QK_KB = 0x7E00. Do not use QK_USER (0x7E40):
                 // assigning those values writes the wrong keycodes to firmware.
@@ -1625,6 +1704,15 @@ impl EntropyApp {
                         // the current snapshot and explicitly request a full resend.
                         self.update_application_layout_runtime();
                         self.force_current_application_layout_resend();
+                        // Lend the HID owner only after normal connection setup has finished.
+                        if let Some((group, field)) = self.qmk_universal_field(101) {
+                            // Device setting, not a Live EN/RU toggle or global Ctrl/GUI swap.
+                            self.write_module_setting_value(
+                                group,
+                                &field,
+                                u16::from(cfg!(target_os = "macos")),
+                            );
+                        }
                     }
                 }
 

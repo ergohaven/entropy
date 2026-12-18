@@ -74,7 +74,7 @@ impl EntropyApp {
             text_expander_rules_signature(&app_settings.text_expander_rule_files);
         let mut typing_trainer = TypingTrainerState::from_settings(app_settings.typing_trainer);
         typing_trainer.set_symbol_stats(load_typing_trainer_symbol_stats());
-        let update_check = start_update_check(app_settings.development_updates);
+        let update_check = start_update_check();
         let mut app = Self::from_bootstrap(AppBootstrap {
             #[cfg(not(target_arch = "wasm32"))]
             import_backup_namespace,
@@ -276,6 +276,8 @@ impl EntropyApp {
             last_full_device_scan_at: 0.0,
             #[cfg(not(target_arch = "wasm32"))]
             next_battery_refresh_at: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            battery_view_visible: false,
             hover_layer: None,
             last_layout_geometry: None,
             prev_hovered_key: None,
@@ -372,6 +374,7 @@ impl EntropyApp {
             combo_synced_entries: vec![],
             supports_rmk_combo_layers: false,
             combo_names: vec![],
+            combo_descriptions: vec![],
             combo_colors: vec![],
             selected_combo: 0,
             combo_dirty: false,
@@ -396,6 +399,7 @@ impl EntropyApp {
             layer_led_settings: LayerLedSettingsState::default(),
             alt_repeat_entries: vec![],
             alt_repeat_names: vec![],
+            alt_repeat_descriptions: vec![],
             alt_repeat_undo_stack: Vec::new(),
             selected_alt_repeat: 0,
             alt_repeat_visible_count: 1,
@@ -411,8 +415,9 @@ impl EntropyApp {
             combo_pick_target: None,
             key_override_entries: Vec::new(),
             key_override_names: vec![],
+            key_override_descriptions: vec![],
             key_override_dirty: false,
-            key_override_recovery_pending: false,
+            key_override_pending_slots: Default::default(),
             key_override_visible_count: 1,
             key_override_undo_stack: Vec::new(),
             text_expander_deleted_rules: Vec::new(),

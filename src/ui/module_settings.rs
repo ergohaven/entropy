@@ -812,7 +812,63 @@ impl EntropyApp {
         }
     }
 
-    fn write_module_setting_value(
+    pub(super) fn qmk_universal_field(&self, qsid: u16) -> Option<(usize, ModuleSettingField)> {
+        use crate::action_support::FirmwareFamily;
+
+        if self.layout.as_ref()?.firmware != FirmwareProtocol::Vial
+            || matches!(self.keycode_picker.action_firmware, FirmwareFamily::Rmk | FirmwareFamily::Rynk)
+            || self.selected_device.and_then(|i| self.device_manager.devices().get(i))
+                .is_some_and(|device| device.firmware != FirmwareProtocol::Vial)
+        {
+            return None;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.hid_device.as_ref().is_some_and(|session| session.as_vial().is_none()) {
+            return None;
+        }
+
+        let lookup = |id| {
+            if !self.supported_qmk_settings.contains(&id) {
+                return None;
+            }
+            let mut fields = self.module_settings.groups.iter().enumerate().flat_map(|(idx, group)| {
+                group.fields.iter().filter(move |field| field.qsid == id)
+                    .map(move |field| (idx, group, field))
+            });
+            let (idx, group, field) = fields.next()?;
+            (fields.next().is_none()
+                && group.title == "Universal Symbols"
+                && field.width == 1
+                && field.bit == 0
+                && field.layout_option.is_none())
+                .then_some((idx, field))
+        };
+        // Geometry is the rollout marker. Legacy firmware can advertise 101
+        // without implementing this contract; never auto-write on that basis.
+        let (group, geometry) = lookup(103)?;
+        if geometry.kind != ModuleSettingKind::Select
+            || geometry.title != "Universal grave/tilde position (does not configure macOS)"
+            || geometry.min != 0
+            || geometry.max != 1
+            || geometry.variants != ["Grave position (default)", "Non-US position (macOS ISO)"]
+        {
+            return None;
+        }
+        match qsid {
+            103 => Some((group, geometry.clone())),
+            101 => {
+                let (host_group, host_os) = lookup(101)?;
+                (host_group == group
+                    && host_os.kind == ModuleSettingKind::Boolean
+                    && host_os.title == "Universal macOS (Ctrl+Space and Russian symbols)"
+                    && host_os.variants.is_empty())
+                    .then(|| (group, host_os.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn write_module_setting_value(
         &mut self,
         group_idx: usize,
         field: &ModuleSettingField,
@@ -891,6 +947,7 @@ impl EntropyApp {
             || self.phenom_auto_timeout_field(group_kind, field)
             || self.k04_threshold_field(group_kind, field)
             || self.qube_display_brightness_field(group_idx, field)
+            || (field.qsid == 103 && self.qmk_universal_field(103).is_some())
         {
             self.coalesce_pending_module_setting(field.qsid);
         }
@@ -1410,7 +1467,21 @@ impl EntropyApp {
                     }),
             );
         }
+        let moved = self.qube_display_fields();
+        let visible_field = |row: &ModuleSettingsRow| match row {
+            ModuleSettingsRow::Field {
+                group_idx,
+                field_idx,
+            } => !moved.contains(&(*group_idx, *field_idx)),
+            _ => true,
+        };
+        rows.retain(visible_field);
+        let universal_group = self.qmk_universal_field(103).map(|(index, _)| index);
         for (group_idx, group) in self.module_settings.groups.iter().enumerate() {
+            // Presentation only: keep legacy QSIDs and values for presets/import/export.
+            if universal_group == Some(group_idx) {
+                continue;
+            }
             if fixed_trackball.is_some_and(|(idx, _)| idx == group_idx) { continue; }
             if Some(group_idx) == self.global_encoder_settings_group() {
                 continue;
@@ -1429,7 +1500,6 @@ impl EntropyApp {
             {
                 continue;
             }
-            rows.push(ModuleSettingsRow::Section(group_idx));
             let mut fields =
                 self.module_settings_field_rows(group_idx, selected_module, selected_mode);
             if Some(group_idx) == auto_group && self.module_presentation_model() {
@@ -1459,15 +1529,12 @@ impl EntropyApp {
                     });
                 }
             }
-            rows.extend(fields);
+            fields.retain(visible_field);
+            if !fields.is_empty() {
+                rows.push(ModuleSettingsRow::Section(group_idx));
+                rows.extend(fields);
+            }
         }
-        let moved = self.qube_display_fields();
-        rows.retain(|row| match row {
-            ModuleSettingsRow::Field { group_idx, field_idx } => !moved.contains(&(*group_idx, *field_idx)),
-            ModuleSettingsRow::Section(group_idx) => self.module_settings.groups[*group_idx].fields.iter().enumerate()
-                .any(|(field_idx, _)| !moved.contains(&(*group_idx, field_idx))),
-            _ => true,
-        });
         rows
     }
 
@@ -1644,23 +1711,8 @@ impl EntropyApp {
         let Some(group) = self.module_settings.groups.get(group_idx) else {
             return;
         };
-        let dark = ui.visuals().dark_mode;
         let title = self.module_settings_group_label(group);
-        let (row_rect, _) =
-            ui.allocate_exact_size(egui::vec2(content_width, row_height), egui::Sense::hover());
-        let separator =
-            crate::ui_style::border_color(dark).gamma_multiply(if dark { 0.72 } else { 0.9 });
-        ui.painter().line_segment(
-            [row_rect.left_bottom(), row_rect.right_bottom()],
-            egui::Stroke::new(1.0_f32, separator),
-        );
-        ui.painter().text(
-            row_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            title,
-            egui::FontId::proportional(12.5),
-            app_muted_text(dark),
-        );
+        crate::ui_style::settings_list_group_heading(ui, content_width, row_height, &title);
     }
 
     fn draw_module_settings_side_selector(
@@ -3000,6 +3052,11 @@ mod tests {
         drain_hid_writes(&mut app, &ctx);
         assert_eq!(app.module_settings.value(134), 2);
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    include!("phenom_universal_settings_tests.inc");
+    #[cfg(not(target_arch = "wasm32"))]
+    include!("phenom_universal_live_ui_tests.inc");
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

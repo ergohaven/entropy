@@ -738,6 +738,7 @@ impl EntropyApp {
             self.next_battery_refresh_at = None;
             self.combo_visible_count = 1;
             self.combo_undo_stack.clear();
+            self.combo_descriptions.clear();
             self.combo_pick_target = None;
             self.combo_dirty = false;
             self.combo_synced_entries.clear();
@@ -758,6 +759,7 @@ impl EntropyApp {
             self.layer_led_settings = LayerLedSettingsState::default();
             self.alt_repeat_entries.clear();
             self.alt_repeat_names.clear();
+            self.alt_repeat_descriptions.clear();
             self.alt_repeat_undo_stack.clear();
             self.selected_alt_repeat = 0;
             self.alt_repeat_visible_count = 1;
@@ -774,8 +776,10 @@ impl EntropyApp {
             self.keycode_picker.macro_actions.clear();
             self.keycode_picker.mark_macros_clean();
             self.key_override_entries.clear();
-            self.key_override_recovery_pending = false;
+            self.key_override_pending_slots.clear();
+            self.key_override_dirty = false;
             self.key_override_names.clear();
+            self.key_override_descriptions.clear();
             self.key_override_visible_count = 1;
             self.key_override_undo_stack.clear();
             self.selected_key_override = 0;
@@ -1640,6 +1644,7 @@ impl EntropyApp {
                     application_layout_probe_failed,
                     firmware_update_target,
                     supports_battery_halves,
+                    battery_refresh_mode: BatteryRefreshMode::Legacy,
                     battery_halves,
                     via_protocol,
                     vial_protocol,

@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod action_description;
 mod action_icons;
 mod action_support;
 mod app;

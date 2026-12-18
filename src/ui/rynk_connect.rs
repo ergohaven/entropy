@@ -288,7 +288,25 @@ impl EntropyApp {
         session.forget_settings_read_ahead();
 
         let supports_battery_halves = info.caps & caps::BATTERY_HALVES != 0;
-        let battery_halves = if supports_battery_halves {
+        let battery_refresh_mode = if supports_battery_halves && dev.is_bluetooth_transport() {
+            // Only these released builds give role-based statuses known side
+            // and USB-power meanings. Otherwise use the firmware's own mapping.
+            if dev.is_k04_standalone(&json)
+                && (info.firmware.major, info.firmware.minor) >= (0, 4)
+                && capabilities.ble_enabled
+                && capabilities.is_split
+                && capabilities.num_split_peripherals == 1
+            {
+                BatteryRefreshMode::RynkCached
+            } else {
+                BatteryRefreshMode::RynkMapped
+            }
+        } else {
+            BatteryRefreshMode::Legacy
+        };
+        // A Bluetooth board can connect while the window is hidden. Start
+        // telemetry in the visible-view scheduler instead of reading twice.
+        let battery_halves = if supports_battery_halves && !battery_refresh_mode.is_view_driven() {
             match session.battery_halves() {
                 Ok(halves) => Some(halves),
                 Err(error) => {
@@ -348,6 +366,7 @@ impl EntropyApp {
             firmware_version: Some(firmware_version),
             firmware_update_target,
             supports_battery_halves,
+            battery_refresh_mode,
             battery_halves,
             keyboard_id,
             macro_entries: macro_texts.len(),

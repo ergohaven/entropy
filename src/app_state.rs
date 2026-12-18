@@ -64,6 +64,10 @@ pub(crate) struct LayoutElementVisibility {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AppSettings {
+    #[serde(default = "default_guided_settings_enabled")]
+    pub(crate) guided_settings_enabled: bool,
+    #[serde(default)]
+    pub(crate) reduce_guided_motion: bool,
     /// Local cosmetic choices, keyed by the same stable device identity as encoder visibility.
     #[serde(default)]
     pub(crate) layout_element_visibility:
@@ -103,8 +107,6 @@ pub(crate) struct AppSettings {
     pub(crate) preferred_startup_device: Option<StartupDevicePreference>,
     #[serde(default)]
     pub(crate) app_update_notifications: bool,
-    #[serde(default)]
-    pub(crate) development_updates: bool,
     #[serde(default)]
     pub(crate) firmware_update_notifications: bool,
     #[serde(default = "default_show_shifted_number_symbols")]
@@ -153,6 +155,9 @@ pub(crate) struct AppSettings {
     pub(crate) diagnostics_enabled: bool,
     #[serde(default)]
     pub(crate) onboarding_tour_seen_version: u16,
+    // Missing in existing profiles: do not replay first-run tutorials after an upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) feature_tutorials_seen: Option<u8>,
     #[serde(default)]
     pub(crate) text_expander_enabled: bool,
     #[serde(default)]
@@ -267,9 +272,15 @@ pub(crate) fn clamp_ui_scale(scale: f32) -> f32 {
         .clamp(UI_SCALE_MIN, UI_SCALE_MAX)
 }
 
+fn default_guided_settings_enabled() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            guided_settings_enabled: default_guided_settings_enabled(),
+            reduce_guided_motion: false,
             layout_element_visibility: std::collections::BTreeMap::new(),
             migrated_fixed_encoder_visibility: std::collections::BTreeSet::new(),
             application_layouts: std::collections::BTreeMap::new(),
@@ -283,7 +294,6 @@ impl Default for AppSettings {
             launch_minimized: false,
             preferred_startup_device: None,
             app_update_notifications: false,
-            development_updates: false,
             firmware_update_notifications: false,
             show_shifted_number_symbols: default_show_shifted_number_symbols(),
             layer_hover_preview: default_layer_hover_preview(),
@@ -308,6 +318,7 @@ impl Default for AppSettings {
             ui_scale: default_ui_scale(),
             diagnostics_enabled: false,
             onboarding_tour_seen_version: 0,
+            feature_tutorials_seen: Some(0),
             text_expander_enabled: false,
             text_expander_app_blacklist: String::new(),
             text_expander_rule_files: Vec::new(),
@@ -339,6 +350,17 @@ mod app_settings_tests {
             keycode_label_with_macro_names(0x5700, &[], &[], &[], &[], KeyLegendLayout::English),
             "TD0"
         );
+    }
+
+    #[test]
+    fn guided_settings_defaults_on_and_preserves_a_saved_opt_out() {
+        let old: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(old.guided_settings_enabled);
+        assert!(AppSettings::default().guided_settings_enabled);
+        let off: AppSettings = serde_json::from_str(r#"{"guided_settings_enabled":false}"#).unwrap();
+        let saved = serde_json::to_string(&off).unwrap();
+        let restored: AppSettings = serde_json::from_str(&saved).unwrap();
+        assert!(!restored.guided_settings_enabled);
     }
 
     #[test]
@@ -414,18 +436,19 @@ pub(crate) fn keycode_tooltip_with_macro_names(
     macro_descriptions: &[String],
     tap_dance_names: &[String],
 ) -> String {
-    if (0x7700..=0x77FF).contains(&value) {
-        let idx = (value - 0x7700) as usize;
-        let name = macro_display_name(macro_names, idx);
-        if let Some(description) = macro_description(macro_descriptions, idx) {
-            return format!("{} — macro {}\n{}", name, idx, description);
+    use crate::action_description::{append_note, ActionSlot};
+    if let Some(slot) = ActionSlot::from_resource_keycode(value) {
+        let names = match slot {
+            ActionSlot::Macro(_) => macro_names,
+            _ => tap_dance_names,
+        };
+        let mut tip = slot.resource_title(names.get(slot.index()).map_or("", String::as_str));
+        if matches!(slot, ActionSlot::Macro(_)) {
+            if let Some(description) = macro_descriptions.get(slot.index()) {
+                append_note(&mut tip, None, description);
+            }
         }
-        return format!("{} — macro {}", name, idx);
-    }
-    if (0x5700..=0x57FF).contains(&value) {
-        let idx = (value - 0x5700) as usize;
-        let name = tap_dance_display_name(tap_dance_names, idx);
-        return format!("{} — tap dance {}", name, idx);
+        return tip;
     }
     keycode_tooltip(value, custom, layer_names)
 }
@@ -658,6 +681,23 @@ pub(crate) enum MacroExtKeycodesDisabledReason {
     RmkVialMacroExtUnsupported,
 }
 
+/// How the connected device's per-half battery readings are refreshed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum BatteryRefreshMode {
+    #[default]
+    Legacy,
+    /// The firmware maps the percentages to physical sides itself.
+    RynkMapped,
+    /// The firmware's role-to-side and USB-power semantics are known.
+    RynkCached,
+}
+
+impl BatteryRefreshMode {
+    pub(crate) fn is_view_driven(self) -> bool {
+        self != Self::Legacy
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DeviceAboutInfo {
     pub(crate) manufacturer: String,
@@ -675,6 +715,7 @@ pub(crate) struct DeviceAboutInfo {
     pub(crate) application_layout_probe_failed: bool,
     pub(crate) firmware_update_target: Option<FirmwareReleaseTarget>,
     pub(crate) supports_battery_halves: bool,
+    pub(crate) battery_refresh_mode: BatteryRefreshMode,
     pub(crate) battery_halves: Option<crate::hid::BatteryHalves>,
     pub(crate) via_protocol: u16,
     pub(crate) vial_protocol: u32,
@@ -1591,10 +1632,19 @@ pub(crate) enum StickyLayoutTapDanceState {
     },
 }
 
+/// Only an explicit whole-slot Clear checkpoints the description. This is
+/// slot-scoped so undoing an action never rewinds newer edits in other slots.
+#[derive(Clone, Debug)]
+pub(crate) struct RuleMetadataUndo {
+    pub(crate) slot: usize,
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ComboUndoSnapshot {
     pub(crate) entries: Vec<ComboEntry>,
-    pub(crate) names: Vec<String>,
+    pub(crate) metadata: Option<RuleMetadataUndo>,
     pub(crate) colors: Vec<u32>,
     pub(crate) term: Option<u16>,
     pub(crate) selected: usize,
@@ -6049,6 +6099,8 @@ pub struct EntropyApp {
     /// Next low-frequency battery refresh for supported devices.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) next_battery_refresh_at: Option<std::time::Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) battery_view_visible: bool,
     /// Layer to preview on hover (None = show selected_layer)
     pub(crate) hover_layer: Option<usize>,
     /// Last main keyboard layout geometry: offset_x, offset_y, unit, padding
@@ -6119,6 +6171,7 @@ pub struct EntropyApp {
     pub(crate) combo_synced_entries: Vec<ComboEntry>,
     pub(crate) supports_rmk_combo_layers: bool,
     pub(crate) combo_names: Vec<String>,
+    pub(crate) combo_descriptions: Vec<String>,
     pub(crate) combo_colors: Vec<u32>,
     pub(crate) selected_combo: usize,
     pub(crate) combo_dirty: bool,
@@ -6143,7 +6196,8 @@ pub struct EntropyApp {
     pub(crate) layer_led_settings: LayerLedSettingsState,
     pub(crate) alt_repeat_entries: Vec<AltRepeatKeyEntry>,
     pub(crate) alt_repeat_names: Vec<String>,
-    pub(crate) alt_repeat_undo_stack: Vec<(Vec<AltRepeatKeyEntry>, Vec<String>, usize)>,
+    pub(crate) alt_repeat_descriptions: Vec<String>,
+    pub(crate) alt_repeat_undo_stack: Vec<(Vec<AltRepeatKeyEntry>, Option<RuleMetadataUndo>, usize)>,
     pub(crate) selected_alt_repeat: usize,
     pub(crate) alt_repeat_visible_count: usize,
     pub(crate) alt_repeat_pick_target: Option<AltRepeatPickField>,
@@ -6158,11 +6212,13 @@ pub struct EntropyApp {
     pub(crate) combo_pick_target: Option<(usize, ComboPickField)>,
     pub(crate) key_override_entries: Vec<KeyOverrideEntry>,
     pub(crate) key_override_names: Vec<String>,
+    pub(crate) key_override_descriptions: Vec<String>,
     pub(crate) key_override_dirty: bool,
     /// Recovery intent belongs to this queued draft, not to action capability.
-    pub(crate) key_override_recovery_pending: bool,
+    /// Pending Override slots and whether each is an exact Undo recovery.
+    pub(crate) key_override_pending_slots: std::collections::BTreeMap<usize, bool>,
     pub(crate) key_override_visible_count: usize,
-    pub(crate) key_override_undo_stack: Vec<(Vec<KeyOverrideEntry>, Vec<String>, usize, usize)>,
+    pub(crate) key_override_undo_stack: Vec<(Vec<KeyOverrideEntry>, Option<RuleMetadataUndo>, usize, usize)>,
     pub(crate) text_expander_deleted_rules: Vec<(usize, crate::text_expander::TextExpansionRule)>,
     pub(crate) text_expander_rule_editor: Option<(usize, TextExpanderRuleField)>,
     pub(crate) text_expander_rule_editor_focus_pending: bool,

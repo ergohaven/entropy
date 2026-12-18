@@ -18,6 +18,15 @@ const INTERFACE_XML = `
     <method name="GetOpenWindows">
       <arg type="a(sssu)" name="windows" direction="out"/>
     </method>
+    <method name="GetOpenWindowsWithKeys">
+      <arg type="a(sssus)" name="windows" direction="out"/>
+    </method>
+    <method name="GetActiveApplicationKey">
+      <arg type="s" name="application_key" direction="out"/>
+    </method>
+    <signal name="ActiveApplicationKeyChanged">
+      <arg type="s" name="application_key"/>
+    </signal>
     <signal name="ActiveWindowChanged">
       <arg type="b" name="focused"/>
       <arg type="s" name="app_id"/>
@@ -110,6 +119,10 @@ class EntropyForegroundExtension {
                         'ActiveWindowChanged',
                         new GLib.Variant('(bsssu)', payload)
                     );
+                    this._dbus.emit_signal(
+                        'ActiveApplicationKeyChanged',
+                        new GLib.Variant('(s)', [this._activeApplicationKey(payload)])
+                    );
                 }
             }
             return GLib.SOURCE_REMOVE;
@@ -129,6 +142,19 @@ class EntropyForegroundExtension {
             window.get_title() || '',
             Math.max(0, window.get_pid())
         ];
+    }
+
+    _activeApplicationKey([focused, appId, wmClass]) {
+        return focused ? entropyApplicationKey(appId, wmClass) : '';
+    }
+
+    GetActiveApplicationKey() {
+        return this._activeApplicationKey(this.GetActiveWindow());
+    }
+
+    GetOpenWindowsWithKeys() {
+        return this.GetOpenWindows().map(([appId, wmClass, title, pid]) =>
+            [appId, wmClass, title, pid, entropyApplicationKey(appId, wmClass)]);
     }
 
     GetOpenWindows() {

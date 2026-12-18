@@ -69,9 +69,15 @@ fn qmk_setting_set_succeeded(command: &[u8; MSG_LEN], response: &[u8; MSG_LEN]) 
 pub(crate) struct BatteryHalves {
     pub(crate) left: Option<u8>,
     pub(crate) right: Option<u8>,
+    /// Physical left and right; unknown is distinct from battery power.
+    pub(crate) usb_powered: [Option<bool>; 2],
 }
 
 impl BatteryHalves {
+    pub(crate) fn readings(self) -> [(Option<u8>, Option<bool>); 2] {
+        [(self.left, self.usb_powered[0]), (self.right, self.usb_powered[1])]
+    }
+
     pub(crate) fn is_complete(self) -> bool {
         self.left.is_some() && self.right.is_some()
     }
@@ -127,6 +133,7 @@ fn parse_battery_halves_response(resp: &[u8; MSG_LEN]) -> Result<Option<BatteryH
     let halves = BatteryHalves {
         left: battery_level_from_response(flags, 0x01, resp[5]),
         right: battery_level_from_response(flags, 0x02, resp[6]),
+        ..Default::default()
     };
     Ok(Some(halves))
 }
@@ -685,6 +692,7 @@ mod tests {
             Some(BatteryHalves {
                 left: Some(87),
                 right: Some(64),
+                ..Default::default()
             })
         );
     }
@@ -705,6 +713,7 @@ mod tests {
             Some(BatteryHalves {
                 left: None,
                 right: None,
+                ..Default::default()
             })
         );
     }

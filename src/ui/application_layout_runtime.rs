@@ -354,6 +354,77 @@ impl EntropyApp {
         seed
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn layer_name_edits_mask(&self, device_key: &str) -> u16 {
+        use crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID;
+
+        let Some(device) = self
+            .selected_device
+            .and_then(|i| self.device_manager.devices().get(i))
+        else {
+            return 0;
+        };
+        let mut mask = 0;
+        for request in self
+            .pending_layer_name_writes
+            .iter()
+            .chain(&self.uncertain_layer_names)
+        {
+            if request.layer < 16
+                && request.generation == self.connection_generation
+                && request.device_key == device_key
+                && request.layout_id == DEFAULT_APPLICATION_LAYOUT_ID
+                && device.path == request.device.path
+                && device.instance_token == request.device.instance_token
+                && device.permits_hid_target(&request.device)
+            {
+                mask |= 1u16 << request.layer;
+            }
+        }
+        if self.editing_layer_layout_id.as_deref() == Some(DEFAULT_APPLICATION_LAYOUT_ID)
+            && self.editing_layer_device_key.as_deref() == Some(device_key)
+            && self
+                .editing_layer_generation
+                .is_none_or(|generation| generation == self.connection_generation)
+        {
+            if let Some(layer) = self.editing_layer.filter(|layer| *layer < 16) {
+                mask |= 1u16 << layer;
+            }
+        }
+        mask
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn native_default_layer_names(&self, device_key: &str) -> Option<Vec<String>> {
+        let mut names = self.layout.as_ref()?.layer_names.clone();
+        let protected = self.layer_name_edits_mask(device_key);
+        if let Some(default) = self
+            .app_settings
+            .application_layouts
+            .get(device_key)
+            .and_then(|settings| {
+                settings
+                    .layouts
+                    .get(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID)
+            })
+        {
+            // While the write is queued or awaiting readback, the keyboard
+            // cache still contains the previous name. Keep the saved edit on
+            // the host without marking it as confirmed on the keyboard.
+            for (layer, (name, edited)) in names
+                .iter_mut()
+                .zip(&default.layer_names)
+                .take(16)
+                .enumerate()
+            {
+                if protected & (1u16 << layer) != 0 {
+                    name.clone_from(edited);
+                }
+            }
+        }
+        Some(names)
+    }
+
     pub(super) fn application_layout_settings_mut(
         &mut self,
     ) -> Option<&mut crate::application_layouts::DeviceApplicationLayouts> {
@@ -365,6 +436,9 @@ impl EntropyApp {
         let seed = self.layout.as_ref()
             .map(|layout| self.application_layer_seed(layout));
         let native_seed = self.layout.as_ref().and_then(Self::native_application_layers);
+        #[cfg(not(target_arch = "wasm32"))]
+        let native_names = native_seed.as_ref().and_then(|_| self.native_default_layer_names(&key));
+        #[cfg(target_arch = "wasm32")]
         let native_names = self.layout.as_ref().map(|l| l.layer_names.clone());
         let native_library = key.clone();
         let settings = self.app_settings.application_layouts.entry(key).or_insert_with(|| {
@@ -811,20 +885,9 @@ impl EntropyApp {
             let device_layers = Self::base_application_layers(layout);
             let device_names = (layout.rows == 10 && layout.cols == 7 && layout.keys.len() == 62)
                 .then(|| layout.layer_names.clone());
-            let mut name_mask = self.confirmed_firmware_layer_names;
-            let device_key = self.application_layout_device_key();
-            for request in self.pending_layer_name_writes.iter().chain(self.uncertain_layer_names.iter()) {
-                if request.layer < 16 && request.generation == self.connection_generation
-                    && device_key.as_ref() == Some(&request.device_key) {
-                    name_mask &= !(1u16 << request.layer);
-                }
-            }
-            if self.editing_layer_layout_id.as_deref() == Some(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID)
-                && self.editing_layer_device_key.as_ref() == device_key.as_ref() {
-                if let Some(layer) = self.editing_layer.filter(|layer| *layer < 16) {
-                    name_mask &= !(1u16 << layer);
-                }
-            }
+            let protected = self.application_layout_device_key().as_deref()
+                .map_or(0, |key| self.layer_name_edits_mask(key));
+            let mut name_mask = self.confirmed_firmware_layer_names & !protected;
             let pending = self.default_layout_pending_layers;
             // Preserve an older host-only Default before reconciling its labels
             // with the confirmed keyboard. Pending edits are excluded above.
@@ -1284,7 +1347,7 @@ impl EntropyApp {
                 .then(|| self.layout.as_ref().map(|layout| self.application_layer_seed(layout)))
                 .flatten();
             let native_seed = selected.then(|| self.layout.as_ref().and_then(Self::native_application_layers)).flatten();
-            let native_names = selected.then(|| self.layout.as_ref().map(|l| l.layer_names.clone())).flatten();
+            let native_names = native_seed.as_ref().and_then(|_| self.native_default_layer_names(&device_key));
             let foreground_status = self.application_discovery.foreground_status.clone();
             let manual_override_active = self
                 .application_layout_manual_override

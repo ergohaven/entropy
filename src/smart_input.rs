@@ -76,6 +76,7 @@ pub fn text_expander_app_candidates() -> Vec<TextExpanderAppCandidate> {
             }
         }
     }
+    #[cfg(not(target_os = "linux"))]
     apps.truncate(16);
     apps
 }
@@ -136,7 +137,20 @@ pub fn platform_open_window_candidates() -> Vec<TextExpanderAppCandidate> {
     macos::platform_open_window_candidates()
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub fn platform_open_window_candidates() -> Vec<TextExpanderAppCandidate> {
+    if !crate::app_discovery::gnome_shell_integration_needed() {
+        return Vec::new();
+    }
+    crate::app_discovery::application_discovery_snapshot()
+        .gnome_exclusion_keys
+        .unwrap_or_default()
+        .into_iter()
+        .map(|exe| TextExpanderAppCandidate { exe, title: String::new() })
+        .collect()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 pub fn platform_open_window_candidates() -> Vec<TextExpanderAppCandidate> {
     Vec::new()
 }

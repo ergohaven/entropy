@@ -5300,7 +5300,8 @@ impl EntropyApp {
                 }
             }
             self.key_override_entries = key_override_entries;
-            self.key_override_recovery_pending = false;
+            self.key_override_pending_slots.clear();
+            self.key_override_dirty = false;
 
             let mut alt_repeat_entries = self.alt_repeat_entries.clone();
             for (idx, entry) in bundle

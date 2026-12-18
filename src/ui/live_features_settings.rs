@@ -42,6 +42,8 @@ impl EntropyApp {
     pub(super) fn live_features_available_for_selected_device(&self) -> bool {
         self.selected_live_features_path_and_supported_mode()
             .is_some()
+            || (self.selected_device.and_then(|i| self.device_manager.devices().get(i)).is_some()
+                && self.qmk_universal_field(103).is_some())
             || (self
                 .selected_device
                 .and_then(|i| self.device_manager.devices().get(i))
@@ -59,81 +61,105 @@ impl EntropyApp {
         ui: &mut egui::Ui,
         metrics: crate::ui_style::ResponsiveMetrics,
     ) {
-        let Some((index, option)) = self.layout.as_ref().and_then(|layout| {
-            layout
-                .layout_options
-                .iter()
-                .enumerate()
-                .find(|(_, option)| Self::is_universal_geometry_layout_option(option))
-                .map(|(index, option)| (index, option.clone()))
-        }) else {
-            return;
+        let Some(layout) = self.layout.as_ref() else { return; };
+        let qsid_geometry = self.qmk_universal_field(103);
+        let mut layout_option_index = None;
+        let (choices, selected) = if qsid_geometry.is_some() {
+            let selected = self.pending_settings_write_value(103)
+                .or_else(|| self.module_settings.values.get(&103).copied())
+                .filter(|value| *value <= 1)
+                .map(usize::from);
+            (vec!["ANSI".to_owned(), "ISO".to_owned()], selected)
+        } else {
+            let Some((index, option)) = layout.layout_options.iter().enumerate()
+                .find(|(_, option)| Self::is_universal_geometry_layout_option(option)) else { return; };
+            layout_option_index = Some(index);
+            let values = Self::unpack_layout_option_values(
+                &layout.layout_options, self.layout_options_value.unwrap_or(0),
+            );
+            (option.choices.clone(), Some(Self::selected_layout_option_idx(option, &values, index)))
         };
         let lang = self.app_settings.language;
-        ui.label(
-            RichText::new("Universal Symbols")
-                .size(metrics.value(15.0))
-                .strong(),
+        crate::ui_style::settings_list_group_heading(
+            ui,
+            ui.available_width(),
+            metrics.settings_row_height(),
+            "Universal Symbols",
         );
-        ui.add_space(metrics.value(8.0));
-        let values = Self::unpack_layout_option_values(
-            &self.layout.as_ref().unwrap().layout_options,
-            self.layout_options_value.unwrap_or(0),
-        );
-        let selected = Self::selected_layout_option_idx(&option, &values, index);
         #[cfg(not(target_arch = "wasm32"))]
-        let ready = self.layout_options_value.is_some()
+        let ready = (qsid_geometry.is_some() || self.layout_options_value.is_some())
+            && selected.is_some()
             && self
                 .selected_device
                 .and_then(|i| self.device_manager.devices().get(i))
                 .is_some_and(|device| match device.firmware {
+                    FirmwareProtocol::Vial if qsid_geometry.is_some() => self.qmk_setting_transport_available(),
                     FirmwareProtocol::Vial => self.universal_geometry_connection_ready(),
                     // Rynk writes directly through the session; it has no geometry queue.
                     FirmwareProtocol::Rynk => self.hid_device.is_some(),
                 });
         #[cfg(target_arch = "wasm32")]
         let ready = false;
-        ui.add_enabled_ui(ready, |ui| {
-            crate::ui_style::settings_list_row_with_tooltip(
-                ui,
-                ui.available_width(),
-                metrics.settings_row_height(),
-                crate::i18n::tr_catalog(lang, "live_features.universal_keyboard_type"),
-                true,
-                Some(crate::i18n::tr_catalog(
-                    lang,
-                    "live_features.universal_keyboard_type_tooltip",
-                )),
-                metrics.settings_control_width(),
-                |ui| {
+        let control_width = metrics.settings_control_width()
+            + if qsid_geometry.is_some() {
+                self.settings_write_status_width(metrics) + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
+        crate::ui_style::settings_list_row_with_tooltip(
+            ui,
+            ui.available_width(),
+            metrics.settings_row_height(),
+            crate::i18n::tr_catalog(lang, "live_features.universal_keyboard_type"),
+            true,
+            Some(crate::i18n::tr_catalog(
+                lang,
+                "live_features.universal_keyboard_type_tooltip",
+            )),
+            control_width,
+            |ui| {
+                if qsid_geometry.is_some() {
+                    self.draw_settings_write_status(ui, 103, metrics, false);
+                }
+                ui.add_enabled_ui(ready, |ui| {
                     let id = ui.make_persistent_id("universal_geometry_dropdown");
+                    let label = selected
+                        .and_then(|index| choices.get(index))
+                        .map(String::as_str)
+                        .unwrap_or_else(|| crate::i18n::tr_catalog(lang, "status_text.unknown"));
                     let response = crate::ui_style::modern_dropdown_button_sized(
                         ui,
                         id,
-                        &option.choices[selected],
+                        label,
                         ui.visuals().text_color(),
                         metrics.settings_control_width(),
                         metrics.settings_control_height(),
                         metrics.settings_control_font_size(),
                     );
+                    if !ready {
+                        return;
+                    }
                     crate::ui_style::popup_below_widget(
                         ui,
                         id,
                         &response,
                         egui::PopupCloseBehavior::CloseOnClickOutside,
                         |ui| {
-                            for (value, label) in option.choices.iter().enumerate() {
-                                if ui.selectable_label(selected == value, label).clicked() {
-                                    self.set_layout_option_value(index, value as u32);
+                            for (value, label) in choices.iter().enumerate() {
+                                if ui.selectable_label(selected == Some(value), label).clicked() {
+                                    if let Some((group, field)) = qsid_geometry.as_ref() {
+                                        self.write_module_setting_value(*group, field, value as u16);
+                                    } else if let Some(index) = layout_option_index {
+                                        self.set_layout_option_value(index, value as u32);
+                                    }
                                     egui::Popup::close_all(ui.ctx());
                                 }
                             }
                         },
                     );
-                },
-            );
-        });
-        ui.add_space(metrics.value(24.0));
+                });
+            },
+        );
     }
 
     fn draw_live_feature_row(
@@ -265,128 +291,140 @@ impl EntropyApp {
                 );
                 ui.add_space(metrics.value(24.0));
 
-                ui.set_width(content_width);
-                let Some((_, supported_mode)) = supported_path_and_mode else {
-                    self.draw_universal_geometry_settings(ui, metrics);
-                    crate::ui_style::modal_empty_state(
-                        ui,
-                        crate::i18n::tr(lang, crate::i18n::Key::LiveFeaturesInactive),
-                        Some(crate::i18n::tr(
-                            lang,
-                            crate::i18n::Key::LiveFeaturesSelectHint,
-                        )),
-                    );
-                    return;
-                };
-
-                Self::draw_live_feature_row(
-                    ui,
-                    metrics,
-                    crate::i18n::tr_catalog(
-                        self.app_settings.language,
-                        "live_features.entropy_background",
-                    ),
-                    crate::i18n::tr_catalog(
-                        self.app_settings.language,
-                        "live_features.required",
-                    ),
-                    true,
-                    Some(crate::i18n::tr_catalog(
-                        self.app_settings.language,
-                        "live_features.keep_entropy_running_in_the_background_for_live_firmware_data",
-                    )),
+                let body = ui.available_rect_before_wrap();
+                let rect = egui::Rect::from_center_size(
+                    body.center(),
+                    egui::vec2(content_width, body.height()),
                 );
-                if supported_mode.layout {
-                    let layout = crate::qmk_hid_host::layout_check();
-                    let mut layout_sync_enabled = self.app_settings.layout_sync_enabled;
-                    if Self::draw_layout_sync_row(
+                crate::ui_style::modal_scroll_content(ui, rect, "live_features_body", |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let Some((_, supported_mode)) = supported_path_and_mode else {
+                        self.draw_universal_geometry_settings(ui, metrics);
+                        crate::ui_style::modal_empty_state(
+                            ui,
+                            crate::i18n::tr(lang, crate::i18n::Key::LiveFeaturesInactive),
+                            Some(crate::i18n::tr(
+                                lang,
+                                crate::i18n::Key::LiveFeaturesSelectHint,
+                            )),
+                        );
+                        return;
+                    };
+
+                    crate::ui_style::settings_list_group_heading(
                         ui,
-                        metrics,
-                        lang,
-                        &mut layout_sync_enabled,
-                        layout,
-                    ) {
-                        self.app_settings.layout_sync_enabled = layout_sync_enabled;
-                        save_app_settings(&self.app_settings);
-                        self.sync_qmk_hid_host_bridges();
-                    }
-                }
-                ui.add_space(metrics.value(24.0));
-                self.draw_universal_geometry_settings(ui, metrics);
-                if supported_mode.time {
+                        ui.available_width(),
+                        metrics.settings_row_height(),
+                        crate::i18n::tr_catalog(lang, "device_sections.computer_sync"),
+                    );
                     Self::draw_live_feature_row(
                         ui,
                         metrics,
                         crate::i18n::tr_catalog(
                             self.app_settings.language,
-                            "live_features.time_sync",
+                            "live_features.entropy_background",
                         ),
-                        crate::i18n::tr_catalog(self.app_settings.language, "live_features.ready"),
+                        crate::i18n::tr_catalog(
+                            self.app_settings.language,
+                            "live_features.required",
+                        ),
                         true,
                         Some(crate::i18n::tr_catalog(
                             self.app_settings.language,
-                            "live_features.uses_the_local_system_clock",
+                            "live_features.keep_entropy_running_in_the_background_for_live_firmware_data",
                         )),
                     );
-                }
-                if supported_mode.volume {
-                    let volume = crate::qmk_hid_host::volume_check();
-                    Self::draw_live_feature_row(
-                        ui,
-                        metrics,
-                        crate::i18n::tr_catalog(
-                            self.app_settings.language,
-                            "live_features.volume_sync",
-                        ),
-                        if volume.ok {
-                            crate::i18n::tr_catalog(self.app_settings.language, volume.label)
-                        } else {
+                    if supported_mode.layout {
+                        let layout = crate::qmk_hid_host::layout_check();
+                        let mut layout_sync_enabled = self.app_settings.layout_sync_enabled;
+                        if Self::draw_layout_sync_row(
+                            ui,
+                            metrics,
+                            lang,
+                            &mut layout_sync_enabled,
+                            layout,
+                        ) {
+                            self.app_settings.layout_sync_enabled = layout_sync_enabled;
+                            save_app_settings(&self.app_settings);
+                            self.sync_qmk_hid_host_bridges();
+                        }
+                    }
+                    if supported_mode.time {
+                        Self::draw_live_feature_row(
+                            ui,
+                            metrics,
                             crate::i18n::tr_catalog(
                                 self.app_settings.language,
-                                "live_features.needs_setup",
-                            )
-                        },
-                        volume.ok,
-                        Some(crate::i18n::tr_catalog(
-                            self.app_settings.language,
-                            volume.hint,
-                        )),
-                    );
-                }
-                if supported_mode.media {
-                    let media = crate::qmk_hid_host::media_check();
-                    Self::draw_live_feature_row(
-                        ui,
-                        metrics,
-                        crate::i18n::tr_catalog(
-                            self.app_settings.language,
-                            "live_features.media_info",
-                        ),
-                        if media.ok {
-                            crate::i18n::tr_catalog(self.app_settings.language, media.label)
-                        } else {
+                                "live_features.time_sync",
+                            ),
+                            crate::i18n::tr_catalog(self.app_settings.language, "live_features.ready"),
+                            true,
+                            Some(crate::i18n::tr_catalog(
+                                self.app_settings.language,
+                                "live_features.uses_the_local_system_clock",
+                            )),
+                        );
+                    }
+                    if supported_mode.volume {
+                        let volume = crate::qmk_hid_host::volume_check();
+                        Self::draw_live_feature_row(
+                            ui,
+                            metrics,
                             crate::i18n::tr_catalog(
                                 self.app_settings.language,
-                                "live_features.needs_setup",
-                            )
-                        },
-                        media.ok,
-                        Some(crate::i18n::tr_catalog(
-                            self.app_settings.language,
-                            media.hint,
-                        )),
-                    );
-                }
+                                "live_features.volume_sync",
+                            ),
+                            if volume.ok {
+                                crate::i18n::tr_catalog(self.app_settings.language, volume.label)
+                            } else {
+                                crate::i18n::tr_catalog(
+                                    self.app_settings.language,
+                                    "live_features.needs_setup",
+                                )
+                            },
+                            volume.ok,
+                            Some(crate::i18n::tr_catalog(
+                                self.app_settings.language,
+                                volume.hint,
+                            )),
+                        );
+                    }
+                    if supported_mode.media {
+                        let media = crate::qmk_hid_host::media_check();
+                        Self::draw_live_feature_row(
+                            ui,
+                            metrics,
+                            crate::i18n::tr_catalog(
+                                self.app_settings.language,
+                                "live_features.media_info",
+                            ),
+                            if media.ok {
+                                crate::i18n::tr_catalog(self.app_settings.language, media.label)
+                            } else {
+                                crate::i18n::tr_catalog(
+                                    self.app_settings.language,
+                                    "live_features.needs_setup",
+                                )
+                            },
+                            media.ok,
+                            Some(crate::i18n::tr_catalog(
+                                self.app_settings.language,
+                                media.hint,
+                            )),
+                        );
+                    }
 
-                ui.add_space(metrics.value(18.0));
-                ui.label(
-                    RichText::new(crate::i18n::tr(
-                        lang,
-                        crate::i18n::Key::LiveFeaturesReadyNote,
-                    ))
-                    .size(metrics.value(12.0))
-                    .color(app_muted_text(dark)),
-                );
+                    self.draw_universal_geometry_settings(ui, metrics);
+                    ui.add_space(metrics.value(18.0));
+                    ui.label(
+                        RichText::new(crate::i18n::tr(
+                            lang,
+                            crate::i18n::Key::LiveFeaturesReadyNote,
+                        ))
+                        .size(metrics.value(12.0))
+                        .color(app_muted_text(dark)),
+                    );
+                });
             });
         });
     }

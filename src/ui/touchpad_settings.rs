@@ -1,5 +1,36 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+enum TouchpadRow {
+    Group(&'static str),
+    Setting(usize),
+}
+
+const TOUCHPAD_ROWS: &[TouchpadRow] = &[
+    TouchpadRow::Group("device_sections.sensitivity"),
+    TouchpadRow::Setting(0),
+    TouchpadRow::Setting(1),
+    TouchpadRow::Setting(2),
+    TouchpadRow::Setting(3),
+    TouchpadRow::Group("device_sections.touchpad_behavior"),
+    TouchpadRow::Setting(4),
+    TouchpadRow::Setting(5),
+    TouchpadRow::Setting(6),
+];
+
+fn touchpad_rows(settings: &TouchpadSettingsState) -> Vec<TouchpadRow> {
+    let mut rows = Vec::with_capacity(settings.row_count() + 3);
+    rows.extend_from_slice(TOUCHPAD_ROWS);
+    if settings.auto_layer_enable_supported {
+        rows.push(TouchpadRow::Group("device_sections.automatic_layer"));
+        rows.push(TouchpadRow::Setting(7));
+    }
+    if settings.auto_layer_supported() {
+        rows.push(TouchpadRow::Setting(8));
+    }
+    rows
+}
+
 impl EntropyApp {
     fn touchpad_numeric_value(&self, qsid: u16) -> u16 {
         match qsid {
@@ -164,7 +195,7 @@ impl EntropyApp {
     fn draw_touchpad_editor_content(
         &mut self,
         ui: &mut egui::Ui,
-        row_range: std::ops::Range<usize>,
+        rows: &[TouchpadRow],
         metrics: crate::ui_style::ResponsiveMetrics,
         suppress_tooltips: bool,
     ) {
@@ -177,7 +208,19 @@ impl EntropyApp {
         let status_width = self.settings_write_status_width(metrics);
         let dark = ui.visuals().dark_mode;
 
-        for row_idx in row_range {
+        for row in rows {
+            let row_idx = match *row {
+                TouchpadRow::Group(key) => {
+                    crate::ui_style::settings_list_group_heading(
+                        ui,
+                        content_width,
+                        row_height,
+                        crate::i18n::tr_catalog(self.app_settings.language, key),
+                    );
+                    continue;
+                }
+                TouchpadRow::Setting(row_idx) => row_idx,
+            };
             match row_idx {
                 0 => {
                     let label = crate::i18n::tr_catalog(
@@ -585,12 +628,12 @@ impl EntropyApp {
                     return;
                 }
 
-                let total_rows = self.touchpad_settings.row_count();
+                let rows = touchpad_rows(&self.touchpad_settings);
                 let list = allocate_adaptive_settings_list_viewport(
                     ui,
                     "touchpad_settings",
                     metrics,
-                    total_rows,
+                    rows.len(),
                     0.0,
                 );
                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
@@ -599,7 +642,7 @@ impl EntropyApp {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     self.draw_touchpad_editor_content(
                         ui,
-                        list.first_visible_row..list.last_visible_row,
+                        &rows[list.first_visible_row..list.last_visible_row],
                         metrics,
                         list.suppress_tooltips,
                     );

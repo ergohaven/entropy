@@ -1,5 +1,5 @@
 //! One transient request owns destination, composition and suspended navigation.
-use super::{AdvancedSlotKind, BindingTarget, KeycodePicker, KeycodeTab};
+use super::{AdvancedSlotKind, BindingTarget, KeycodePicker, KeycodeTab, MacroKeyPickKind};
 use crate::keyboard::KeyBinding;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,6 +49,11 @@ pub(crate) enum PickerDestination {
     MacroStep {
         slot: usize,
         action: usize,
+    },
+    MacroAppend {
+        slot: usize,
+        at: usize,
+        kind: MacroKeyPickKind,
     },
     TapDanceField {
         slot: usize,
@@ -197,6 +202,19 @@ impl KeycodePicker {
     pub(crate) fn macro_step_destination(&self) -> Option<(usize, usize)> {
         match self.picker_destination() {
             Some(PickerDestination::MacroStep { slot, action }) => Some((slot, action)),
+            Some(PickerDestination::MacroAppend { slot, at, .. }) => Some((slot, at)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn macro_destination_kind(&self) -> Option<MacroKeyPickKind> {
+        match self.picker_destination()? {
+            PickerDestination::MacroStep { slot, action } => self.macro_key_pick_kind(slot, action),
+            PickerDestination::MacroAppend { slot, at, kind }
+                if slot < self.macro_count && self.macro_actions.get(slot)?.len() == at =>
+            {
+                Some(kind)
+            }
             _ => None,
         }
     }
@@ -207,6 +225,7 @@ impl KeycodePicker {
         }
     }
     fn open_external_session(&mut self, target: BindingTarget, grammar: PickerGrammar) {
+        self.popup_state.on_close(super::PopupKey::PickerWindow);
         self.session = Some(PickerSession::external(target, grammar, false));
         self.result = None;
         self.search.reset();
@@ -218,6 +237,7 @@ impl KeycodePicker {
                 tab: self.selected_tab,
             })
         });
+        self.popup_state.on_close(super::PopupKey::PickerWindow);
         self.session = Some(PickerSession {
             destination,
             phase: PickerPhase::Action,
@@ -230,6 +250,14 @@ impl KeycodePicker {
     pub(crate) fn open_macro_step_picker(&mut self, slot: usize, action: usize) {
         if self.macro_key_pick_kind(slot, action).is_some() {
             self.open_nested_session(PickerDestination::MacroStep { slot, action });
+        }
+    }
+    pub(super) fn open_macro_append_picker(&mut self, slot: usize, kind: MacroKeyPickKind) {
+        if slot >= self.macro_count {
+            return;
+        }
+        if let Some(at) = self.macro_actions.get(slot).map(Vec::len) {
+            self.open_nested_session(PickerDestination::MacroAppend { slot, at, kind });
         }
     }
     pub(crate) fn open_tap_dance_field_picker(&mut self, slot: usize, wire_field: u8) {

@@ -1,5 +1,84 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+enum AppLegendRow {
+    // Keep the existing dropdown IDs independent of list order.
+    Primary = 1,
+    Secondary = 2,
+    Variant = 3,
+}
+
+#[derive(Clone, Copy)]
+enum AppSettingsRow {
+    Group(&'static str),
+    Language,
+    AccentColor,
+    FooterLink,
+    KeyLegend(AppLegendRow),
+    ShiftedNumberSymbols,
+    LayerHoverPreview,
+    EncoderHoverZoom,
+    MiddleClickTransparent,
+    LaunchAtStartup,
+    LaunchMinimized,
+    StartupDevice,
+    CloseBehavior,
+    GuidedSettings,
+    ReduceGuidedMotion,
+    InterfaceTour,
+    #[cfg(not(target_arch = "wasm32"))]
+    AppUpdateNotification,
+    #[cfg(not(target_arch = "wasm32"))]
+    FirmwareUpdateNotification,
+    #[cfg(target_os = "linux")]
+    LinuxDeviceAccess,
+    Diagnostics,
+}
+
+/// One presentation inventory for both viewport allocation and visible rows.
+fn app_settings_rows(show_update_notifications: bool) -> Vec<AppSettingsRow> {
+    use AppSettingsRow::*;
+    let mut rows = vec![
+        Group("app_sections.interface"),
+        Language,
+        AccentColor,
+        FooterLink,
+        Group("app_sections.key_legends"),
+        KeyLegend(AppLegendRow::Primary),
+        KeyLegend(AppLegendRow::Secondary),
+        KeyLegend(AppLegendRow::Variant),
+        ShiftedNumberSymbols,
+        Group("app_sections.layout_editing"),
+        LayerHoverPreview,
+        EncoderHoverZoom,
+        MiddleClickTransparent,
+        Group("app_sections.startup_background"),
+        LaunchAtStartup,
+        LaunchMinimized,
+        StartupDevice,
+        CloseBehavior,
+        Group("app_sections.guides"),
+        GuidedSettings,
+        ReduceGuidedMotion,
+        InterfaceTour,
+    ];
+    if show_update_notifications {
+        #[cfg(not(target_arch = "wasm32"))]
+        rows.extend([
+            Group("app_sections.update_notifications"),
+            AppUpdateNotification,
+            FirmwareUpdateNotification,
+        ]);
+    }
+    rows.extend([
+        Group("app_sections.troubleshooting"),
+        #[cfg(target_os = "linux")]
+        LinuxDeviceAccess,
+        Diagnostics,
+    ]);
+    rows
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod notification_row_tests {
     use super::*;
@@ -32,25 +111,22 @@ mod notification_row_tests {
                                 let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
                                 // Exercise the real row owner on unsupported hosts too,
                                 // without enabling or calling a native notification backend.
-                                let rows = total_app_settings_rows()
-                                    + if crate::app::update_notifications::SUPPORTED {
-                                        0
-                                    } else {
-                                        2
-                                    };
+                                let rows = app_settings_rows(true);
                                 let list = allocate_adaptive_settings_list_viewport(
                                     ui,
                                     "notification_rows_regression",
                                     metrics,
-                                    rows,
+                                    rows.len(),
                                     0.0,
                                 );
                                 assert_eq!(list.first_visible_row, 0);
-                                assert_eq!(list.last_visible_row, rows);
+                                assert_eq!(list.last_visible_row, rows.len());
                                 crate::ui_style::allocate_ui_at_rect(ui, list.content_rect, |ui| {
                                     ui.set_clip_rect(list.viewport);
                                     ui.spacing_mut().item_spacing.y = 0.0;
-                                    app.draw_app_settings_editor_content(ui, &list, metrics, dark);
+                                    app.draw_app_settings_editor_content(
+                                        ui, &list, &rows, metrics, dark,
+                                    );
                                 });
                             },
                         ));
@@ -69,13 +145,35 @@ mod notification_row_tests {
                         for shape in &output.shapes {
                             collect(&shape.shape, &mut texts);
                         }
-                        for key in ["notifications.app_label", "notifications.firmware_label"] {
+                        let mut previous = None;
+                        for key in [
+                            "app_sections.interface",
+                            "app_sections.key_legends",
+                            "app_sections.layout_editing",
+                            "app_sections.startup_background",
+                            "app_sections.guides",
+                            "app_sections.update_notifications",
+                            "notifications.app_label",
+                            "notifications.firmware_label",
+                            "app_sections.troubleshooting",
+                            #[cfg(target_os = "linux")]
+                            "ui.device_udev_rules_label",
+                            "ui.diagnostics_mode_label",
+                        ] {
                             let label = crate::i18n::tr_catalog(language, key);
-                            assert_eq!(
-                                texts.iter().filter(|text| text.as_str() == label).count(),
-                                1,
-                                "notification row missing or duplicated: {key}; {texts:?}"
+                            let mut matches = texts
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, text)| text.as_str() == label);
+                            let (position, _) = matches
+                                .next()
+                                .unwrap_or_else(|| panic!("missing row: {key}; {texts:?}"));
+                            assert!(matches.next().is_none(), "duplicate row: {key}; {texts:?}");
+                            assert!(
+                                previous.is_none_or(|previous| previous < position),
+                                "out-of-order row: {key}; {texts:?}"
                             );
+                            previous = Some(position);
                         }
                         assert_eq!(
                             serde_json::to_value(&app.app_settings).unwrap(),
@@ -180,7 +278,7 @@ impl EntropyApp {
     fn draw_app_layout_setting(
         &mut self,
         ui: &mut egui::Ui,
-        row: usize,
+        row: AppLegendRow,
         width: f32,
         height: f32,
         metrics: crate::ui_style::ResponsiveMetrics,
@@ -189,7 +287,7 @@ impl EntropyApp {
         let lang = self.app_settings.language;
         let current = self.app_settings.key_legend_layout;
         let (label_key, tooltip_key, choices, labels, selected, enabled) = match row {
-            1 => (
+            AppLegendRow::Primary => (
                 "ui.primary_layout_label",
                 "ui.primary_layout_tooltip",
                 vec![KeyLegendLayout::English],
@@ -197,7 +295,7 @@ impl EntropyApp {
                 0,
                 false,
             ),
-            2 => {
+            AppLegendRow::Secondary => {
                 let choices = KeyLegendLayout::secondary_layouts();
                 let labels = choices
                     .iter()
@@ -216,7 +314,7 @@ impl EntropyApp {
                     true,
                 )
             }
-            3 => {
+            AppLegendRow::Variant => {
                 let variants = current.variants();
                 let enabled = !variants.is_empty();
                 let choices = if enabled {
@@ -241,7 +339,6 @@ impl EntropyApp {
                     enabled,
                 )
             }
-            _ => return,
         };
         let mut picked = None;
         crate::ui_style::settings_list_row_with_tooltip(
@@ -254,7 +351,7 @@ impl EntropyApp {
             metrics.settings_control_width(),
             |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
-                    let id = ui.make_persistent_id(("app_layout_dropdown", row));
+                    let id = ui.make_persistent_id(("app_layout_dropdown", row as usize));
                     picked = crate::ui_style::modern_dropdown_select_sized(
                         ui,
                         id,
@@ -270,9 +367,9 @@ impl EntropyApp {
         );
         if let Some(target) = picked.and_then(|index| choices.get(index)).copied() {
             let updated = match row {
-                2 => current.select_secondary(target),
-                3 => current.select_variant(target),
-                _ => current,
+                AppLegendRow::Primary => current,
+                AppLegendRow::Secondary => current.select_secondary(target),
+                AppLegendRow::Variant => current.select_variant(target),
             };
             if updated != current {
                 self.app_settings.key_legend_layout = updated;
@@ -287,18 +384,22 @@ impl EntropyApp {
         let dark = ui.visuals().dark_mode;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let lang = self.app_settings.language;
+        #[cfg(not(target_arch = "wasm32"))]
+        let show_update_notifications = super::update_notifications::SUPPORTED;
+        #[cfg(target_arch = "wasm32")]
+        let show_update_notifications = false;
+        let rows = app_settings_rows(show_update_notifications);
         settings_page(
             ui,
             content_rect,
             crate::i18n::tr(lang, TrKey::AppSettingsTitle),
             crate::i18n::tr(lang, TrKey::AppSettingsDescription),
             |ui| {
-
                 let list = allocate_adaptive_settings_list_viewport(
                     ui,
                     "app_settings",
                     metrics,
-                    total_app_settings_rows(),
+                    rows.len(),
                     settings_action_bar_reserve(metrics, metrics.size(168.0, 32.0)),
                 );
 
@@ -306,7 +407,7 @@ impl EntropyApp {
                     ui.set_clip_rect(list.viewport);
                     ui.set_min_size(list.content_rect.size());
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    self.draw_app_settings_editor_content(ui, &list, metrics, dark);
+                    self.draw_app_settings_editor_content(ui, &list, &rows, metrics, dark);
                 });
 
                 if list.has_scrollbar {
@@ -369,9 +470,11 @@ impl EntropyApp {
         &mut self,
         ui: &mut egui::Ui,
         list: &AdaptiveSettingsListViewport,
+        rows: &[AppSettingsRow],
         metrics: crate::ui_style::ResponsiveMetrics,
         dark: bool,
     ) {
+        use AppSettingsRow::*;
         use crate::i18n::Key as TrKey;
 
         let row_range = list.first_visible_row..list.last_visible_row;
@@ -383,28 +486,29 @@ impl EntropyApp {
         let switch_size = metrics.size(46.0, 24.0);
         let tooltip = |text: &'static str| (!suppress_tooltips).then_some(text);
 
-        for row_idx in row_range {
-            #[cfg(target_os = "linux")]
-            if row_idx == 7 {
-                self.draw_linux_device_udev_rules_row(
+        for &row in &rows[row_range] {
+            match row {
+                Group(key) => {
+                    crate::ui_style::settings_list_group_heading(
+                        ui,
+                        content_width,
+                        row_height,
+                        crate::i18n::tr_catalog(lang, key),
+                    );
+                }
+                #[cfg(target_os = "linux")]
+                LinuxDeviceAccess => self.draw_linux_device_udev_rules_row(
                     ui,
                     content_width,
                     row_height,
                     metrics,
                     dark,
                     suppress_tooltips,
-                );
-                continue;
-            }
-
-            let row_idx = app_settings_base_row_index(row_idx);
-            if row_idx == 7 {
-                self.draw_startup_device_setting(ui, content_width, row_height, metrics);
-                continue;
-            }
-            let row_idx = if row_idx > 7 { row_idx - 1 } else { row_idx };
-            match row_idx {
-                0 => {
+                ),
+                StartupDevice => {
+                    self.draw_startup_device_setting(ui, content_width, row_height, metrics);
+                }
+                Language => {
                     let mut selected_language = self.app_settings.language;
                     crate::ui_style::settings_list_row_with_tooltip(
                         ui,
@@ -483,17 +587,17 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                1 | 2 | 3 => {
+                KeyLegend(legend) => {
                     self.draw_app_layout_setting(
                         ui,
-                        row_idx,
+                        legend,
                         content_width,
                         row_height,
                         metrics,
                         suppress_tooltips,
                     );
                 }
-                4 => {
+                CloseBehavior => {
                     let close_in_background_before = self.app_settings.minimize_to_tray_on_close
                         || matches!(
                             self.app_settings.close_to_tray_behavior,
@@ -547,7 +651,7 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                5 => {
+                LaunchAtStartup => {
                     let mut launch_at_startup = self.app_settings.launch_at_startup;
                     crate::ui_style::settings_list_row_with_tooltip(
                         ui,
@@ -578,7 +682,7 @@ impl EntropyApp {
                         }
                     }
                 }
-                6 => {
+                LaunchMinimized => {
                     let mut launch_minimized = self.app_settings.launch_minimized;
                     #[cfg(target_os = "windows")]
                     let (launch_background_label, launch_background_tooltip) = (
@@ -618,7 +722,7 @@ impl EntropyApp {
                         }
                     }
                 }
-                7 => {
+                ShiftedNumberSymbols => {
                     let mut show_shifted_symbols = self.app_settings.show_shifted_number_symbols;
                     crate::ui_style::settings_list_row_with_tooltip(
                         ui,
@@ -642,7 +746,7 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                8 => {
+                LayerHoverPreview => {
                     let mut layer_hover_preview = self.app_settings.layer_hover_preview;
                     crate::ui_style::settings_list_row_with_tooltip(
                         ui,
@@ -669,7 +773,7 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                9 => {
+                EncoderHoverZoom => {
                     let mut encoder_hover_enlarge = self.app_settings.encoder_hover_enlarge;
                     crate::ui_style::settings_list_row_with_tooltip(
                         ui,
@@ -693,7 +797,7 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                10 => {
+                AccentColor => {
                     let mut selected_accent = self.app_settings.accent_color;
                     crate::ui_style::settings_list_row_with_tooltip(
                         ui,
@@ -746,7 +850,7 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                11 => {
+                InterfaceTour => {
                     crate::ui_style::settings_list_row_with_tooltip(
                         ui,
                         content_width,
@@ -772,7 +876,7 @@ impl EntropyApp {
                         },
                     );
                 }
-                12 => {
+                Diagnostics => {
                     let mut diagnostics_enabled = self.app_settings.diagnostics_enabled;
                     let diagnostics_log_path = crate::diagnostics::active_log_path_display();
                     let diagnostics_tooltip = crate::i18n::tr_catalog_format(
@@ -808,7 +912,7 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                13 => {
+                FooterLink => {
                     let mut show_signature = self.app_settings.show_made_by_signature;
                     crate::ui_style::settings_list_row_with_tooltip(
                         ui,
@@ -835,7 +939,7 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                14 => {
+                MiddleClickTransparent => {
                     let mut assign_transparent = self.app_settings.middle_click_assigns_transparent;
                     crate::ui_style::settings_list_row_with_tooltip(
                         ui,
@@ -862,9 +966,64 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
+                GuidedSettings => {
+                    let enabled = &mut self.app_settings.guided_settings_enabled;
+                    let before = *enabled;
+                    crate::ui_style::settings_list_row_with_tooltip(
+                        ui,
+                        content_width,
+                        row_height,
+                        crate::i18n::tr_catalog(lang, "guided_settings.preference"),
+                        true,
+                        tooltip(crate::i18n::tr_catalog(
+                            lang,
+                            "guided_settings.preference_tip",
+                        )),
+                        switch_width,
+                        |ui| {
+                            crate::ui_style::settings_switch_sized_stable(
+                                ui,
+                                "guided_settings_enabled",
+                                enabled,
+                                switch_size,
+                            );
+                        },
+                    );
+                    if *enabled != before {
+                        Self::reset_key_override_guide(ui.ctx());
+                        save_app_settings(&self.app_settings);
+                    }
+                }
+                ReduceGuidedMotion => {
+                    let setting = &mut self.app_settings.reduce_guided_motion;
+                    let before = *setting;
+                    crate::ui_style::settings_list_row_with_tooltip(
+                        ui,
+                        content_width,
+                        row_height,
+                        crate::i18n::tr_catalog(lang, "guided_settings.reduce_motion"),
+                        true,
+                        tooltip(crate::i18n::tr_catalog(
+                            lang,
+                            "guided_settings.reduce_motion_tip",
+                        )),
+                        switch_width,
+                        |ui| {
+                            crate::ui_style::settings_switch_sized_stable(
+                                ui,
+                                "reduce_guided_motion",
+                                setting,
+                                switch_size,
+                            );
+                        },
+                    );
+                    if *setting != before {
+                        save_app_settings(&self.app_settings);
+                    }
+                }
                 #[cfg(not(target_arch = "wasm32"))]
-                15 | 16 => {
-                    let firmware = row_idx == 16;
+                AppUpdateNotification | FirmwareUpdateNotification => {
+                    let firmware = matches!(row, FirmwareUpdateNotification);
                     let setting = if firmware {
                         &mut self.app_settings.firmware_update_notifications
                     } else {
@@ -898,7 +1057,6 @@ impl EntropyApp {
                         save_app_settings(&self.app_settings);
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -981,35 +1139,6 @@ impl EntropyApp {
             Err(err) => format!("Could not run {}: {err}", script_path.display()),
         };
     }
-}
-
-fn total_app_settings_rows() -> usize {
-    let rows = 16;
-    #[cfg(not(target_arch = "wasm32"))]
-    let rows = rows
-        + if super::update_notifications::SUPPORTED {
-            2
-        } else {
-            0
-        };
-    #[cfg(target_os = "linux")]
-    {
-        rows + 1
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        rows
-    }
-}
-
-fn app_settings_base_row_index(row_idx: usize) -> usize {
-    #[cfg(target_os = "linux")]
-    {
-        if row_idx > 7 {
-            return row_idx - 1;
-        }
-    }
-    row_idx
 }
 
 #[cfg(target_os = "linux")]

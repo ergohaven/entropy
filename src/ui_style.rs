@@ -1,6 +1,8 @@
 use egui::{Color32, FontId, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+const SETTINGS_KEYCAP_EDGE: f32 = 54.0;
+
 const DEFAULT_ACCENT_RGB: u32 = (196 << 16) | (132 << 8) | 144;
 static ACCENT_RGB: AtomicU32 = AtomicU32::new(DEFAULT_ACCENT_RGB);
 
@@ -55,6 +57,154 @@ pub fn popup_below_widget_with_width<R>(
             add_contents(ui)
         })?;
     Some(response.inner)
+}
+
+pub(crate) struct SettingsPaletteOption {
+    pub(crate) label: String,
+    pub(crate) color: Color32,
+    pub(crate) off: bool,
+}
+
+pub(crate) fn settings_palette_swatch_size(scale: f32) -> Vec2 {
+    egui::vec2(64.0 * scale, 34.0 * scale)
+}
+
+/// A compact swatch and a grid in the caller's option order. The returned
+/// index is the position in that list, not a global palette index.
+pub(crate) fn settings_palette_picker(
+    ui: &mut Ui,
+    popup_id: egui::Id,
+    scale: f32,
+    selected: usize,
+    options: &[SettingsPaletteOption],
+) -> Option<usize> {
+    let current = options.get(selected)?;
+    let dark = ui.visuals().dark_mode;
+    let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let (rect, response) =
+        ui.allocate_exact_size(settings_palette_swatch_size(scale), Sense::click());
+    if response.clicked() {
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
+    }
+    let border = if popup_open || response.has_focus() {
+        accent()
+    } else if dark {
+        Color32::from_gray(95)
+    } else {
+        Color32::from_gray(185)
+    };
+    ui.painter().rect(
+        rect,
+        9.0,
+        surface_fill(dark),
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    paint_settings_palette_color(
+        ui,
+        rect,
+        current,
+        5.0 * scale,
+        6.0,
+        Stroke::new(1.0, border.gamma_multiply(0.85)),
+        10.0 * scale,
+    );
+    settings_palette_accessible_response(&response, current);
+
+    const COLS: usize = 5;
+    let cell = 28.0 * scale;
+    let gap = 6.0 * scale;
+    let cols = COLS.min(options.len());
+    let width = cell * cols as f32 + gap * cols.saturating_sub(1) as f32;
+    ui.style_mut().visuals.window_stroke = modal_outline_stroke(dark);
+    ui.style_mut().visuals.window_fill = surface_fill(dark);
+    let picked = popup_below_widget_with_width(
+        ui,
+        popup_id,
+        &response,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        width,
+        |ui| {
+            let mut picked = None;
+            ui.spacing_mut().item_spacing = Vec2::splat(gap);
+            for (row, entries) in options.chunks(cols).enumerate() {
+                ui.horizontal(|ui| {
+                    for (col, entry) in entries.iter().enumerate() {
+                        let index = row * cols + col;
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::splat(cell), Sense::click());
+                        let outlined = index == selected || response.has_focus();
+                        let stroke = if outlined {
+                            Stroke::new(1.6, accent())
+                        } else {
+                            modal_outline_stroke(dark)
+                        };
+                        ui.painter().rect(
+                            rect,
+                            7.0,
+                            surface_fill(dark),
+                            stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                        paint_settings_palette_color(
+                            ui,
+                            rect,
+                            entry,
+                            4.5 * scale,
+                            5.0,
+                            Stroke::NONE,
+                            8.0 * scale,
+                        );
+                        settings_palette_accessible_response(&response, entry);
+                        if response.clicked() {
+                            picked = Some(index);
+                        }
+                    }
+                });
+            }
+            picked
+        },
+    )
+    .flatten();
+    if picked.is_some() {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    picked
+}
+
+fn settings_palette_accessible_response(response: &egui::Response, entry: &SettingsPaletteOption) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &entry.label));
+    response
+        .clone()
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(&entry.label);
+}
+
+fn paint_settings_palette_color(
+    ui: &Ui,
+    rect: Rect,
+    entry: &SettingsPaletteOption,
+    inset: f32,
+    radius: f32,
+    stroke: Stroke,
+    mark_inset: f32,
+) {
+    ui.painter().rect(
+        rect.shrink(inset),
+        radius,
+        entry.color,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    if entry.off {
+        ui.painter().line_segment(
+            [
+                rect.left_top() + Vec2::splat(mark_inset),
+                rect.right_bottom() - Vec2::splat(mark_inset),
+            ],
+            Stroke::new(1.2, muted_text(ui.visuals().dark_mode)),
+        );
+    }
 }
 
 /// Keep a hover submenu open while the pointer crosses the small gap between menus.
@@ -153,6 +303,7 @@ pub fn paint_battery_icon(
     painter: &egui::Painter,
     center: egui::Pos2,
     percent: u8,
+    usb_powered: bool,
     color: Color32,
 ) {
     let body = egui::Rect::from_min_size(
@@ -171,6 +322,17 @@ pub fn paint_battery_icon(
         egui::pos2(body.right() + 2.0, center.y + 2.5),
     );
     painter.rect_filled(terminal, 1.0, color);
+
+    if usb_powered {
+        let x = body.center().x;
+        let y = center.y;
+        painter.add(egui::Shape::line(
+            vec![egui::pos2(x + 1.2, y - 2.8), egui::pos2(x - 1.4, y),
+                 egui::pos2(x + 1.4, y), egui::pos2(x - 1.2, y + 2.8)],
+            Stroke::new(1.0, color),
+        ));
+        return;
+    }
 
     let fill_bounds = body.shrink(2.0);
     let fill_width = fill_bounds.width() * f32::from(percent.min(100)) / 100.0;
@@ -248,6 +410,15 @@ impl ResponsiveMetrics {
         self.value(54.0)
     }
 
+    pub fn settings_keycap_size(self) -> Vec2 {
+        self.size(SETTINGS_KEYCAP_EDGE, SETTINGS_KEYCAP_EDGE)
+    }
+
+    pub fn settings_keycap_row_height(self) -> f32 {
+        self.settings_row_height()
+            .max(self.settings_keycap_size().y + self.value(8.0))
+    }
+
     pub fn settings_control_width(self) -> f32 {
         self.value(168.0)
     }
@@ -276,7 +447,20 @@ pub fn modern_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool) -> egu
     modern_button_with_font(ui, label, size, 12.5, enabled)
 }
 
-pub fn modern_keycap_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool) -> egui::Response {
+/// Shared frame for standard keycaps, including paint-only demonstrations.
+pub(crate) fn paint_modern_keycap_frame(
+    painter: &egui::Painter,
+    rect: Rect,
+    fill: Color32,
+    stroke: Stroke,
+) {
+    painter.rect(rect, 9.0, fill, stroke, egui::StrokeKind::Inside);
+}
+
+/// Standard assignment keycap for settings editors. Layout's physical keys
+/// and the picker grids have their own geometry.
+pub fn modern_keycap_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
+    let size = ResponsiveMetrics::from_ctx(ui.ctx()).settings_keycap_size();
     let enabled = enabled && ui.is_enabled();
     let dark = ui.visuals().dark_mode;
     let sense = if enabled {
@@ -298,16 +482,31 @@ pub fn modern_keycap_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool)
     } else {
         surface_fill(dark)
     };
-    ui.painter().rect(
-        rect,
-        9.0,
-        fill,
-        modal_outline_stroke(dark),
-        egui::StrokeKind::Inside,
-    );
+    paint_modern_keycap_frame(ui.painter(), rect, fill, modal_outline_stroke(dark));
+    paint_settings_keycap_legend(ui, rect, label, button_text_color(dark, enabled));
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
 
-    let text_color = button_text_color(dark, enabled);
-    let label_scale = (rect.height() / 54.0).clamp(0.88, 1.22);
+/// A settings keycap with the same geometry and legend, but no assignment action.
+pub(crate) fn settings_keycap_preview(ui: &mut Ui, label: &str, highlighted: bool) {
+    let size = ResponsiveMetrics::from_ctx(ui.ctx()).settings_keycap_size();
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+    let dark = ui.visuals().dark_mode;
+    let (stroke, text) = if highlighted {
+        (Stroke::new(1.0, accent()), accent())
+    } else {
+        (modal_outline_stroke(dark), button_text_color(dark, true))
+    };
+    paint_modern_keycap_frame(ui.painter(), rect, surface_fill(dark), stroke);
+    paint_settings_keycap_legend(ui, rect, label, text);
+}
+
+fn paint_settings_keycap_legend(ui: &Ui, rect: Rect, label: &str, text_color: Color32) {
+    let label_scale = (rect.height() / SETTINGS_KEYCAP_EDGE).clamp(0.88, 1.22);
     let (top_size, bottom_size) = crate::keycode::key_label_font_sizes(label);
     if let Some((top, bottom)) = label.split_once('\n') {
         let top_color = text_color.gamma_multiply(0.75);
@@ -346,10 +545,6 @@ pub fn modern_keycap_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool)
             text_color,
         );
     }
-    if hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
 }
 
 #[allow(dead_code)]
@@ -587,10 +782,31 @@ pub fn modern_row_action_button(
     modern_quiet_button_with_font(ui, label, size, font_size, enabled)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum ModernButtonStyle {
     Filled,
+    Primary { surface_width: f32 },
     Quiet,
+}
+
+/// Paint a compact primary surface inside a stable, independently sized hit target.
+pub fn modern_primary_button_with_font(
+    ui: &mut Ui,
+    label: &str,
+    size: Vec2,
+    surface_width: f32,
+    font_size: f32,
+    enabled: bool,
+) -> egui::Response {
+    modern_button_impl(
+        ui,
+        label,
+        size,
+        font_size,
+        enabled,
+        None,
+        ModernButtonStyle::Primary { surface_width },
+    )
 }
 
 fn modern_button_impl(
@@ -612,9 +828,29 @@ fn modern_button_impl(
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let active = enabled && resp.is_pointer_button_down_on();
     let hovered = enabled && resp.hovered();
-    let quiet = style == ModernButtonStyle::Quiet;
+    let quiet = matches!(style, ModernButtonStyle::Quiet);
     let focused = enabled && resp.has_focus();
-    let fill = if active {
+    let (surface, primary) = match style {
+        ModernButtonStyle::Primary { surface_width } => (
+            Rect::from_center_size(
+                rect.center(),
+                Vec2::new(surface_width.clamp(0.0, rect.width()), rect.height()),
+            ),
+            enabled,
+        ),
+        _ => (rect, false),
+    };
+    let fill = if primary {
+        // Keep normal theme text on a tinted surface, including custom accents.
+        let weight = if active {
+            0.24
+        } else if hovered || focused {
+            0.19
+        } else {
+            0.12
+        };
+        mix(surface_fill(dark), accent(), weight)
+    } else if active {
         if dark {
             Color32::from_rgb(56, 56, 59)
         } else {
@@ -628,10 +864,19 @@ fn modern_button_impl(
         surface_fill(dark)
     };
     ui.painter().rect(
-        rect,
+        surface,
         9.0,
         fill,
-        if quiet && !focused {
+        if primary {
+            Stroke::new(
+                if focused { 2.0 } else { 1.0 },
+                mix(
+                    border_color(dark),
+                    accent(),
+                    if focused || hovered { 0.88 } else { 0.53 },
+                ),
+            )
+        } else if quiet && !focused {
             Stroke::NONE
         } else {
             modal_outline_stroke(dark)
@@ -655,7 +900,7 @@ fn modern_button_impl(
             .request_repaint_after(std::time::Duration::from_millis(50));
     }
     let text_color = button_text_color(dark, enabled || progress.is_some());
-    let text_rect = rect.shrink2(Vec2::new(6.0, 2.0));
+    let text_rect = surface.shrink2(Vec2::new(6.0, 2.0));
     let mut fitted_font_size = font_size;
     let mut galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -754,7 +999,21 @@ pub fn modern_multiline_text_field_sized(
     hint: &str,
     char_limit: usize,
 ) -> egui::Response {
-    modern_multiline_text_field_impl(ui, id, text, size, hint, char_limit, None).response.response
+    modern_multiline_text_field_impl(ui, id, text, size, hint, char_limit, None, false)
+        .response.response
+}
+
+/// Multiline editor with the standard editable text-field surface.
+pub fn modern_multiline_text_input_sized(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    size: Vec2,
+    hint: &str,
+    char_limit: usize,
+) -> egui::Response {
+    modern_multiline_text_field_impl(ui, id, text, size, hint, char_limit, None, true)
+        .response.response
 }
 
 pub fn modern_multiline_text_field_sized_with_layouter(
@@ -766,9 +1025,10 @@ pub fn modern_multiline_text_field_sized_with_layouter(
     char_limit: usize,
     layouter: &mut dyn FnMut(&Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley>,
 ) -> egui::widgets::text_edit::TextEditOutput {
-    modern_multiline_text_field_impl(ui, id, text, size, hint, char_limit, Some(layouter))
+    modern_multiline_text_field_impl(ui, id, text, size, hint, char_limit, Some(layouter), false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn modern_multiline_text_field_impl(
     ui: &mut Ui,
     id: egui::Id,
@@ -777,10 +1037,20 @@ fn modern_multiline_text_field_impl(
     hint: &str,
     char_limit: usize,
     layouter: Option<&mut dyn FnMut(&Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley>>,
+    editable_surface: bool,
 ) -> egui::widgets::text_edit::TextEditOutput {
     // One frame, padding and scrolling owner for plain and rich multiline text.
     let rect = paint_modern_text_field_frame_with_fill(
-        ui, id, size.x, size.y, true, Some(Color32::TRANSPARENT),
+        ui,
+        id,
+        size.x,
+        size.y,
+        true,
+        Some(if editable_surface {
+            surface_fill(ui.visuals().dark_mode)
+        } else {
+            Color32::TRANSPARENT
+        }),
     );
     let inner_size = (size - Vec2::new(20.0, 20.0)).max(Vec2::new(1.0, 1.0));
     let inner_rect = rect.shrink2(Vec2::splat(10.0));
@@ -1608,6 +1878,11 @@ pub fn import_summary_content(ui: &mut Ui, rect: Rect, body: &str) {
     });
 }
 
+/// Content width used by a natural settings scroller and its pinned neighbors.
+pub(crate) fn modal_scroll_content_width(width: f32) -> f32 {
+    (width - 18.0).max(0.0)
+}
+
 /// Shared bounded modal body for natural paragraphs, instructions and disclosures.
 /// The caller owns a stationary footer outside this rectangle.
 pub fn modal_scroll_content<R>(
@@ -1616,9 +1891,24 @@ pub fn modal_scroll_content<R>(
     id_salt: &'static str,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let pending_id = ui.id().with((id_salt, "pending_offset"));
+    modal_scroll_content_at_offset(ui, rect, id_salt, None, add_contents)
+}
+
+/// A read-only playback may temporarily position its list on the current row.
+/// When the offset is absent, the scroller returns to its normal controls.
+pub(crate) fn modal_scroll_content_at_offset<R>(
+    ui: &mut Ui,
+    rect: Rect,
+    id_salt: &'static str,
+    follow_offset: Option<f32>,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let pending_id = ui.scope_id().with((id_salt, "pending_offset"));
     let pending = ui.data_mut(|data| data.remove_temp::<f32>(pending_id));
-    let viewport = Rect::from_min_max(rect.min, egui::pos2(rect.right() - 18.0, rect.bottom()));
+    let viewport = Rect::from_min_size(
+        rect.min,
+        egui::vec2(modal_scroll_content_width(rect.width()), rect.height()),
+    );
     let output = allocate_ui_at_rect(ui, viewport, |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(viewport));
         let scroll = egui::ScrollArea::vertical()
@@ -1626,28 +1916,47 @@ pub fn modal_scroll_content<R>(
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .max_height(viewport.height())
             .auto_shrink([false, false]);
-        let scroll = if let Some(offset) = pending { scroll.vertical_scroll_offset(offset) } else { scroll };
+        let scroll = if follow_offset.is_some() {
+            scroll.scroll_source(egui::scroll_area::ScrollSource::NONE)
+        } else {
+            scroll
+        };
+        let scroll = if let Some(offset) = follow_offset.or(pending) {
+            scroll.vertical_scroll_offset(offset)
+        } else {
+            scroll
+        };
         scroll.show(ui, |ui| {
             ui.set_width(viewport.width());
             add_contents(ui)
         })
-    }).inner;
+    })
+    .inner;
     let max_offset = (output.content_size.y - output.inner_rect.height()).max(0.0);
     if max_offset > 0.5 {
         let track = Rect::from_min_max(egui::pos2(rect.right() - 6.0, rect.top()), rect.max);
         let height = (track.height() * output.inner_rect.height() / output.content_size.y)
             .clamp(24.0_f32.min(track.height()), track.height());
-        let response = ui.interact(track.expand2(Vec2::new(4.0, 0.0)),
-            output.id.with("floating_track"), Sense::click_and_drag());
+        let response = ui.interact(
+            track.expand2(Vec2::new(4.0, 0.0)),
+            output.id.with("floating_track"),
+            if follow_offset.is_some() {
+                Sense::hover()
+            } else {
+                Sense::click_and_drag()
+            },
+        );
         let mut offset = output.state.clamped_offset().y;
         if response.clicked() || response.dragged() {
             if let Some(pos) = response.interact_pointer_pos() {
-                offset = ((pos.y - track.top() - height / 2.0) / (track.height() - height).max(1.0))
-                    .clamp(0.0, 1.0) * max_offset;
+                offset = ((pos.y - track.top() - height / 2.0)
+                    / (track.height() - height).max(1.0))
+                .clamp(0.0, 1.0)
+                    * max_offset;
                 ui.data_mut(|data| data.insert_temp(pending_id, offset));
                 ui.ctx().request_repaint();
             }
-        } else if response.hovered() {
+        } else if response.hovered() && follow_offset.is_none() {
             let delta = ui.input(|input| input.smooth_scroll_delta.y);
             if delta != 0.0 {
                 offset = (offset - delta).clamp(0.0, max_offset);
@@ -1655,8 +1964,13 @@ pub fn modal_scroll_content<R>(
                 ui.ctx().request_repaint();
             }
         }
-        paint_floating_scrollbar_handle(ui, track, height, offset / max_offset,
-            response.hovered() || response.dragged());
+        paint_floating_scrollbar_handle(
+            ui,
+            track,
+            height,
+            offset / max_offset,
+            response.hovered() || response.dragged(),
+        );
     }
     output.inner
 }
@@ -1842,24 +2156,28 @@ pub fn settings_list_group_heading(
     title: &str,
 ) -> egui::Response {
     let metrics = ResponsiveMetrics::from_ctx(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(content_width, row_height),
-        egui::Sense::hover(),
-    );
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(content_width, row_height), egui::Sense::hover());
+    let vertical_inset = (row_height - metrics.value(18.0)).clamp(0.0, metrics.value(24.0));
     let text_rect = egui::Rect::from_min_max(
-        rect.min + egui::vec2(metrics.value(2.0), metrics.value(16.0)),
-        rect.max - egui::vec2(0.0, metrics.value(8.0)),
+        rect.min + egui::vec2(metrics.value(2.0), vertical_inset * (2.0 / 3.0)),
+        rect.max - egui::vec2(0.0, vertical_inset / 3.0),
     );
     allocate_ui_at_rect(ui, text_rect, |ui| {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(
-                RichText::new(title.trim_end_matches('.'))
-                    .size(metrics.value(12.0))
-                    .strong()
-                    .color(muted_text(ui.visuals().dark_mode)),
-            ).truncate())
-        }).inner
-    }).inner
+            ui.add(
+                egui::Label::new(
+                    RichText::new(title.trim_end_matches('.'))
+                        .size(metrics.value(12.0))
+                        .strong()
+                        .color(muted_text(ui.visuals().dark_mode)),
+                )
+                .truncate(),
+            )
+        })
+        .inner
+    })
+    .inner
 }
 
 pub fn settings_list_row(
@@ -1979,6 +2297,50 @@ pub fn settings_sequence_row_with_tooltip(
     add_value: impl FnOnce(&mut Ui, f32),
     add_actions: impl FnOnce(&mut Ui, Vec2),
 ) {
+    settings_sequence_row_impl(
+        ui,
+        content_width,
+        row_height,
+        number,
+        label,
+        tooltip,
+        add_value,
+        Some(add_actions),
+    );
+}
+
+pub(crate) fn settings_sequence_preview_row(
+    ui: &mut Ui,
+    content_width: f32,
+    row_height: f32,
+    number: usize,
+    label: &str,
+    tooltip: &str,
+    add_value: impl FnOnce(&mut Ui, f32),
+) {
+    settings_sequence_row_impl(
+        ui,
+        content_width,
+        row_height,
+        number,
+        label,
+        Some(tooltip),
+        add_value,
+        None::<fn(&mut Ui, Vec2)>,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settings_sequence_row_impl(
+    ui: &mut Ui,
+    content_width: f32,
+    row_height: f32,
+    number: usize,
+    label: &str,
+    tooltip: Option<&str>,
+    add_value: impl FnOnce(&mut Ui, f32),
+    add_actions: Option<impl FnOnce(&mut Ui, Vec2)>,
+) {
     let metrics = ResponsiveMetrics::from_ctx(ui.ctx());
     let control_width = settings_sequence_control_width(metrics, content_width);
     settings_list_row_with_tooltip(
@@ -2007,13 +2369,17 @@ pub fn settings_sequence_row_with_tooltip(
                 ),
                 egui::pos2(controls.right(), controls.center().y + small_size.y / 2.0),
             );
-            let value = egui::Rect::from_min_max(
-                controls.min,
-                egui::pos2(
-                    (toolbar.left() - metrics.value(8.0)).max(controls.left()),
-                    controls.bottom(),
-                ),
-            );
+            let value = if add_actions.is_some() {
+                egui::Rect::from_min_max(
+                    controls.min,
+                    egui::pos2(
+                        (toolbar.left() - metrics.value(8.0)).max(controls.left()),
+                        controls.bottom(),
+                    ),
+                )
+            } else {
+                controls
+            };
             allocate_ui_at_rect(ui, value, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(value));
                 ui.spacing_mut().item_spacing.x = metrics.value(8.0);
@@ -2021,13 +2387,15 @@ pub fn settings_sequence_row_with_tooltip(
                     add_value(ui, value.width());
                 });
             });
-            allocate_ui_at_rect(ui, toolbar, |ui| {
-                ui.set_clip_rect(ui.clip_rect().intersect(toolbar));
-                ui.spacing_mut().item_spacing.x = metrics.value(4.0);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    add_actions(ui, small_size);
+            if let Some(add_actions) = add_actions {
+                allocate_ui_at_rect(ui, toolbar, |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(toolbar));
+                    ui.spacing_mut().item_spacing.x = metrics.value(4.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        add_actions(ui, small_size);
+                    });
                 });
-            });
+            }
         },
     );
 }

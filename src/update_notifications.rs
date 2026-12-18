@@ -160,17 +160,7 @@ impl UpdateNotifications {
     }
 }
 
-fn app_key(development: bool) -> &'static str {
-    if development {
-        "app:rynk"
-    } else {
-        "app"
-    }
-}
-
-fn is_app_key(key: &str) -> bool {
-    matches!(key, "app" | "app:rynk")
-}
+const APP_KEY: &str = "app";
 
 fn firmware_key(target: &FirmwareReleaseTarget) -> String {
     let family = match target.family {
@@ -214,9 +204,8 @@ fn notification_release_url(key: &str, version: &str) -> Option<String> {
 
 impl EntropyApp {
     fn notification_is_current(&self, notification: &Notification) -> bool {
-        if is_app_key(&notification.key) {
+        if notification.key == APP_KEY {
             return self.app_settings.app_update_notifications
-                && notification.key == app_key(self.app_settings.development_updates)
                 && matches!(&self.update_check, UpdateCheckState::Ready(result)
                     if result.relation == VersionRelation::UpdateAvailable
                     && result.latest_version == notification.version);
@@ -231,7 +220,7 @@ impl EntropyApp {
     }
 
     fn notification_click_route(&self, key: &str, version: &str) -> Option<ClickRoute> {
-        if is_app_key(key) {
+        if key == APP_KEY {
             return Some(ClickRoute::AboutEntropy);
         }
         if self
@@ -285,9 +274,9 @@ impl EntropyApp {
             // without retrying every frame or resetting the other notification category.
             self.update_notifications.attempted.retain(|(key, _)| {
                 if firmware {
-                    is_app_key(key)
+                    key == APP_KEY
                 } else {
-                    !is_app_key(key)
+                    key != APP_KEY
                 }
             });
         }
@@ -383,7 +372,7 @@ impl EntropyApp {
             if result.relation == VersionRelation::UpdateAvailable {
                 self.update_notifications.send(
                     self.app_settings.app_update_notifications,
-                    app_key(self.app_settings.development_updates),
+                    APP_KEY,
                     &result.latest_version,
                     || {
                         (
@@ -432,38 +421,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn app_tracks_keep_separate_delivery_history_and_reject_stale_authorization() {
+    fn official_release_notifications_keep_their_key_and_ignore_old_channel_clicks() {
         let mut app = EntropyApp::new_inert_for_test();
         app.app_settings.app_update_notifications = true;
         app.update_check = UpdateCheckState::Ready(UpdateCheckResult {
-            latest_version: "rynk 12345678".into(),
+            latest_version: "v0.7".into(),
             release_url: String::new(),
-            platform_label: String::new(),
             asset: UpdateAssetState::MissingForPlatform,
             relation: VersionRelation::UpdateAvailable,
         });
-        let notification = Notification {
-            key: app_key(true).into(),
-            version: "rynk 12345678".into(),
+        let mut notification = Notification {
+            key: APP_KEY.into(),
+            version: "v0.7".into(),
             title: String::new(),
             body: String::new(),
         };
-        assert!(!app.notification_is_current(&notification));
-        app.app_settings.development_updates = true;
         assert!(app.notification_is_current(&notification));
-        app.update_notifications.record_events(&[
-            Event::Delivered(app_key(true).into(), "rynk 12345678".into()),
-            Event::Delivered(app_key(false).into(), "v0.6.0".into()),
-        ]);
-        for (development, version) in [(true, "rynk 12345678"), (false, "v0.6.0")] {
-            assert!(!app
-                .update_notifications
-                .claim(true, app_key(development), version));
-            assert_eq!(
-                app.notification_click_route(app_key(development), version),
-                Some(ClickRoute::AboutEntropy)
-            );
-        }
+        notification.key = "app:rynk".into();
+        assert!(!app.notification_is_current(&notification));
+        assert!(app
+            .notification_click_route("app:rynk", "rynk 12345678")
+            .is_none());
+        app.update_notifications
+            .record_events(&[Event::Delivered(APP_KEY.into(), "v0.7".into())]);
+        assert!(!app.update_notifications.claim(true, APP_KEY, "v0.7"));
     }
 
     #[test]

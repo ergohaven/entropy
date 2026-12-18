@@ -5,9 +5,6 @@ const RMK_RELEASES_API: &str = "https://api.github.com/repos/ergohaven/rmk/relea
 const QMK_RELEASES_API: &str = "https://api.github.com/repos/ergohaven/vial-qmk/releases";
 const ERGOHAVEN_VENDOR_ID: u16 = 0xE126;
 
-#[path = "development_updates.rs"]
-mod development_updates;
-
 pub(crate) fn current_build_commit() -> Option<&'static str> {
     option_env!("ENTROPY_BUILD_COMMIT")
 }
@@ -44,7 +41,6 @@ pub(crate) enum UpdateAssetState {
 pub(crate) struct UpdateCheckResult {
     pub(crate) latest_version: String,
     pub(crate) release_url: String,
-    pub(crate) platform_label: String,
     pub(crate) asset: UpdateAssetState,
     pub(crate) relation: VersionRelation,
 }
@@ -196,15 +192,15 @@ pub(crate) fn current_platform_label() -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
-struct TrackCheck {
+struct ReleaseCheck {
     cached: Option<(std::time::Instant, UpdateCheckOutcome)>,
     waiters: Vec<std::sync::mpsc::Sender<UpdateCheckOutcome>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl TrackCheck {
+impl ReleaseCheck {
     fn subscribe(&mut self) -> (UpdateCheckState, bool) {
-        // Share both in-flight work and recent results across repeated toggles.
+        // Share both in-flight work and recent official-release results across repeated checks.
         if let Some((at, outcome)) = &self.cached {
             if at.elapsed() < std::time::Duration::from_secs(60) {
                 return (
@@ -234,39 +230,34 @@ impl TrackCheck {
     }
 }
 
-pub(crate) fn start_update_check(development: bool) -> UpdateCheckState {
+pub(crate) fn start_update_check() -> UpdateCheckState {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        static CHECKS: std::sync::OnceLock<std::sync::Mutex<[TrackCheck; 2]>> =
+        static CHECK: std::sync::OnceLock<std::sync::Mutex<ReleaseCheck>> =
             std::sync::OnceLock::new();
-        let checks = CHECKS.get_or_init(Default::default);
-        let index = usize::from(development);
-        let (state, start) = checks.lock().unwrap()[index].subscribe();
+        let check = CHECK.get_or_init(Default::default);
+        let (state, start) = check.lock().unwrap().subscribe();
         if start {
             std::thread::spawn(move || {
-                let result = if development {
-                    development_updates::fetch_latest_build()
-                } else {
-                    fetch_latest_release().map(|release| {
-                        let mut result = build_update_result(release);
-                        // Official releases use version precedence. Local development
-                        // builds can carry an older version despite containing a release.
-                        if option_env!("ENTROPY_BUILD_DEVELOPMENT") == Some("true") {
-                            if let Some(commit) = current_build_commit() {
-                                result.relation = stable_source_relation(
-                                    result.relation,
-                                    compare_source_commits(commit, &result.latest_version).ok(),
-                                );
-                            }
+                let result = fetch_latest_release().map(|release| {
+                    let mut result = build_update_result(release);
+                    // A local build can contain an official release even when its
+                    // package version has not yet been bumped.
+                    if option_env!("ENTROPY_BUILD_DEVELOPMENT") == Some("true") {
+                        if let Some(commit) = current_build_commit() {
+                            result.relation = stable_source_relation(
+                                result.relation,
+                                compare_source_commits(commit, &result.latest_version).ok(),
+                            );
                         }
-                        result
-                    })
-                };
+                    }
+                    result
+                });
                 let outcome = match result {
                     Ok(result) => UpdateCheckOutcome::Success(result),
                     Err(error) => UpdateCheckOutcome::Failed(error),
                 };
-                checks.lock().unwrap()[index].complete(outcome);
+                check.lock().unwrap().complete(outcome);
             });
         }
         state
@@ -274,7 +265,6 @@ pub(crate) fn start_update_check(development: bool) -> UpdateCheckState {
 
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = development;
         UpdateCheckState::Failed("Update checks are not available in the web build".to_owned())
     }
 }
@@ -419,12 +409,6 @@ pub(crate) fn ensure_firmware_update_check(
         return;
     }
     *state = start_firmware_update_check(target);
-}
-
-pub(crate) fn retry_firmware_update_check(
-    state: &FirmwareUpdateCheckState,
-) -> FirmwareUpdateCheckState {
-    start_firmware_update_check(firmware_update_target(state).cloned())
 }
 
 pub(crate) fn poll_update_check(state: &mut UpdateCheckState) {
@@ -950,16 +934,8 @@ fn is_trusted_release_url(url: &str) -> bool {
         ["ergohaven", repository @ ("entropy" | "rmk" | "vial-qmk"), "releases", "download", tag, asset] => {
             !repository.is_empty() && !tag.is_empty() && !asset.is_empty()
         }
-        ["ergohaven", "entropy", "actions", "runs", run] => positive_id(run),
-        ["ergohaven", "entropy", "actions", "runs", run, "artifacts", artifact] => {
-            positive_id(run) && positive_id(artifact)
-        }
         _ => false,
     }
-}
-
-fn positive_id(value: &str) -> bool {
-    value.parse::<u64>().is_ok_and(|id| id > 0) && value.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn is_trusted_github_release_url(url: &url::Url) -> bool {
@@ -1134,7 +1110,6 @@ fn build_update_result(latest: LatestEntropyRelease) -> UpdateCheckResult {
     UpdateCheckResult {
         latest_version: tag_name,
         release_url: html_url,
-        platform_label: current_platform_label(),
         asset,
         relation,
     }
@@ -1283,9 +1258,14 @@ pub(super) fn qmk_release_result_for_test(
 }
 
 fn platform_asset_matches(asset: &GitHubAsset) -> bool {
-    let name = asset.name.to_ascii_lowercase();
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    asset_matches_platform(std::env::consts::OS, std::env::consts::ARCH, &asset.name)
+}
+
+fn asset_matches_platform(os: &str, arch: &str, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    match (os, arch) {
         ("linux", "x86_64") => name.ends_with(".appimage") && name.contains("x86_64"),
+        ("linux", "aarch64") => name.ends_with(".appimage") && name.contains("aarch64"),
         ("windows", "x86_64") => {
             name.ends_with(".exe") && name.contains("windows") && name.contains("x86_64")
         }
@@ -1507,6 +1487,7 @@ mod tests {
     fn current_platform_asset_name() -> Option<&'static str> {
         match (std::env::consts::OS, std::env::consts::ARCH) {
             ("linux", "x86_64") => Some("entropy-v0.3.21-x86_64.AppImage"),
+            ("linux", "aarch64") => Some("entropy-v0.3.21-aarch64.AppImage"),
             ("windows", "x86_64") => Some("Entropy-Windows-v0.3.21-x86_64.exe"),
             ("macos", "aarch64") => Some("Entropy-macOS-v0.3.21-arm64.dmg"),
             ("macos", "x86_64") => Some("Entropy-macOS-v0.3.21-x86_64.dmg"),
@@ -1600,6 +1581,44 @@ mod tests {
     fn rejects_noncanonical_api_release_tags() {
         for tag in ["0.3.21", "v0.3.21-rc.1", "v0.3.21+build.1", "v0.03.21"] {
             assert!(latest_entropy_release_from_api(entropy_release(tag, &[])).is_err());
+        }
+    }
+
+    #[test]
+    fn each_platform_selects_only_its_own_asset_from_the_public_inventory() {
+        // Mirrors scripts/prepare_release_assets.py SUFFIXES.
+        let inventory = [
+            "entropy-v0.8-x86_64.AppImage",
+            "entropy-v0.8-amd64.deb",
+            "entropy-v0.8-x86_64.rpm",
+            "entropy-v0.8-x86_64.pkg.tar.zst",
+            "entropy-v0.8-aarch64.AppImage",
+            "entropy-v0.8-arm64.deb",
+            "entropy-v0.8-aarch64.rpm",
+            "entropy-v0.8-aarch64.pkg.tar.zst",
+            "entropy-v0.8-windows-x86_64.exe",
+            "entropy-v0.8-macos-arm64.dmg",
+            "entropy-v0.8-macos-x86_64.dmg",
+        ];
+        for (os, arch, expected) in [
+            ("linux", "x86_64", Some("entropy-v0.8-x86_64.AppImage")),
+            ("linux", "aarch64", Some("entropy-v0.8-aarch64.AppImage")),
+            ("windows", "x86_64", Some("entropy-v0.8-windows-x86_64.exe")),
+            ("macos", "aarch64", Some("entropy-v0.8-macos-arm64.dmg")),
+            ("macos", "x86_64", Some("entropy-v0.8-macos-x86_64.dmg")),
+            ("windows", "aarch64", None),
+            ("linux", "riscv64", None),
+        ] {
+            let matches: Vec<_> = inventory
+                .iter()
+                .copied()
+                .filter(|name| asset_matches_platform(os, arch, name))
+                .collect();
+            assert_eq!(
+                matches,
+                expected.into_iter().collect::<Vec<_>>(),
+                "{os}/{arch}"
+            );
         }
     }
 
@@ -1774,8 +1793,8 @@ mod tests {
     }
 
     #[test]
-    fn repeated_checks_share_work_and_cache_both_success_and_failure_per_track() {
-        let mut track = TrackCheck::default();
+    fn repeated_checks_share_work_and_cache_both_success_and_failure() {
+        let mut track = ReleaseCheck::default();
         let (mut first, start) = track.subscribe();
         assert!(start);
         let (mut second, start) = track.subscribe();
@@ -1788,10 +1807,6 @@ mod tests {
         let (cached, start) = track.subscribe();
         assert!(!start);
         assert!(matches!(cached, UpdateCheckState::Failed(_)));
-        assert!(
-            TrackCheck::default().subscribe().1,
-            "another track remains independent"
-        );
         track.cached.as_mut().unwrap().0 -= std::time::Duration::from_secs(61);
         assert!(track.subscribe().1, "expired results can be refreshed");
         let result = build_update_result(
@@ -1805,57 +1820,26 @@ mod tests {
     }
 
     #[test]
-    fn development_update_preference_survives_restart_and_legacy_settings_use_stable() {
-        let mut settings = super::super::AppSettings::default();
-        settings.development_updates = true;
-        let mut json = serde_json::to_value(&settings).unwrap();
-        let restored: super::super::AppSettings = serde_json::from_value(json.clone()).unwrap();
-        assert!(restored.development_updates);
-        json.as_object_mut().unwrap().remove("development_updates");
-        let legacy: super::super::AppSettings = serde_json::from_value(json).unwrap();
-        assert!(!legacy.development_updates);
+    fn old_channel_preference_is_ignored_when_loading_settings() {
+        let mut legacy = serde_json::to_value(super::super::AppSettings::default()).unwrap();
+        legacy["development_updates"] = true.into();
+        legacy["app_update_notifications"] = true.into();
+        let settings: super::super::AppSettings = serde_json::from_value(legacy).unwrap();
+        assert!(settings.app_update_notifications);
+        assert!(serde_json::to_value(settings)
+            .unwrap()
+            .get("development_updates")
+            .is_none());
     }
 
     #[test]
-    fn artifact_links_are_limited_to_upstream_runs_and_numeric_ids() {
+    fn actions_artifacts_are_not_release_downloads() {
         for url in [
             "https://github.com/ergohaven/entropy/actions/runs/123",
             "https://github.com/ergohaven/entropy/actions/runs/123/artifacts/456",
         ] {
-            assert!(is_trusted_release_url(url), "{url}");
-        }
-        for url in [
-            "https://github.com/attacker/entropy/actions/runs/123/artifacts/456",
-            "https://github.com/ergohaven/entropy/actions/runs/0/artifacts/456",
-            "https://github.com/ergohaven/entropy/actions/runs/123/artifacts/not-an-id",
-            "https://github.com/ergohaven/entropy/actions/runs/123/artifacts/456?redirect=evil",
-            "https://github.com/ergohaven/entropy/actions/runs/123/artifacts/456/extra",
-        ] {
             assert!(!is_trusted_release_url(url), "{url}");
         }
-    }
-
-    #[test]
-    fn discarded_track_cannot_replace_the_current_check_result() {
-        let (old_sender, old_receiver) = std::sync::mpsc::channel();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let mut state = UpdateCheckState::Checking {
-            receiver: old_receiver,
-        };
-        assert!(matches!(state, UpdateCheckState::Checking { .. }));
-        state = UpdateCheckState::Checking { receiver };
-        assert!(old_sender
-            .send(UpdateCheckOutcome::Failed("stale stable result".into()))
-            .is_err());
-        sender
-            .send(UpdateCheckOutcome::Failed(
-                "current development result".into(),
-            ))
-            .unwrap();
-        poll_update_check(&mut state);
-        assert!(
-            matches!(state, UpdateCheckState::Failed(error) if error == "current development result")
-        );
     }
 
     #[test]

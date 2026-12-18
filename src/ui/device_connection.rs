@@ -482,6 +482,7 @@ mod tests {
             battery_halves: Some(crate::hid::BatteryHalves {
                 left: Some(91),
                 right: Some(87),
+                ..Default::default()
             }),
             ..Default::default()
         });
