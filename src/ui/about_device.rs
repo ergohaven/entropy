@@ -528,7 +528,9 @@ fn device_overview_rows(
         ]) {
             let usb = tr_catalog(lang, "about.usb_power_connected");
             let summary = match (value, powered == Some(true)) {
-                (Some(value), true) => format!("{} · {usb}", battery_percent_text(lang, Some(value))),
+                (Some(value), true) => {
+                    format!("{} · {usb}", battery_percent_text(lang, Some(value)))
+                }
                 (None, true) => usb.to_owned(),
                 (Some(value), false) => battery_percent_text(lang, Some(value)),
                 (None, false) => continue,
@@ -763,6 +765,20 @@ impl EntropyApp {
             }
             rows
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let guided_update_available = target
+            .zip(ready.as_ref())
+            .and_then(|(target, result)| {
+                let device = self
+                    .selected_device
+                    .and_then(|i| self.device_manager.devices().get(i))?;
+                super::firmware_flash_ui::update_profile(device, target, result)
+            })
+            .is_some();
+        #[cfg(target_arch = "wasm32")]
+        let guided_update_available = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut open_guide = false;
         let mut retry = false;
         settings_page(
             ui,
@@ -781,7 +797,7 @@ impl EntropyApp {
                     about_actions(
                         ui,
                         viewport,
-                        1 + 2 * usize::from(ready.is_some()),
+                        1 + 2 * usize::from(ready.is_some()) + usize::from(guided_update_available),
                         |ui, size| {
                             retry = update_button(ui, lang, size, checking);
                             if let Some(result) = &ready {
@@ -804,6 +820,19 @@ impl EntropyApp {
                                     &mut self.status_msg,
                                 );
                             }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if guided_update_available {
+                                let label = match lang {
+                                    Language::English => "Update firmware…",
+                                    Language::Russian => "Обновить прошивку…",
+                                };
+                                let response =
+                                    crate::ui_style::modern_button(ui, label, size, true);
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+                                });
+                                open_guide = response.clicked();
+                            }
                         },
                     );
                 }
@@ -811,6 +840,12 @@ impl EntropyApp {
         );
         if retry {
             self.firmware_update_check = crate::app::start_firmware_update_check(retry_target);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if open_guide {
+            if let Some(result) = ready {
+                self.open_firmware_flash(result);
+            }
         }
     }
 
@@ -1152,6 +1187,7 @@ mod tests {
             target,
             result: FirmwareUpdateCheckResult {
                 latest_version: "v0.5".into(),
+                qmk_release_order: None,
                 release_url: String::new(),
                 asset: UpdateAsset {
                     name: "k04.zip".into(),
