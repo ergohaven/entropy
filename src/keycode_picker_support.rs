@@ -241,6 +241,12 @@ impl KeycodePicker {
         use rmk_types_rynk::action::{Action, KeyAction};
         match action {
             Action::No | Action::Modifier(_) => Support::Supported,
+            // Native readback and the tap-key editor can carry a plain HID
+            // key as KeyWithModifier with an empty mask. Inspect the same
+            // key's capability without rewriting the native payload.
+            Action::KeyWithModifier(key, modifiers) if modifiers.into_packed_bits() == 0 => {
+                self.native_action_support(Action::Key(rmk_types_rynk::keycode::KeyCode::Hid(key)))
+            }
             Action::LayerOn(layer)
             | Action::LayerOff(layer)
             | Action::LayerToggle(layer)

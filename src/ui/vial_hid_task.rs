@@ -2960,6 +2960,7 @@ mod tests {
         let (mut app, recorder) =
             vial_macro_worker_fixture(2, 64, Some((2, crate::hid::TestHidFault::Disconnect)));
         app.layout = Some(single_key_layout(0x0004));
+        app.vial_unlocked = Some(true);
         app.keycode_picker.macro_texts = vec![b"ab".to_vec(), Vec::new()];
         app.keycode_picker.mark_macros_dirty();
         let generation = app.connection_generation;

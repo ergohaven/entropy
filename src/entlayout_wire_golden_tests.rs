@@ -41,7 +41,7 @@ fn import_into_rmk_keyboard_sends_the_same_vial_requests() {
     layout.layers[0][1] = symbol;
     layout.layers[1][2] = 0x1e.into();
     if let Some(encoder) = layout.encoder_layers[0].first_mut() {
-        *encoder = 0x80;
+        *encoder = 0x00a9; // KC_VOLU, a catalogued media keycode.
     }
     source.layer_names = vec!["Base".into(), "Fn".into()];
     source.keycode_picker.macro_texts = vec![b"ab".to_vec(), Vec::new()];
