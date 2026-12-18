@@ -5,6 +5,30 @@ All notable public changes to Entropy are tracked here.
 Entropy uses public release versions for GitHub releases and internal build versions
 for development history. The first public beta is `v0.1.0-beta.1`.
 
+## v0.8
+
+Transfer layouts between keyboards, use application layouts on supported RMK firmware, and install Entropy on Linux ARM64.
+
+### What's new
+- Open a saved `.entlayout` on a different keyboard. Entropy maps the layout to the target keyboard and shows you what will transfer before you apply it. Macropad imports handle Vial unlock more reliably.
+- On compatible RMK/Rynk firmware, Entropy can switch key and encoder assignments when you change applications, without overwriting the saved Default layout. Keep Entropy running to use application layouts.
+- The action picker shows what the selected key and firmware support. Phenom, Phenom Mini and Phenom Micro expose Universal Symbols settings on compatible QMK firmware. Qube settings and Velvet's automatic mouse layer are easier to configure.
+- The connection screen shows when a keyboard is reconnecting instead of displaying placeholder keys. Device settings, battery updates and the in-app guides have also been refined.
+- Linux packages are available for both x86_64 and ARM64, and Entropy has a new app icon.
+
+### Download
+If you're upgrading from Entropy 0.6.0 or earlier, download and replace the app manually: those versions don't recognize two-component release tags.
+
+- Linux: AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE `.rpm` or Arch `.pkg.tar.zst`. Choose the package for your operating system and CPU architecture.
+- Windows x86_64: portable `.exe`; the Microsoft Visual C++ v14 x64 Redistributable may be required.
+- macOS: choose the Apple Silicon or Intel DMG and drag Entropy into Applications. The app is self-signed, not notarized. If macOS blocks it, use Privacy & Security → Open Anyway.
+
+Feature availability depends on your keyboard and firmware. Before updating firmware, save your current layout to a `.entlayout` file in Entropy.
+
+Thanks to @AlexBSoD, @D19ital, @IgorArkhipov and @vintoware.
+
+[Full changelog](https://github.com/ergohaven/entropy/compare/v0.7...v0.8)
+
 ## v0.7
 
 Application layouts for more QMK keyboards, new display legends, and improved device settings and backups.
