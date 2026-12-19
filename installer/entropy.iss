@@ -5,6 +5,9 @@
 #define MyAppPublisher "Ergohaven"
 #define MyAppURL "https://github.com/ergohaven/entropy"
 #define MyAppExeName "entropy.exe"
+#ifndef MyAppBinary
+#define MyAppBinary "..\target\x86_64-pc-windows-gnu\release\entropy.exe"
+#endif
 
 [Setup]
 AppId={{F1E55C49-6BE0-4E42-A918-4F2A689E2B5B}
@@ -37,7 +40,7 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\target\x86_64-pc-windows-gnu\release\entropy.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+Source: "{#MyAppBinary}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Entropy"; Filename: "{app}\{#MyAppExeName}"

@@ -23,10 +23,41 @@ To build a macOS app bundle and DMG on macOS:
 scripts/build_macos_app.sh
 ```
 
-To build a Windows release binary from Linux with the GNU target:
+This compiles `entropy` once and uses that executable for both `.app.zip` and
+`.dmg`. Set `TARGET=aarch64-apple-darwin` for Apple Silicon or
+`TARGET=x86_64-apple-darwin` for Intel to select the slice explicitly. After a
+local packaging failure, reuse the binary and recorded digest from the successful
+build of that same target and source:
 
 ```sh
-cargo build --release --target x86_64-pc-windows-gnu
+TARGET=aarch64-apple-darwin scripts/build_macos_app.sh --from-binary "$binary" "$expected_sha256"
+```
+
+This is the local packaging path, not a way to feed an unqualified binary to
+release signing. The signed release still starts from its qualified native app.
+
+To build a Windows x86_64 portable executable on Windows (PowerShell):
+
+```powershell
+.\scripts\build_windows_installer.ps1 -Target x86_64-pc-windows-msvc -Portable
+```
+
+Omit `-Portable` to make the local installer instead (requires `ISCC.exe`).
+To package either format without running Cargo again, use the matching executable
+and digest printed by the successful build, for example:
+
+```powershell
+.\scripts\build_windows_installer.ps1 -Portable -FromBinary $binary -BinarySha256 $expectedSha256
+```
+
+Both packagers honor `CARGO_TARGET_DIR`. Windows reads the public version from the
+executable unless `-Version` is specified. These commands do not change the
+release asset names, CI qualification or signing requirements.
+
+To compile a Windows executable from Linux with the GNU target:
+
+```sh
+cargo build --locked --release --target x86_64-pc-windows-gnu --bin entropy
 ```
 
 For Linux packages and AppImages, use [go-task](https://taskfile.dev). Run `task`
@@ -39,6 +70,26 @@ locally for the platform it affects and run its relevant tests before pushing or
 merging. For a Linux test AppImage, run `task linux:appimage`. For the local
 Windows and macOS build commands, see above. A native test artifact is not a
 substitute for the pinned Linux packages or stable-signed macOS DMGs.
+
+`task linux:appimage` builds only the `entropy` release binary and packages it
+once. `task linux:all` shares one Cargo build across all Linux package formats.
+Both use the same Cargo target directory, including an explicit
+`CARGO_TARGET_DIR`; keep it stable to reuse dependency and build caches.
+
+If only AppImage packaging failed, retry the package step without Cargo. Use
+the executable and SHA-256 from the successful build for the intended source
+and host architecture (the AppImage task logs both before it starts packing):
+
+```sh
+scripts/build_linux_appimage.sh "v$(sh scripts/public_version.sh)" \
+  dist/entropy-retry.AppImage --from-binary "$binary" "$expected_sha256"
+```
+
+This verifies the executable digest and the staged ELF architecture, then uses
+the same pinned packager. It does not silently select an old binary or replace
+release qualification. To exercise the build flow without compiling Rust or
+downloading packaging tools, run `bash scripts/test_linux_build_flow.sh` with
+go-task on `PATH`.
 
 If you change release infrastructure, run the workflow contract tests locally:
 
@@ -152,7 +203,7 @@ an error rather than an unverified download.
 | `task` | list all tasks |
 | `task version` | print the version parsed from `Cargo.toml` |
 | `task prepare` | install the build and packaging prerequisites |
-| `task build` | `cargo build --release --locked` |
+| `task build` | `cargo build --release --locked --bin entropy` |
 | `task clean` | remove `dist/`, `target/appimage`, `target/nfpm`, `target/repro` |
 | `task icons` | generate ICO, ICNS and hicolor icons from `assets/entropy.png` (Python 3 + Pillow) |
 | `task linux:deb` | `.deb` in `dist/linux/` |

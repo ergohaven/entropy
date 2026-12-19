@@ -2,6 +2,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if (( $# != 0 )) && { (( $# != 3 )) || [[ "$1" != --from-binary || -z "$2" ]]; }; then
+    echo "Usage: $0 [--from-binary path sha256]" >&2
+    exit 2
+fi
+FROM_BINARY="${2:-}"
 APP_NAME="${APP_NAME:-Entropy}"
 BUNDLE_ID="${BUNDLE_ID:-com.ergohaven.entropy}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
@@ -18,6 +23,10 @@ fi
 [[ "${SKIP_BUILD:-0}" == 0 || "${SKIP_BUILD:-0}" == 1 ]] || exit 1
 if [[ "$REQUIRE_STABLE_SIGNING" == 1 && "${SKIP_BUILD:-0}" != 1 ]]; then
     echo 'Build before importing release credentials; set SKIP_BUILD=1 for packaging' >&2
+    exit 1
+fi
+if [[ -n "$FROM_BINARY" && ( "$REQUIRE_STABLE_SIGNING" == 1 || "$CODESIGN_IDENTITY" != '-' ) ]]; then
+    echo 'Stable signing requires the qualified release input, not --from-binary' >&2
     exit 1
 fi
 MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-10.15}"
@@ -49,22 +58,24 @@ target_root() {
 }
 
 validate_binary_arch() {
+	local binary="$1"
 	if ! command -v lipo >/dev/null 2>&1; then
+		[[ -z "$FROM_BINARY" ]] || { echo 'lipo is required for --from-binary' >&2; exit 1; }
 		echo "lipo not found; skipped binary architecture validation"
 		return
 	fi
 
 	local archs
-	archs="$(lipo -archs "$BIN")"
-	if [[ " $archs " != *" $ARCH "* ]]; then
-		echo "Expected $BIN to contain architecture '$ARCH', found: $archs" >&2
+	archs="$(lipo -archs "$binary")"
+	if [[ " $archs " != *" $ARCH "* || ( -n "$FROM_BINARY" && "$archs" != "$ARCH" ) ]]; then
+		echo "Expected $binary to match architecture '$ARCH', found: $archs" >&2
 		exit 1
 	fi
 }
 
 TARGET="${TARGET:-}"
 if [[ -n "$TARGET" ]]; then
-	BUILD_ARGS=(--release --target "$TARGET")
+	BUILD_ARGS=(--release --locked --bin entropy --target "$TARGET")
 	BIN="$(target_root)/$TARGET/release/entropy"
 	ARCH="$(target_arch_label "$TARGET")"
 else
@@ -73,14 +84,15 @@ else
 		echo "Run from a native arm64 shell or set TARGET=aarch64-apple-darwin explicitly." >&2
 		exit 1
 	fi
-	BUILD_ARGS=(--release)
+	BUILD_ARGS=(--release --locked --bin entropy)
 	BIN="$(target_root)/release/entropy"
 	ARCH="$(current_arch_label)"
 fi
 
 DIST_DIR="$ROOT/dist/macos"
 DMG_STAGING="$DIST_DIR/dmg-staging"
-trap 'rm -rf "$DMG_STAGING"' EXIT
+BINARY_STAGE=""
+trap 'rm -rf "$DMG_STAGING"; if [[ -n "$BINARY_STAGE" ]]; then rm -rf "$BINARY_STAGE"; fi' EXIT
 APP_PATH="$DIST_DIR/$APP_NAME.app"
 CONTENTS_DIR="$APP_PATH/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
@@ -175,15 +187,34 @@ verify_dmg_with_retries() {
 	return "$status"
 }
 
+if [[ -n "$FROM_BINARY" ]]; then
+    BIN="$(cd "$(dirname "$FROM_BINARY")" && pwd)/$(basename "$FROM_BINARY")"
+fi
 cd "$ROOT"
-if [[ "${SKIP_BUILD:-0}" != 1 ]]; then cargo build "${BUILD_ARGS[@]}"; fi
+if [[ -z "$FROM_BINARY" && "${SKIP_BUILD:-0}" != 1 ]]; then cargo build "${BUILD_ARGS[@]}"; fi
 [[ -x "$BIN" ]] || { echo 'Prebuilt binary is missing' >&2; exit 1; }
-validate_binary_arch
+
+if [[ -n "$FROM_BINARY" ]]; then
+    CHECKPOINT_SHA="$3"
+    "$ROOT/scripts/verify_sha256.sh" "$BIN" "$CHECKPOINT_SHA"
+else
+    CHECKPOINT_SHA="$(shasum -a 256 < "$BIN")"
+    CHECKPOINT_SHA="${CHECKPOINT_SHA%% *}"
+fi
+validate_binary_arch "$BIN"
+echo "macOS executable: $BIN (SHA-256 $CHECKPOINT_SHA)"
+
+# The input can be an executable inside the old .app. Stage it before
+# replacing that bundle and verify the exact bytes that will be signed.
+mkdir -p "$DIST_DIR"
+BINARY_STAGE="$(mktemp -d "$DIST_DIR/.binary.XXXXXX")"
+cp "$BIN" "$BINARY_STAGE/entropy"
+"$ROOT/scripts/verify_sha256.sh" "$BINARY_STAGE/entropy" "$CHECKPOINT_SHA"
 
 rm -rf "$APP_PATH" "$ZIP_PATH" "$DMG_PATH"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
-cp "$BIN" "$MACOS_DIR/entropy"
+mv "$BINARY_STAGE/entropy" "$MACOS_DIR/entropy"
 chmod 755 "$MACOS_DIR/entropy"
 
 ICON_PLIST=""

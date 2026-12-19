@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Secret-free packaging regressions; platform tools are stand-ins on Linux."""
+import hashlib
 import os
 import plistlib
 from pathlib import Path
@@ -59,9 +60,66 @@ fi''')
         path.write_text('#!/usr/bin/env bash\nset -e\n' + body + '\n')
         path.chmod(0o755)
 
-    def run_package(self):
-        return subprocess.run(['bash', 'scripts/build_macos_app.sh'], cwd=self.root,
+    def run_package(self, *args):
+        return subprocess.run(['bash', 'scripts/build_macos_app.sh', *args], cwd=self.root,
                               env=self.env, text=True, capture_output=True)
+
+    def test_explicit_macos_checkpoint_retries_without_cargo(self):
+        self.env.update(SKIP_BUILD='0', REQUIRE_STABLE_SIGNING='0', CODESIGN_IDENTITY='-')
+        binary = self.root / 'compiled entropy'
+        binary.write_bytes(b'expected compiled app')
+        binary.chmod(0o755)
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        args = ('--from-binary', str(binary), digest)
+        self.tool('cargo', 'touch cargo-ran; exit 99')
+        self.tool('sleep', 'exit 0')
+        self.tool('hdiutil', 'exit 23')
+        failed = self.run_package(*args)
+        self.assertEqual(failed.returncode, 23, failed.stdout + failed.stderr)
+        self.tool('hdiutil', 'if [[ "$1" == create ]]; then touch "${@: -1}"; fi')
+        resumed = self.run_package(*args)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        published = self.root / 'dist/macos/Entropy.app/Contents/MacOS/entropy'
+        self.assertEqual(published.read_bytes(), binary.read_bytes())
+        self.assertFalse((self.root / 'cargo-ran').exists())
+        rejected = self.run_package('--from-binary', str(binary), '0' * 64)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('SHA-256 mismatch', rejected.stderr)
+        self.assertTrue(published.exists())
+
+    def test_explicit_macos_checkpoint_cannot_replace_qualified_release_input(self):
+        binary = self.root / 'target/aarch64-apple-darwin/release/entropy'
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        rejected = self.run_package('--from-binary', str(binary), digest)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('requires the qualified release input', rejected.stderr)
+        self.assertFalse((self.root / 'codesign.log').exists())
+
+    def test_macos_architecture_selects_the_shared_cargo_binary(self):
+        self.env.update(SKIP_BUILD='0', REQUIRE_STABLE_SIGNING='0', CODESIGN_IDENTITY='-')
+        self.tool('cargo', '''printf '%s\n' "$*" > cargo.calls
+binary="$CARGO_TARGET_DIR/$TARGET/release/entropy"
+mkdir -p "$(dirname "$binary")"
+printf '%s\n' "$TARGET" > "$binary"
+chmod +x "$binary"''')
+        self.tool('lipo', '''[[ "$1" == -archs && -x "$2" ]]
+printf '%s\n' "$ARCH_FIXTURE"''')
+        self.env['CARGO_TARGET_DIR'] = str(self.root / 'shared target')
+        for target, arch in (('aarch64-apple-darwin', 'arm64'), ('x86_64-apple-darwin', 'x86_64')):
+            with self.subTest(target=target):
+                self.env.update(TARGET=target, ARCH_FIXTURE=arch)
+                result = self.run_package()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((self.root / 'cargo.calls').read_text().splitlines(),
+                                 [f'build --release --locked --bin entropy --target {target}'])
+                dist = self.root / 'dist/macos'
+                self.assertTrue(list(dist.glob(f'entropy-v*-macos-{arch}.dmg')))
+                binary = dist / 'Entropy.app/Contents/MacOS/entropy'
+                self.assertEqual(binary.read_text().strip(), target)
+                self.env['ARCH_FIXTURE'] = 'other'
+                rejected = self.run_package('--from-binary', str(binary), hashlib.sha256(binary.read_bytes()).hexdigest())
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn('to match architecture', rejected.stderr)
 
     def test_wrong_certificate_or_bundle_id_rejected(self):
         for key, value in [('CODESIGN_IDENTITY', 'A' * 40), ('BUNDLE_ID', 'other.app')]:

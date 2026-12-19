@@ -20,12 +20,15 @@ def verify(artifact, version, output, *, arch='x86_64', timeout=45):
     if arch not in ELF_MACHINES:
         raise ValueError('unsupported AppImage architecture')
     image = Path(artifact).resolve(strict=True)
-    output = Path(output)
+    output = Path(output).resolve()
     if not re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', version):
         raise ValueError('invalid public version')
     output.mkdir(parents=True, exist_ok=False)
-    extraction = output / 'extracted'
-    extraction.mkdir()
+    with tempfile.TemporaryDirectory(prefix='entropy-appimage-extract-') as scratch:
+        return verify_extracted(image, version, output, Path(scratch), arch=arch, timeout=timeout)
+
+
+def verify_extracted(image, version, output, extraction, *, arch, timeout):
     with (output / 'extraction.log').open('w') as log:
         subprocess.run([str(image), '--appimage-extract'], cwd=extraction,
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=90)

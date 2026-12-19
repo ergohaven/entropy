@@ -32,6 +32,7 @@ header=bytearray(64);header[:6]=b'\\x7fELF\\x02\\x01';struct.pack_into('<H',head
             with self.assertRaisesRegex(ValueError, 'AppImage version mismatch'):
                 module.verify(self.extractor(root), '0.8', root / 'output')
             self.assertFalse((root / 'output/launch.log').exists())
+            self.assertEqual({p.name for p in (root / 'output').iterdir()}, {'extraction.log'})
 
     def test_wrong_elf_architecture_is_rejected_before_gui_launch(self):
         with tempfile.TemporaryDirectory() as directory:
