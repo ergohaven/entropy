@@ -48,6 +48,9 @@ enum SettingsWriteTarget {
     OneShot {
         display_label: String,
     },
+    AutoShift {
+        display_label: String,
+    },
     LayerLed {
         display_label: String,
     },
@@ -63,6 +66,7 @@ impl SettingsWriteTarget {
             | Self::Touchpad { display_label }
             | Self::TapHold { display_label }
             | Self::OneShot { display_label }
+            | Self::AutoShift { display_label }
             | Self::LayerLed { display_label }
             | Self::Display { display_label } => display_label,
         }
@@ -83,6 +87,9 @@ impl SettingsWriteTarget {
             }
             Self::OneShot { display_label } => {
                 format!("one-shot field={display_label:?}")
+            }
+            Self::AutoShift { display_label } => {
+                format!("auto-shift field={display_label:?}")
             }
             Self::LayerLed { display_label } => {
                 format!("layer-led field={display_label:?}")
@@ -167,6 +174,7 @@ impl SettingsWriteTarget {
                 layer_led_settings.set_value(qsid, readback);
             }
             Self::Display { .. } => display_settings.reconcile_display_readback(qsid, readback),
+            Self::AutoShift { .. } => {} // Applied on every successful SET below.
         }
     }
 }
@@ -654,6 +662,31 @@ impl EntropyApp {
         });
     }
 
+    pub(super) fn queue_auto_shift_setting_write(
+        &mut self,
+        display_label: &str,
+        qsid: u16,
+        old_value: u16,
+        requested: u16,
+    ) {
+        let width = match qsid {
+            3 => 1,
+            4 => 2,
+            _ => return,
+        };
+        self.queue_settings_write(SettingsWriteRequest {
+            id: 0,
+            generation: self.settings_write_generation,
+            qsid,
+            width,
+            old_value,
+            requested,
+            target: SettingsWriteTarget::AutoShift {
+                display_label: display_label.to_owned(),
+            },
+        });
+    }
+
     pub(super) fn queue_layer_led_setting_write(
         &mut self,
         display_label: String,
@@ -944,6 +977,17 @@ impl EntropyApp {
                     self.qmk_settings_write_queue
                         .record_confirmed_value(request.qsid, readback);
                 }
+                if matches!(request.target, SettingsWriteTarget::AutoShift { .. }) {
+                    // Track the last acknowledged value even when there is a
+                    // newer draft; that draft may fail without reaching the board.
+                    match request.qsid {
+                        3 => {
+                            self.auto_shift_options = AutoShiftOptionsState::from_bits(readback as u8)
+                        }
+                        4 => self.auto_shift_timeout = Some(readback),
+                        _ => {}
+                    }
+                }
                 let current = self.settings_write_queue.complete(
                     request.id,
                     request.qsid,
@@ -1018,6 +1062,15 @@ impl EntropyApp {
                             request.qsid,
                             *actual,
                         );
+                    }
+                    if matches!(request.target, SettingsWriteTarget::AutoShift { .. })
+                        && request.qsid == 4
+                        && self.auto_shift_timeout_text == request.requested.to_string()
+                    {
+                        self.auto_shift_timeout_text = self
+                            .auto_shift_timeout
+                            .map(|timeout| timeout.to_string())
+                            .unwrap_or_default();
                     }
                     self.status_msg = crate::i18n::tr_catalog_format(
                         self.app_settings.language,

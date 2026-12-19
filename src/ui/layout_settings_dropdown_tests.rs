@@ -440,6 +440,47 @@ fn k04_actual_settings_dropdown_excludes_display_russian() {
 }
 
 #[test]
+fn sm62_menu_hides_modules_when_only_the_moved_universal_group_is_advertised() {
+    let ctx = egui::Context::default();
+    let mut app = EntropyApp::new_inert_for_test();
+    let mut definition: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/phenom-universal-symbols-test1.json"
+    ))
+    .unwrap();
+    // SM62 shares this Universal Symbols definition, but has no pointing modules.
+    definition["settings"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|group| group["name"] == "Universal Symbols");
+    app.layout = Some(KeyboardLayout::from_vial_json(&definition).unwrap());
+    app.device_manager
+        .replace_devices(vec![device("SM62", 0xE126, 0x00B2)]);
+    app.selected_device = Some(0);
+    app.firmware = FirmwareProtocol::Vial;
+    for (ids, expect_modules) in [
+        (&[100, 101, 102, 103][..], false),
+        (&[100, 101, 102][..], true),
+    ] {
+        app.supported_qmk_settings = ids.to_vec();
+        app.module_settings = EntropyApp::module_settings_from_definition(&definition, ids);
+        assert!(app.module_settings.supported, "keep the shared reader");
+        for lang in crate::i18n::Language::ALL {
+            let actual = labels(&mut app, &ctx, lang);
+            let modules = crate::i18n::tr_catalog(lang, app.module_settings_title_key());
+            let display = crate::i18n::tr_catalog(lang, "display_settings.title");
+            let live = crate::i18n::tr(lang, crate::i18n::Key::LiveFeaturesTitle);
+            assert_eq!(
+                actual.iter().any(|label| label == modules),
+                expect_modules,
+                "{actual:?}"
+            );
+            assert!(actual.iter().any(|label| label == display));
+            assert!(actual.iter().any(|label| label == live));
+        }
+    }
+}
+
+#[test]
 fn display_devices_keep_actual_menu_through_reload_selection_and_inventory_order() {
     let _storage = crate::app::app_storage::ScopedTempConfig::new();
     for lang in [

@@ -437,6 +437,8 @@ App Settings presents Primary layout (fixed English), Secondary layout (None or 
 
 Persist the stable concrete profile ID and independent legend order, not a catalog index or parallel primary/family/variant settings. Preserve historical English/Russian selections and their order when reading existing settings. Missing key entries retain the existing English/action caption. A profile changes display strings only: do not derive the active OS input method, trainer language or SM62 firmware capabilities from its presence.
 
+Image export offers only **EN** (English only) and **RU** (English and Russian). For RU, resolve the Russian variant and legend order from App Settings at render time; if no Russian secondary layout is configured, use Standard with English first. Older saved Russian export variants still select RU.
+
 ## SM62 display page
 
 Keep the display preview and settings as one bounded responsive group.

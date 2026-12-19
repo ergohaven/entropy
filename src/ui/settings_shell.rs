@@ -2,6 +2,11 @@ use super::*;
 
 impl EntropyApp {
     fn restored_modules_tab(&self, layout: &KeyboardLayout) -> SettingsTab {
+        if self.modules_page_retired_for_universal_symbols()
+            && self.live_features_available_for_selected_device()
+        {
+            return SettingsTab::LiveFeatures;
+        }
         use crate::qube_profile::{restored_modules_page, RestoredPage};
         match restored_modules_page(self.show_separate_encoder_visibility_settings(layout), !self.qube_display_fields().is_empty()) {
             RestoredPage::Encoders => SettingsTab::Encoders,

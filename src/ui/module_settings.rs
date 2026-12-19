@@ -542,7 +542,15 @@ impl EntropyApp {
 
     pub(super) fn module_settings_route_available(&self, layout: &KeyboardLayout) -> bool {
         !self.selected_op36_without_modules()
-            && !self.encoder_qube_module_route_retired() && !self.encoder_only_module_settings(layout)
+            && !self.encoder_qube_module_route_retired()
+            && !self.encoder_only_module_settings(layout)
+            && !self.modules_page_retired_for_universal_symbols()
+    }
+
+    pub(super) fn modules_page_retired_for_universal_symbols(&self) -> bool {
+        // The group remains in the device settings store for Live Features,
+        // background reads and backups, but has no rows on the Modules page.
+        self.module_settings.groups.len() == 1 && self.qmk_universal_field(103).is_some()
     }
 
     // Never move a real module selector (K:04) or a mixed module page.

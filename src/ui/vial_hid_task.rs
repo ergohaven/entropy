@@ -3262,6 +3262,76 @@ mod tests {
     }
 
     #[test]
+    fn unlocked_auto_shift_remains_visible_and_writable_during_a_background_read() {
+        let ctx = egui::Context::default();
+        let mut app = EntropyApp::new_inert_for_test();
+        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        app.hid_device = Some(hid.into());
+        app.firmware = FirmwareProtocol::Vial;
+        app.layout = Some(single_key_layout(0x0004));
+        app.auto_shift_options = AutoShiftOptionsState::from_bits(0);
+        app.auto_shift_timeout = Some(175);
+        app.open_auto_shift_settings_page();
+        assert!(app.unlock_open);
+        app.finish_vial_unlock_poll(true, false, 0);
+        assert!(!app.unlock_open);
+
+        let context = background_layer_context();
+        assert_eq!(
+            app.start_vial_hid_operation(
+                &ctx,
+                VialHidOperation::Deferred(
+                    super::device_deferred_load::DeferredLoadRequest::BackgroundLayerStep {
+                        layer: 1,
+                        step: BackgroundLayerStep::Keymap { local_offset: 0 },
+                        context,
+                    },
+                ),
+            ),
+            VialHidTaskStart::Started
+        );
+        assert!(app.hid_device.is_none());
+        let frame = crate::app::discard_texture_deltas(ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 1000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.draw_auto_shift_settings_page(ui, ui.max_rect(), false),
+        ));
+        let label = crate::i18n::tr_catalog(app.app_settings.language, "common.timeout");
+        assert!(frame.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.text() == label
+        )));
+        assert!(app.settings_write_queue.is_empty());
+
+        app.queue_auto_shift_setting_write("Enable", 3, 0, 1);
+        app.queue_auto_shift_setting_write("Timeout", 4, 175, 220);
+        assert!(!app.auto_shift_options.enabled);
+        assert_eq!(app.auto_shift_timeout, Some(175));
+        assert_eq!(app.pending_settings_write_value(3), Some(1));
+        assert_eq!(app.pending_settings_write_value(4), Some(220));
+
+        poll_until_vial_hid_idle(&mut app, &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.qmk_settings_write_busy() {
+            app.poll_settings_write(&ctx);
+            assert!(std::time::Instant::now() < deadline, "Auto Shift writes stalled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(app.auto_shift_options.enabled);
+        assert_eq!(app.auto_shift_timeout, Some(220));
+        let requests = recorder.requests();
+        assert_eq!(requests.first().map(|request| request[0]), Some(0x12));
+        let writes: Vec<_> = requests.iter().filter(|r| r[..2] == [0xFE, 0x0B]).collect();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0][2..5], [3, 0, 1]);
+        assert_eq!(writes[1][2..6], [4, 0, 220, 0]);
+    }
+
+    #[test]
     fn config_writes_wait_for_background_layer_and_keep_transport_available() {
         let ctx = egui::Context::default();
         let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());

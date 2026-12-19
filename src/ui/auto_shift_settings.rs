@@ -31,16 +31,7 @@ impl EntropyApp {
         dark: bool,
     ) {
         let lang = self.app_settings.language;
-        let hid_ready = {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.hid_device.is_some()
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                false
-            }
-        };
+        let hid_ready = self.qmk_setting_transport_available();
 
         settings_page(
             ui,
@@ -206,19 +197,17 @@ impl EntropyApp {
             ),
             _ => return,
         };
-        let enabled = row_idx == 0 || self.auto_shift_options.enabled;
+        let pending_flags = self.pending_settings_write_value(3);
+        let mut flags = pending_flags
+            .map(|bits| AutoShiftOptionsState::from_bits(bits as u8))
+            .unwrap_or(self.auto_shift_options);
+        let enabled = if row.2 {
+            flags.loaded && (row_idx == 0 || flags.enabled)
+        } else {
+            flags.enabled
+        };
         let tooltip = if suppress_tooltips { None } else { Some(row.1) };
         if row.2 {
-            let mut value = match row_idx {
-                0 => self.auto_shift_options.enabled,
-                1 => self.auto_shift_options.enable_for_modifiers,
-                2 => self.auto_shift_options.no_special,
-                3 => self.auto_shift_options.no_numeric,
-                4 => self.auto_shift_options.no_alpha,
-                5 => self.auto_shift_options.enable_keyrepeat,
-                6 => self.auto_shift_options.disable_keyrepeat_timeout,
-                _ => false,
-            };
             crate::ui_style::settings_list_row_with_tooltip(
                 ui,
                 content_width,
@@ -228,32 +217,38 @@ impl EntropyApp {
                 tooltip,
                 46.0,
                 |ui| {
+                    let flag = match row_idx {
+                        0 => &mut flags.enabled,
+                        1 => &mut flags.enable_for_modifiers,
+                        2 => &mut flags.no_special,
+                        3 => &mut flags.no_numeric,
+                        4 => &mut flags.no_alpha,
+                        5 => &mut flags.enable_keyrepeat,
+                        6 => &mut flags.disable_keyrepeat_timeout,
+                        _ => return,
+                    };
                     let resp = crate::ui_style::settings_switch_sized_stable_interactive(
                         ui,
                         ("auto_shift_settings", row_idx),
-                        &mut value,
+                        flag,
                         egui::vec2(46.0, 24.0),
                         enabled,
                     );
                     if resp.changed() {
-                        match row_idx {
-                            0 => self.auto_shift_options.enabled = value,
-                            1 => self.auto_shift_options.enable_for_modifiers = value,
-                            2 => self.auto_shift_options.no_special = value,
-                            3 => self.auto_shift_options.no_numeric = value,
-                            4 => self.auto_shift_options.no_alpha = value,
-                            5 => self.auto_shift_options.enable_keyrepeat = value,
-                            6 => self.auto_shift_options.disable_keyrepeat_timeout = value,
-                            _ => {}
-                        }
-                        self.write_auto_shift_flags();
+                        self.queue_auto_shift_setting_write(
+                            row.0,
+                            3,
+                            self.auto_shift_options.bits().into(),
+                            flags.bits().into(),
+                        );
                     }
                 },
             );
         } else {
             let timeout_value = self.auto_shift_timeout.unwrap_or(175);
+            let effective_timeout = self.pending_settings_write_value(4).unwrap_or(timeout_value);
             if self.auto_shift_timeout_text.is_empty() {
-                self.auto_shift_timeout_text = timeout_value.to_string();
+                self.auto_shift_timeout_text = effective_timeout.to_string();
             }
             crate::ui_style::settings_list_row_with_tooltip(
                 ui,
@@ -291,43 +286,23 @@ impl EntropyApp {
                             self.auto_shift_timeout_text = filtered.clone();
                         }
                         if let Ok(parsed) = filtered.parse::<u32>() {
-                            let timeout_value = parsed.clamp(
+                            let requested = parsed.clamp(
                                 AUTO_SHIFT_TIMEOUT_MIN_MS as u32,
                                 AUTO_SHIFT_TIMEOUT_MAX_MS as u32,
                             ) as u16;
-                            self.auto_shift_timeout = Some(timeout_value);
-                            self.auto_shift_timeout_text = timeout_value.to_string();
-                            self.write_auto_shift_timeout();
+                            self.auto_shift_timeout_text = requested.to_string();
+                            if requested != effective_timeout {
+                                self.queue_auto_shift_setting_write(
+                                    row.0,
+                                    4,
+                                    timeout_value,
+                                    requested,
+                                );
+                            }
                         }
                     }
                 },
             );
-        }
-    }
-
-    fn write_auto_shift_flags(&mut self) {
-        let Some(hid) = &self.hid_device else {
-            return;
-        };
-        match hid.set_qmk_setting_u8(3, self.auto_shift_options.bits()) {
-            Ok(()) => self.auto_shift_options.loaded = true,
-            Err(e) => {
-                self.status_msg = format!("Failed to save Auto Shift flags: {}", e);
-                log::warn!("set_qmk_setting_u8(auto_shift_flags) failed: {e}");
-            }
-        }
-    }
-
-    fn write_auto_shift_timeout(&mut self) {
-        let Some(hid) = &self.hid_device else {
-            return;
-        };
-        let Some(timeout) = self.auto_shift_timeout else {
-            return;
-        };
-        if let Err(e) = hid.set_qmk_setting_u16(4, timeout) {
-            self.status_msg = format!("Failed to save Auto Shift timeout: {}", e);
-            log::warn!("set_qmk_setting_u16(auto_shift_timeout) failed: {e}");
         }
     }
 }

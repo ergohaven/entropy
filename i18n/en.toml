@@ -181,7 +181,7 @@ secondary_layout_label = "Secondary layout"
 secondary_layout_tooltip = "Add a second set of key labels or choose None for English only. Layouts are included with the application"
 layout_variant_label = "Layout variant"
 layout_variant_tooltip = "Choose a variant of the secondary layout. Only variants included with the application are listed"
-key_legends_export_order = "{layout}: {first} first"
+
 close_to_tray_label = "Close to tray"
 close_to_tray_tooltip = "Hide Entropy in the system tray instead of quitting when the window is closed"
 run_in_background_label = "Run in background"
