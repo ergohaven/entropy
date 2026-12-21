@@ -40,7 +40,7 @@ fn velvet_trackball_page_ru_en_all_modes_order_copy_sliders_and_no_paint_writes(
             let reference_def = &k04_slider_definitions()["vial_qube.json"];
             let mut reference = series_ui_app(reference_def, FirmwareProtocol::Rynk, 1, 2, mode);
             reference.app_settings.language = lang;
-            let fixed = h.state().velvet_qube_trackball_group().unwrap();
+            let fixed = h.state().velvet_fixed_trackball_group().unwrap();
             assert_eq!(fixed.1, ModuleSettingsGroupKind::Right);
             let mut hover_fields = vec![];
             let mut local = vec![];
@@ -156,13 +156,16 @@ fn velvet_trackball_guards_preserve_standalone_protocol_and_descriptor_side() {
     app.layout.as_mut().unwrap().name = "Velvet".into();
     app.module_settings.groups.retain(|g| g.title != "Qube display");
     assert!(!app.velvet_qube_trackball_page());
+    assert!(app.module_presentation_model());
+    assert!(app.qube_display_fields().is_empty());
+    app.layout.as_mut().unwrap().name = "Unrelated keyboard".into();
     assert!(!app.module_presentation_model());
     let mut app = velvet_trackball_app();
     app.layout.as_mut().unwrap().firmware = FirmwareProtocol::Vial;
     assert!(!app.velvet_qube_trackball_page());
     let mut app = velvet_trackball_app();
     // A mismatched/unknown side contract must not silently become LEFT.
-    let gi = app.velvet_qube_trackball_group().unwrap().0;
+    let gi = app.velvet_fixed_trackball_group().unwrap().0;
     app.module_settings.groups[gi].fields.iter_mut().find(|f| f.qsid == 135).unwrap().qsid = 134;
-    assert!(app.velvet_qube_trackball_group().is_none());
+    assert!(app.velvet_fixed_trackball_group().is_none());
 }

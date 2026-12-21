@@ -250,8 +250,14 @@ impl EntropyApp {
     // Velvet's fixed trackball lives in a dedicated descriptor group (not Left).
     // Resolve its actual side from the advertised mode/axis/DPI QSIDs; never
     // rewrite the descriptor or choose a half by the UI's default selection.
-    fn velvet_qube_trackball_group(&self) -> Option<(usize, ModuleSettingsGroupKind)> {
-        if !self.velvet_qube_trackball_page() { return None; }
+    fn velvet_fixed_trackball_group(&self) -> Option<(usize, ModuleSettingsGroupKind)> {
+        let velvet_layout = self.layout.as_ref().is_some_and(|layout| {
+            crate::qube_profile::layout_profile(&layout.name, layout.firmware)
+                .is_some_and(|(profile, _)| profile.modules == crate::qube_profile::ModulesPage::Trackball)
+        });
+        if !velvet_layout && !self.velvet_qube_trackball_page() {
+            return None;
+        }
         let groups = self.module_settings.groups.iter().enumerate().filter_map(|(idx, group)| {
             if !group.title.eq_ignore_ascii_case("Trackball") { return None; }
             let mode = group.mode_selector_field()?;
@@ -294,15 +300,21 @@ impl EntropyApp {
         definition || self.selected_qube_profile().is_some_and(|p| p.modules == ModulesPage::Trackball)
     }
 
+    // Desktop presentation is independent of Qube identity. Standalone must
+    // advertise the fixed trackball contract; preserve the existing Qube route.
+    fn velvet_trackball_presentation(&self) -> bool {
+        self.velvet_qube_trackball_page() || self.velvet_fixed_trackball_group().is_some()
+    }
+
     fn module_presentation_model(&self) -> bool {
-        self.phenom_vial_model() || self.velvet_qube_trackball_page()
+        self.phenom_vial_model() || self.velvet_trackball_presentation()
             || self.layout.as_ref().and_then(|layout| crate::qube_profile::layout_profile(&layout.name, layout.firmware))
                 .is_some_and(|(p, _)| p.modules == crate::qube_profile::ModulesPage::Modular)
     }
 
     // Presentation parity does not opt RMK into Phenom wire/value projections.
     fn module_presentation_pointing_group(&self, kind: ModuleSettingsGroupKind) -> bool {
-        if kind == ModuleSettingsGroupKind::Other && self.velvet_qube_trackball_group().is_some() {
+        if kind == ModuleSettingsGroupKind::Other && self.velvet_fixed_trackball_group().is_some() {
             return true;
         }
         if !self.module_presentation_model() {
@@ -484,7 +496,7 @@ impl EntropyApp {
         field: &ModuleSettingField,
     ) -> bool {
         let side = if kind == ModuleSettingsGroupKind::Other {
-            self.velvet_qube_trackball_group().map(|(_, side)| side).unwrap_or(kind)
+            self.velvet_fixed_trackball_group().map(|(_, side)| side).unwrap_or(kind)
         } else { kind };
         let expected = match (
             side,
@@ -616,7 +628,7 @@ impl EntropyApp {
     }
 
     pub(super) fn module_settings_title_key(&self) -> &'static str {
-        if self.velvet_qube_trackball_page() || self.module_settings.is_trackball_page() {
+        if self.velvet_trackball_presentation() || self.module_settings.is_trackball_page() {
             "modules_settings.trackball_title"
         } else if self.module_settings.is_touchpad_page() {
             "modules_settings.touchpad_title"
@@ -626,7 +638,7 @@ impl EntropyApp {
     }
 
     fn module_settings_description_key(&self) -> &'static str {
-        if self.velvet_qube_trackball_page() {
+        if self.velvet_trackball_presentation() {
             "modules_settings.velvet_trackball_description"
         } else if self.module_settings.is_trackball_page() {
             "modules_settings.trackball_description"
@@ -696,7 +708,7 @@ impl EntropyApp {
         self.module_presentation_model()
             && !self.phenom_vial_model()
             && kind == ModuleSettingsGroupKind::AutoLayer
-            && (if self.velvet_qube_trackball_page() { field.qsid == 339 } else { field.qsid == 334 })
+            && (if self.velvet_trackball_presentation() { field.qsid == 339 } else { field.qsid == 334 })
             && field.title.eq_ignore_ascii_case("Auto layer threshold")
             && field.kind == ModuleSettingKind::Integer
             && field.width == 1
@@ -744,14 +756,14 @@ impl EntropyApp {
             && (field.variants.iter().map(|v| v.strip_suffix(" ms").and_then(|s| s.parse::<u16>().ok()))
                 .collect::<Option<Vec<_>>>()
                 .is_some_and(|values| values[0] > 0 && values.windows(2).all(|p| p[0] < p[1]))
-                || (self.velvet_qube_trackball_page() && field.variants ==
+                || (self.velvet_trackball_presentation() && field.variants ==
                     [250,500,750,1000,1250,1500,50,100,150,200,300,350,400,450,1750,2000,2250,2500,2750,3000]
                         .map(|ms| format!("{ms} ms"))))
     }
 
     fn module_setting_label(&self, group_kind: ModuleSettingsGroupKind, title: &str) -> String {
         let lang = self.app_settings.language;
-        if self.velvet_qube_trackball_group().is_some() && group_kind == ModuleSettingsGroupKind::Other {
+        if self.velvet_fixed_trackball_group().is_some() && group_kind == ModuleSettingsGroupKind::Other {
             let key = match title {
                 "Mode" => Some("modules_settings.velvet_trackball_mode"),
                 "Sticky mode" => Some("modules_settings.velvet_trackball_sticky"),
@@ -1313,7 +1325,7 @@ impl EntropyApp {
                 // Positions are advertised wire indices, not rounded milliseconds.
                 // Keep an unknown loaded index untouched until an explicit edit.
                 let mut positions: Vec<_> = (0..field.variants.len()).collect();
-                if self.velvet_qube_trackball_page() {
+                if self.velvet_trackball_presentation() {
                     positions.sort_by_key(|i| field.variants[*i].strip_suffix(" ms").and_then(|s|s.parse::<u16>().ok()).unwrap_or(u16::MAX));
                 }
                 let mut index = positions.iter().position(|i| *i == usize::from(raw_value)).map(|i|i as u16).unwrap_or(raw_value);
@@ -1453,7 +1465,7 @@ impl EntropyApp {
 
     fn module_settings_rows(&self) -> Vec<ModuleSettingsRow> {
         let mut rows = Vec::new();
-        let fixed_trackball = self.velvet_qube_trackball_group();
+        let fixed_trackball = self.velvet_fixed_trackball_group();
         let side_groups = self.module_settings_side_group_indices();
         let selected_side_group = fixed_trackball.map(|(idx, _)| idx)
             .or_else(|| self.module_settings.selected_module_group());
@@ -1550,7 +1562,7 @@ impl EntropyApp {
                             143 => 1,
                             324 => 2,
                             374 if self.phenom_threshold_field(group.kind, field) => 3,
-                            339 if self.velvet_qube_trackball_page() => 4,
+                            339 if self.velvet_trackball_presentation() => 4,
                             375 => 4,
                             _ => 5,
                         }
@@ -1606,7 +1618,7 @@ impl EntropyApp {
             .enumerate()
             .filter(|(_, field)| {
                 group.field_visible_for_selection(field, selected_module, selected_mode)
-                    && !(self.velvet_qube_trackball_group().is_some_and(|(idx, _)| idx == group_idx)
+                    && !(self.velvet_fixed_trackball_group().is_some_and(|(idx, _)| idx == group_idx)
                         && (group.module_selector_field().is_some_and(|selector| selector.qsid == field.qsid)
                             || selected_mode.is_some_and(|mode| !group.field_visible_for_pointer_mode(field, mode))))
                     && !(self.module_presentation_model()
@@ -1633,7 +1645,7 @@ impl EntropyApp {
                     .to_ascii_lowercase()
                     .as_str()
                 {
-                    "trackball enabled" if self.velvet_qube_trackball_page() => 0,
+                    "trackball enabled" if self.velvet_trackball_presentation() => 0,
                     "module" => 0,
                     "ball dpi" | "touch dpi" => 1,
                     "acceleration" => 2,
@@ -1856,7 +1868,7 @@ impl EntropyApp {
         let lang = self.app_settings.language;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let title = crate::i18n::tr_catalog(lang, self.module_settings_title_key());
-        let description = if self.velvet_qube_trackball_page() {
+        let description = if self.velvet_trackball_presentation() {
             ""
         } else {
             crate::i18n::tr_catalog(lang, self.module_settings_description_key())
