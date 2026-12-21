@@ -2,6 +2,7 @@
 #[test]
 fn matrix_v9_all_official_descriptors_roundtrip_without_presets_or_truncation() {
     use crate::application_layouts::ApplicationLayoutGeometry as Geometry;
+    let _storage = crate::app::app_storage::ScopedTempConfig::new();
     for (pid, count, definition) in [
         (
             0x0052,
@@ -49,7 +50,14 @@ fn matrix_v9_all_official_descriptors_roundtrip_without_presets_or_truncation() 
             .application_layout_geometry = Some(geometry);
         app.layer_count = 16;
         app.layer_names = (0..16).map(|i| format!("Native {i}")).collect();
+        layout.layer_names.clone_from(&app.layer_names);
+        layout.layer_names[1].clear();
+        app.layer_names[1].clear();
+        // Simulate successful reads for a named and an explicitly unnamed layer,
+        // as well as an unconfirmed read which must not replace the host value.
+        app.confirmed_firmware_layer_names = 0b11;
         app.deferred_device_load = crate::app::DeferredDeviceLoadState::complete(16);
+        app.default_layout_device_reconciled = false;
         app.layout = Some(layout.clone());
         app.app_settings.application_layouts.clear();
         let key = app.application_layout_device_key().unwrap();
@@ -76,6 +84,18 @@ fn matrix_v9_all_official_descriptors_roundtrip_without_presets_or_truncation() 
                 assert_eq!(seed[l][control], layout.get_encoder_keycode(l, i));
             }
         }
+        let stock_names = crate::application_layouts::default_layer_names();
+        assert_eq!(app.application_layout_editor_layer_names(), stock_names);
+        app.update_application_layout_runtime();
+        let mut expected_names = stock_names;
+        expected_names[0] = "Native 0".into();
+        expected_names[1].clear();
+        assert_eq!(app.application_layout_editor_layer_names(), expected_names, "{pid:04x}");
+        assert_eq!(app.application_layout_active_layer_names(), expected_names, "{pid:04x}");
+        assert_eq!(
+            crate::app::app_storage::load_app_settings().application_layouts[&key].layouts["default"].layer_names,
+            expected_names,
+        );
         let settings = app.application_layout_settings_mut().unwrap();
         assert!(!settings.provision_builtin_presets(None));
         assert_eq!(settings.layouts.len(), 1);
