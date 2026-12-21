@@ -93,7 +93,11 @@ fn phenom_slider_alignment_real_page_matches_text_reference() {
                         let timeout_track = h
                             .get_all_by_role(Role::Slider)
                             .map(|n| n.rect())
-                            .max_by(|a, b| a.top().total_cmp(&b.top()))
+                            .min_by(|a, b| {
+                                (a.center().y - numeric.center().y)
+                                    .abs()
+                                    .total_cmp(&(b.center().y - numeric.center().y).abs())
+                            })
                             .unwrap();
                         assert!(
                             (numeric.left() - right.left()).abs() < 0.1,
