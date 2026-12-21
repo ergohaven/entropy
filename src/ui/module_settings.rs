@@ -704,6 +704,29 @@ impl EntropyApp {
             && field.max == 100
     }
 
+    fn phenom_threshold_field(
+        &self,
+        kind: ModuleSettingsGroupKind,
+        field: &ModuleSettingField,
+    ) -> bool {
+        kind == ModuleSettingsGroupKind::AutoLayer
+            && field.qsid == 374
+            && field.kind == ModuleSettingKind::Integer
+            && field.width == 1
+            && field.min == 1
+            && field.max == 127
+            && field.title.eq_ignore_ascii_case("Auto layer threshold")
+            && self.phenom_vial_model()
+    }
+
+    fn module_threshold_slider_field(
+        &self,
+        kind: ModuleSettingsGroupKind,
+        field: &ModuleSettingField,
+    ) -> bool {
+        self.phenom_threshold_field(kind, field) || self.k04_threshold_field(kind, field)
+    }
+
     fn phenom_auto_timeout_field(
         &self,
         kind: ModuleSettingsGroupKind,
@@ -748,7 +771,7 @@ impl EntropyApp {
             .iter()
             .filter(|g| g.kind == group_kind)
             .flat_map(|g| &g.fields)
-            .any(|f| f.title == title && self.k04_threshold_field(group_kind, f))
+            .any(|f| f.title == title && self.module_threshold_slider_field(group_kind, f))
         {
             return crate::i18n::tr_catalog(lang, "modules_settings.k04_threshold").to_owned();
         }
@@ -782,7 +805,7 @@ impl EntropyApp {
         field: &ModuleSettingField,
     ) -> String {
         let lang = self.app_settings.language;
-        if self.k04_threshold_field(group_kind, field) {
+        if self.module_threshold_slider_field(group_kind, field) {
             return crate::i18n::tr_catalog(lang, "modules_settings.k04_threshold_tooltip")
                 .to_owned();
         }
@@ -953,7 +976,7 @@ impl EntropyApp {
         let requested = Self::module_setting_transport_value(field, value);
         if self.phenom_mode_speed_field(group_kind, field)
             || self.phenom_auto_timeout_field(group_kind, field)
-            || self.k04_threshold_field(group_kind, field)
+            || self.module_threshold_slider_field(group_kind, field)
             || self.qube_display_brightness_field(group_idx, field)
             || (field.qsid == 103 && self.qmk_universal_field(103).is_some())
         {
@@ -1113,7 +1136,7 @@ impl EntropyApp {
                     },
                 );
             }
-            ModuleSettingKind::Integer if self.k04_threshold_field(group_kind, &field) => {
+            ModuleSettingKind::Integer if self.module_threshold_slider_field(group_kind, &field) => {
                 let lang = self.app_settings.language;
                 let mut value = raw_value;
                 let (content_width, control_width, left_width, track_width) =
@@ -1148,7 +1171,7 @@ impl EntropyApp {
                             );
                             ui.spacing_mut().slider_width = track_width;
                             let response = ui.add(
-                                egui::Slider::new(&mut value, 0..=100)
+                                egui::Slider::new(&mut value, field.min..=field.max)
                                     .clamping(egui::SliderClamping::Never)
                                     .step_by(1.0)
                                     .show_value(false)
@@ -1163,7 +1186,10 @@ impl EntropyApp {
                                 lang,
                                 "modules_settings.k04_threshold_more",
                             ));
-                            if response.changed() && value <= 100 && value != raw_value {
+                            if response.changed()
+                                && (field.min..=field.max).contains(&value)
+                                && value != raw_value
+                            {
                                 self.write_module_setting_value(group_idx, &field, value);
                             }
                         });
@@ -1512,23 +1538,24 @@ impl EntropyApp {
                 self.module_settings_field_rows(group_idx, selected_module, selected_mode);
             if Some(group_idx) == auto_group && self.module_presentation_model() {
                 // Preserve selected-mode visibility and every original field owner.
-                // Hide only the known threshold row; retain it for reads/presets.
                 fields.retain(|row| !matches!(row, ModuleSettingsRow::Field { field_idx, .. }
                     if self.phenom_vial_model() && group.fields[*field_idx].qsid == 374
-                        && group.fields[*field_idx].title.eq_ignore_ascii_case("Auto layer threshold")));
+                        && group.fields[*field_idx].title.eq_ignore_ascii_case("Auto layer threshold")
+                        && !self.phenom_threshold_field(group.kind, &group.fields[*field_idx])));
                 fields.sort_by_key(|row| match row {
                     ModuleSettingsRow::Field { field_idx, .. } => {
-                        match group.fields[*field_idx].qsid {
+                        let field = &group.fields[*field_idx];
+                        match field.qsid {
                             142 | 144 | 145 | 146 => 0,
                             143 => 1,
                             324 => 2,
-                            339 if self.velvet_qube_trackball_page() => 3,
-                            335 if self.velvet_qube_trackball_page() => 4,
-                            375 => 3,
-                            _ => 4,
+                            374 if self.phenom_threshold_field(group.kind, field) => 3,
+                            339 if self.velvet_qube_trackball_page() => 4,
+                            375 => 4,
+                            _ => 5,
                         }
                     }
-                    _ => 4,
+                    _ => 5,
                 });
                 if let Some((group_idx, field_idx)) = sticky_field {
                     fields.push(ModuleSettingsRow::Field {

@@ -81,6 +81,13 @@ fn phenom_auto_layer_scope_preserves_descriptor_and_other_models() {
     for name in ["Phenom", "Ergohaven Phenom Mini", "Phenom Micro"] {
         app.layout.as_mut().unwrap().name = name.into();
         assert!(app.phenom_auto_timeout_field(ModuleSettingsGroupKind::AutoLayer, &field));
+        for side in 0..=1 {
+            app.module_settings.set_selected_module_group(side);
+            for module in 0..=2 {
+                app.module_settings.set_value(372 + side as u16, module);
+                assert_eq!(visible_module_qsids(&app).contains(&374), module != 0);
+            }
+        }
     }
     for name in ["HPD", "K:04", "Unknown"] {
         app.layout.as_mut().unwrap().name = name.into();
@@ -106,6 +113,27 @@ fn phenom_auto_layer_scope_preserves_descriptor_and_other_models() {
         }
         assert!(!app.phenom_auto_timeout_field(ModuleSettingsGroupKind::AutoLayer, &malformed));
     }
+    let json = serde_json::from_str(include_str!(
+        "../../tests/fixtures/phenom-qmk-settings-a39f2668.json"
+    ))
+    .unwrap();
+    app.module_settings = EntropyApp::module_settings_from_definition(
+        &json,
+        &(120..400).filter(|id| *id != 374).collect::<Vec<_>>(),
+    );
+    app.module_settings.set_value(372, 1);
+    let visible = visible_module_qsids(&app);
+    assert!(visible.contains(&324));
+    assert!(!visible.contains(&374));
+
+    let mut app = phenom_auto_app();
+    let field = app.module_settings.groups[group_idx]
+        .fields
+        .iter_mut()
+        .find(|f| f.qsid == 374)
+        .unwrap();
+    field.max = 255;
+    assert!(!visible_module_qsids(&app).contains(&374), "incompatible threshold must not render as a generic editable field");
 }
 
 fn phenom_auto_app() -> EntropyApp {
@@ -159,6 +187,7 @@ fn phenom_auto_layer_painted_order_copy_hover_and_mode_flags() {
                             app.module_setting_label(group.kind, &row(active).title),
                             app.module_setting_label(group.kind, &row(143).title),
                             app.module_setting_label(group.kind, &row(324).title),
+                            if lang == Russian { "Порог срабатывания" } else { "Activation threshold" }.into(),
                             app.module_setting_label(group.kind, &row(375).title),
                             app.module_setting_label(
                                 app.module_settings.groups[side].kind,
@@ -179,7 +208,12 @@ fn phenom_auto_layer_painted_order_copy_hover_and_mode_flags() {
                             "mode {mode}: {labels:?} {ys:?}"
                         );
                         let visible = visible_module_qsids(&app);
-                        assert!(!visible.contains(&374));
+                        assert!(visible.contains(&374));
+                        let (less, more) = if lang == Russian { ("Меньше", "Больше") } else { ("Less", "More") };
+                        for label in [less, more] {
+                            assert!(text.iter().any(|(s, rect)| s == label && (rect.center().y - ys[4]).abs() < 5.0),
+                                "missing threshold endpoint: {label}");
+                        }
                         for id in [142, 144, 145, 146] {
                             assert_eq!(visible.contains(&id), id == active);
                         }
@@ -264,7 +298,12 @@ fn phenom_auto_layer_painted_order_copy_hover_and_mode_flags() {
                         }
                         // Other approved section tooltips remain unchanged.
                         if mode == 0 && enabled == 0 {
-                            for (_, label, hint) in expected {
+                            let threshold_hint = if lang == Russian {
+                                "Количество движения шара для включения автослоя. Чем выше значение, тем больше нужно провернуть шар"
+                            } else {
+                                "Amount of ball movement needed to activate the auto layer. Higher values require more ball movement"
+                            };
+                            for (_, label, hint) in expected.into_iter().chain([(374, labels[4].as_str(), threshold_hint)]) {
                                 let pos = text
                                     .iter()
                                     .find(|(s, _)| s == label)
@@ -380,5 +419,59 @@ fn phenom_auto_layer_timeout_slider_all_presets_exact_wire_reload_and_pointer() 
         h.run_steps(1);
         drain_hid_writes(h.state_mut(), &egui::Context::default());
         assert_eq!(h.state().module_settings.value(324), expected);
+    }
+}
+
+#[test]
+fn phenom_auto_layer_threshold_slider_preserves_raw_values_and_writes_vial_byte() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut app = phenom_auto_app();
+    let (group_idx, group) = app
+        .module_settings
+        .groups
+        .iter()
+        .enumerate()
+        .find(|(_, group)| group.kind == ModuleSettingsGroupKind::AutoLayer)
+        .unwrap();
+    let field_idx = group.fields.iter().position(|field| field.qsid == 374).unwrap();
+    let (hid, recorder) = crate::hid::HidDevice::test_device();
+    app.hid_device = Some(hid.into());
+    let mut h = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(
+            move |ui, app: &mut EntropyApp| {
+                app.draw_module_settings_field_row(ui, group_idx, field_idx, 700.0, 48.0, false);
+            },
+            app,
+        );
+    for raw in [0, 1, 64, 127, 255] {
+        h.state_mut().module_settings.set_value(374, raw);
+        h.run_steps(1);
+        assert_eq!(h.state().module_settings.value(374), raw);
+        assert_eq!(h.state().pending_settings_write_value(374), None);
+    }
+    assert!(recorder.requests().is_empty());
+    assert!(h.query_by_role(Role::TextInput).is_none());
+    let json = serde_json::from_str(include_str!(
+        "../../tests/fixtures/phenom-qmk-settings-a39f2668.json"
+    ))
+    .unwrap();
+    for raw in [1, 64, 127] {
+        let start = recorder.requests().len();
+        h.get_by_role(Role::Slider).set_value_accesskit(f64::from(raw));
+        h.run_steps(1);
+        assert_eq!(
+            h.get_by_role(Role::Slider).accesskit_node().numeric_value(),
+            Some(f64::from(raw))
+        );
+        assert_eq!(h.state().pending_settings_write_value(374), Some(raw));
+        drain_hid_writes(h.state_mut(), &egui::Context::default());
+        let requests = recorder.requests();
+        assert_eq!(requests.len(), start + 1);
+        assert_eq!(requests[start][2..5], [0x76, 0x01, raw as u8]);
+        let vial = h.state().hid_device.as_ref().unwrap().require_vial().unwrap();
+        let loaded = EntropyApp::read_module_settings(&json, &[374], vial);
+        assert_eq!(loaded.value(374), raw);
     }
 }
