@@ -55,6 +55,10 @@ fn module_setting_catalog_keys(title: &str) -> Option<(&'static str, &'static st
             "modules_settings.text_sens",
             "modules_settings.text_sens_tooltip",
         )),
+        "touchpad power saving" => Some((
+            "modules_settings.touchpad_power_saving",
+            "modules_settings.touchpad_power_saving_tooltip",
+        )),
         "touch gestures" => Some((
             "modules_settings.touch_gestures",
             "modules_settings.touch_gestures_tooltip",
@@ -1617,6 +1621,15 @@ impl EntropyApp {
             .iter()
             .enumerate()
             .filter(|(_, field)| {
+                if group.kind.field_base_title(&field.title).eq_ignore_ascii_case("Touchpad power saving") {
+                    return selected_module == Some(ModuleDeviceKind::Touchpad)
+                        && self.layout.as_ref().is_some_and(|layout| layout.firmware == FirmwareProtocol::Rynk)
+                        && matches!((group.kind, field.qsid),
+                            (ModuleSettingsGroupKind::Left, 153) | (ModuleSettingsGroupKind::Right, 154))
+                        && field.kind == ModuleSettingKind::Boolean
+                        && field.bit == 0
+                        && field.width == 1;
+                }
                 group.field_visible_for_selection(field, selected_module, selected_mode)
                     && !(self.velvet_fixed_trackball_group().is_some_and(|(idx, _)| idx == group_idx)
                         && (group.module_selector_field().is_some_and(|selector| selector.qsid == field.qsid)
@@ -1657,15 +1670,16 @@ impl EntropyApp {
                             4
                         }
                     }
+                    "touchpad power saving" if touchpad => 4,
                     "touch axis" => {
                         if touchpad {
-                            4
+                            5
                         } else {
                             3
                         }
                     }
-                    "mode" => 5,
-                    _ => 6,
+                    "mode" => 6,
+                    _ => 7,
                 },
                 _ => 5,
             });

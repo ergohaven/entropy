@@ -1698,6 +1698,11 @@ impl EntropyApp {
                 .filter_map(|raw_field| {
                     let field =
                         Self::parse_module_setting_field(raw_field, supported_qmk_settings)?;
+                    if field.title.eq_ignore_ascii_case("Touchpad power saving")
+                        && crate::device::Device::k04_series_definition_product(json).is_none()
+                    {
+                        return None;
+                    }
                     let metadata_kind = Self::module_settings_metadata_kind(raw_field);
                     let title_kind = Self::module_settings_kind_from_words(
                         &Self::settings_title_words(&field.title),
