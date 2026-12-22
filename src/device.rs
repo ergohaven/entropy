@@ -537,6 +537,14 @@ impl Device {
     /// the IDs in the board's own definition, not the advertised name.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn is_k04_standalone(&self, definition: &serde_json::Value) -> bool {
+        Self::k04_series_definition_product(definition).is_some_and(|product| {
+            matches!(product, 0x0074..=0x0076)
+                && (self.vendor_id == 0 || self.vendor_id == ERGOHAVEN_VENDOR_ID)
+                && (self.product_id == 0 || self.product_id == product)
+        })
+    }
+
+    pub(crate) fn k04_series_definition_product(definition: &serde_json::Value) -> Option<u16> {
         let definition_id = |key| {
             let value = definition.get(key)?;
             if let Some(raw) = value.as_str() {
@@ -545,12 +553,9 @@ impl Device {
                 u16::try_from(value.as_u64()?).ok()
             }
         };
-        let vendor = definition_id("vendorId");
-        let product = definition_id("productId");
-        vendor == Some(ERGOHAVEN_VENDOR_ID)
-            && matches!(product, Some(0x0074..=0x0076))
-            && (self.vendor_id == 0 || vendor == Some(self.vendor_id))
-            && (self.product_id == 0 || product == Some(self.product_id))
+        let vendor = definition_id("vendorId")?;
+        let product = definition_id("productId")?;
+        (vendor == ERGOHAVEN_VENDOR_ID && matches!(product, 0x0071..=0x0076)).then_some(product)
     }
 
     /// A Rynk board as its bus describes it; `path` is the link's id.
