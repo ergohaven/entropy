@@ -1641,7 +1641,8 @@ mod tests {
         let bundle: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(bundle["data"]["keymap"].is_array(), "{bundle}");
         assert_eq!(bundle["data"]["layer_names"], serde_json::json!(["Base", ""]));
-        println!("{COMPLETION}");
+        // Serial libtest writes the case prefix before running the child body.
+        println!("\n{COMPLETION}");
     }
 
     #[test]
