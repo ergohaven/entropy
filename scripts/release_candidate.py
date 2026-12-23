@@ -22,7 +22,7 @@ from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
-from prepare_release_assets import SUFFIXES, collect
+from prepare_release_assets import ARM64_ARCHIVE, ARM64_SUFFIXES, LOCAL_SUFFIXES, SUFFIXES, arm64_archive_hashes, collect
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = 'ergohaven/entropy'
@@ -30,6 +30,9 @@ WORKFLOW = '.github/workflows/release.yml'
 BASE = 'repos/' + REPOSITORY
 ARCHES = {'arm64': 'aarch64-apple-darwin', 'x86_64': 'x86_64-apple-darwin'}
 PROFILES = ('build', 'nix')
+LOCAL_GATES = ('linux-x86_64-native', 'windows-x86_64-native', 'macos-arm64-native',
+               'macos-x86_64-native', 'linux-x86_64-packages', 'linux-aarch64-packages',
+               'nix-x86_64', 'nix-aarch64')
 # candidate.json, public assets with SHA256SUMS.txt, proofs, macOS signing pairs.
 CANDIDATE_FILES = 1 + len(SUFFIXES) + 1 + len(PROFILES) + 2 * len(ARCHES)
 MAX_FILE = 2 * 1024**3
@@ -175,22 +178,31 @@ def git(*args):
         raise ValueError('git identity lookup failed') from None
 
 
-def context(env=None):
-    env = os.environ if env is None else env
-    require(env.get('GITHUB_REPOSITORY') == REPOSITORY, 'wrong repository')
+def source_identity():
     sha, tree = git('rev-parse', 'HEAD'), git('rev-parse', 'HEAD^{tree}')
     require(re.fullmatch('[0-9a-f]{40}', sha) and re.fullmatch('[0-9a-f]{40}', tree), 'invalid git identity')
-    require(env.get('GITHUB_SHA') == sha, 'checkout SHA mismatch')
     require(not git('status', '--porcelain', '--untracked-files=no'), 'dirty tracked worktree')
-    require(env.get('GITHUB_WORKFLOW_REF') == REPOSITORY + '/' + WORKFLOW + '@' + env.get('GITHUB_REF', ''),
-            'wrong workflow/ref identity')
     try:
         version = subprocess.check_output(['sh', str(ROOT / 'scripts/public_version.sh'), str(ROOT / 'Cargo.toml')],
                                           text=True, stderr=subprocess.DEVNULL, timeout=30).strip()
     except (subprocess.SubprocessError, OSError):
         raise ValueError('public version lookup failed') from None
     require(PUBLIC_VERSION.fullmatch(version), 'unsupported public version')
-    return dict(repository=REPOSITORY, workflow=WORKFLOW, source_sha=sha, tree=tree, version=version, tag='v' + version)
+    return dict(repository=REPOSITORY, source_sha=sha, tree=tree, version=version, tag='v' + version)
+
+
+def context(env=None, *, local=False):
+    env = os.environ if env is None else env
+    if local:
+        require(env.get('GITHUB_ACTIONS') != 'true' and not env.get('GITHUB_RUN_ID'),
+                'local release is not available in GitHub Actions')
+        return dict(source_identity(), origin='local')
+    require(env.get('GITHUB_REPOSITORY') == REPOSITORY, 'wrong repository')
+    identity = source_identity()
+    require(env.get('GITHUB_SHA') == identity['source_sha'], 'checkout SHA mismatch')
+    require(env.get('GITHUB_WORKFLOW_REF') == REPOSITORY + '/' + WORKFLOW + '@' + env.get('GITHUB_REF', ''),
+            'wrong workflow/ref identity')
+    return dict(identity, workflow=WORKFLOW)
 
 
 def run_identity(env):
@@ -270,11 +282,12 @@ def certificate_pin():
     return pins[0]
 
 
-def check_signing(signing, assets, identity):
+def check_signing(signing, assets, identity, binary_sha256=None):
     # Same evidence format and algorithm as the independently delivered native
     # qualification tooling. Bind both text and actual release DMG bytes.
     pin = certificate_pin()
-    for arch, target in ARCHES.items():
+    targets = ARCHES if binary_sha256 is None else {'universal': 'universal'}
+    for arch, target in targets.items():
         folder = signing[arch]
         raw = small(folder['signing-evidence.txt'])
         lines = [line.split('=', 1) for line in raw.decode().splitlines()]
@@ -285,6 +298,8 @@ def check_signing(signing, assets, identity):
             designated_requirement='=designated => anchor = H"' + pin.lower() + '" and identifier "com.ergohaven.entropy"',
             binary_and_bundle_signature='verified', dmg_integrity='verified', readonly_mounted_dmg='verified',
             applications_symlink='verified', temporary_keychain_deleted='yes', search_list_restored='yes')
+        if binary_sha256 is not None:
+            expected.update({f'qualified_{cpu}_sha256': binary_sha256[cpu] for cpu in ARCHES})
         require(details == expected, 'native signing evidence mismatch')
         pairs = [line.split('  ', 1) for line in small(folder['SHA256SUMS']).decode().splitlines()]
         require(all(len(p) == 2 and re.fullmatch('[0-9a-f]{64}', p[0]) for p in pairs), 'malformed signing checksum')
@@ -295,79 +310,126 @@ def check_signing(signing, assets, identity):
                 'native DMG checksum mismatch')
 
 
-def check_assets(assets, tag):
+def check_assets(assets, tag, *, local=False):
     inventory = files(assets)
-    require(len(inventory) == len(SUFFIXES) + 1 and 'SHA256SUMS.txt' in inventory and all('/' not in n for n in inventory),
-            'public asset inventory mismatch')
-    # Reuse the inventory owner, not a second suffix list. This scratch collection
-    # is validation only: promotion always copies the original frozen checksum.
-    with tempfile.TemporaryDirectory(prefix='entropy-inventory-') as tmp:
-        source, output = Path(tmp) / 'source', Path(tmp) / 'verified'
-        source.mkdir()
-        for name, path in inventory.items():
-            if name != 'SHA256SUMS.txt':
-                try:
-                    os.link(path, source / name)
-                except OSError:
-                    shutil.copyfile(path, source / name)
-        names = collect(source, output, tag)
-        require((output / 'SHA256SUMS.txt').read_bytes() == small(inventory['SHA256SUMS.txt']), 'public checksum mismatch')
-    return [dict(name=name, size=inventory[name].stat().st_size, sha256=sha256(inventory[name])) for name in names]
+    expected_names = {f'entropy-{tag}-{suffix}' for suffix in (LOCAL_SUFFIXES if local else SUFFIXES)} | {'SHA256SUMS.txt'}
+    require(set(inventory) == expected_names, 'public asset inventory mismatch')
+    digests = {name: sha256(inventory[name]) for name in sorted(inventory)}
+    expected_sums = ''.join(f'{digest}  {name}\n' for name, digest in digests.items() if name != 'SHA256SUMS.txt')
+    require(expected_sums.encode() == small(inventory['SHA256SUMS.txt']), 'public checksum mismatch')
+    return [dict(name=name, size=inventory[name].stat().st_size, sha256=digest) for name, digest in digests.items()]
 
 
-def validate_candidate(candidate, env=None, expected_run=None):
+def local_gate_assets(gate, tag):
+    if gate == 'windows-x86_64-native':
+        suffixes = ('windows-x86_64.exe',)
+    elif gate == 'linux-x86_64-packages':
+        suffixes = SUFFIXES[:4]
+    elif gate == 'linux-aarch64-packages':
+        suffixes = ARM64_SUFFIXES
+    else:
+        suffixes = ()
+    return {f'entropy-{tag}-{suffix}' for suffix in suffixes}
+
+
+def local_proofs(inventory, identity, assets):
+    expected_names = {gate + suffix for gate in LOCAL_GATES for suffix in ('.json', '.log')}
+    require(set(inventory) == expected_names, 'local qualification proof/log inventory mismatch')
+    binaries = {}
+    for gate in LOCAL_GATES:
+        proof = load_json(small(inventory[gate + '.json']))
+        require(isinstance(proof, dict), 'malformed local qualification proof')
+        names = local_gate_assets(gate, identity['tag'])
+        bound = {name: assets[name] for name in names}
+        expected = dict(schema=1, gate=gate, source_sha=identity['source_sha'], tree=identity['tree'],
+                        exit_code=0, log_sha256=sha256(inventory[gate + '.log']), assets=bound)
+        if gate.startswith('macos-'):
+            digest = proof.get('binary_sha256')
+            require(isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest),
+                    'local qualification executable hash missing')
+            expected['binary_sha256'] = digest
+            binaries[gate.split('-')[1]] = digest
+        require(proof == expected and all(type(proof[k]) is type(v) for k,v in expected.items()),
+                'local qualification proof mismatch')
+    return binaries
+
+
+def local_asset_hashes(folder, tag, public_rows):
+    # Native gates attest the individual files, not a later container format.
+    # Re-check all four original bytes even if an archive and its outer sum agree.
+    archive = folder / f'entropy-{tag}-{ARM64_ARCHIVE}'
+    return {**{a['name']: a['sha256'] for a in public_rows}, **arm64_archive_hashes(archive, tag)}
+
+
+def validate_candidate(candidate, env=None, expected_run=None, *, local=False):
     candidate = Path(candidate)
     inventory = files(candidate)
     require('candidate.json' in inventory, 'missing candidate manifest')
-    identity = context(env)
+    identity = context(env, local=local)
     manifest = load_json(small(inventory['candidate.json']))
-    expected_keys = set(identity) | {'schema', 'run_id', 'run_attempt', 'assets'}
+    expected_keys = set(identity) | {'schema', 'assets'} | ({'evidence'} if local else {'run_id', 'run_attempt'})
     require(isinstance(manifest, dict) and set(manifest) == expected_keys, 'manifest schema mismatch')
-    require(type(manifest['schema']) is int and manifest['schema'] == 1, 'manifest schema mismatch')
+    require(type(manifest['schema']) is int and manifest['schema'] == (2 if local else 1), 'manifest schema mismatch')
     require(all(manifest.get(k) == v for k, v in identity.items()), 'candidate source/tree/version mismatch')
-    require(positive(manifest['run_id']) and positive(manifest['run_attempt']), 'invalid candidate run')
+    if not local:
+        require(positive(manifest['run_id']) and positive(manifest['run_attempt']), 'invalid candidate run')
     if expected_run:
         require(all(manifest.get(k) == v for k,v in expected_run.items()), 'candidate run mismatch')
-    assets = check_assets(candidate / 'assets', identity['tag'])
+    assets = check_assets(candidate / 'assets', identity['tag'], local=local)
     require(manifest['assets'] == assets and all(type(row['size']) is int for row in manifest['assets']), 'manifest asset hash mismatch')
     expected_files = {'candidate.json'} | {'assets/' + a['name'] for a in assets}
-    for profile in PROFILES:
-        name = f'proofs/{profile}.json'
-        expected_files.add(name)
-        require(name in inventory, 'missing full-validation proof')
-        check_proof(inventory[name], profile, manifest)
+    binaries = None
+    if local:
+        qualified = {n.removeprefix('proofs/'): p for n,p in inventory.items() if n.startswith('proofs/')}
+        binaries = local_proofs(qualified, identity, local_asset_hashes(candidate / 'assets', identity['tag'], assets))
+        expected_files.update('proofs/' + n for n in qualified)
+    else:
+        for profile in PROFILES:
+            name = f'proofs/{profile}.json'
+            expected_files.add(name)
+            require(name in inventory, 'missing full-validation proof')
+            check_proof(inventory[name], profile, manifest)
     signing = {}
-    for arch in ARCHES:
+    for arch in ('universal',) if local else ARCHES:
         signing[arch] = {}
         for name in ('signing-evidence.txt', 'SHA256SUMS'):
             key = f'signing/{arch}/{name}'
             expected_files.add(key)
             require(key in inventory, 'missing signing proof')
             signing[arch][name] = inventory[key]
-    require(set(inventory) == expected_files and len(inventory) == CANDIDATE_FILES, 'candidate inventory mismatch')
-    check_signing(signing, candidate / 'assets', identity)
+    require(set(inventory) == expected_files, 'candidate inventory mismatch')
+    check_signing(signing, candidate / 'assets', identity, binaries)
+    if local:
+        evidence = {n: sha256(p) for n, p in inventory.items() if n.startswith(('proofs/', 'signing/'))}
+        require(manifest['evidence'] == evidence, 'manifest evidence hash mismatch')
     return manifest
 
 
-def pack(assets, proofs, signing, output, tag, env=None):
+def pack(assets, proofs, signing, output, tag, env=None, *, local=False):
     env = os.environ if env is None else env
-    manual_context(env)
-    identity = dict(context(env), **run_identity(env))
+    if not local:
+        manual_context(env)
+    source = context(env, local=local)
+    identity = source if local else dict(source, **run_identity(env))
     require(tag == identity['tag'], 'tag/version mismatch')
     output = fresh(output, assets, proofs, signing)
     proof_files, signing_files = files(proofs), files(signing)
     # Artifact download may be nested, but exactly one original artifact path
     # per profile is accepted, with no unrelated inputs.
-    located = {}
-    for profile in PROFILES:
-        suffix = f'ci-proof-{profile}-{identity["run_id"]}-{identity["run_attempt"]}/{profile}.json'
-        matches = [p for n,p in proof_files.items() if n == suffix or n.endswith('/' + suffix)]
-        require(len(matches) == 1, 'missing/duplicate full-validation proof')
-        located[profile] = matches[0]
-        check_proof(matches[0], profile, identity)
-    require(set(located.values()) == set(proof_files.values()), 'unexpected proof input')
+    if local:
+        changelog(tag)
+        located = proof_files
+    else:
+        located = {}
+        for profile in PROFILES:
+            suffix = f'ci-proof-{profile}-{identity["run_id"]}-{identity["run_attempt"]}/{profile}.json'
+            matches = [p for n,p in proof_files.items() if n == suffix or n.endswith('/' + suffix)]
+            require(len(matches) == 1, 'missing/duplicate full-validation proof')
+            located[profile + '.json'] = matches[0]
+            check_proof(matches[0], profile, identity)
+        require(set(located.values()) == set(proof_files.values()), 'unexpected proof input')
     native = {}
-    for arch in ARCHES:
+    for arch in ('universal',) if local else ARCHES:
         native[arch] = {}
         for name in ('signing-evidence.txt', 'SHA256SUMS'):
             suffix = f'release-signing-evidence-{arch}/{name}'
@@ -380,10 +442,12 @@ def pack(assets, proofs, signing, output, tag, env=None):
     with tempfile.TemporaryDirectory(prefix='.candidate-pack-', dir=output.parent) as tmp:
         work = Path(tmp) / 'candidate'
         work.mkdir()
-        names = collect(Path(assets), work / 'assets', tag)
-        check_signing(native, work / 'assets', identity)
-        for profile, path in located.items():
-            target = work / 'proofs' / (profile + '.json')
+        names = collect(Path(assets), work / 'assets', tag, local=local)
+        asset_rows = [dict(name=n, size=(work/'assets'/n).stat().st_size, sha256=sha256(work/'assets'/n)) for n in names]
+        binaries = local_proofs(proof_files, identity, local_asset_hashes(work / 'assets', tag, asset_rows)) if local else None
+        check_signing(native, work / 'assets', identity, binaries)
+        for name, path in located.items():
+            target = work / 'proofs' / name
             target.parent.mkdir(exist_ok=True)
             shutil.copyfile(path, target)
         for arch, group in native.items():
@@ -391,10 +455,11 @@ def pack(assets, proofs, signing, output, tag, env=None):
             folder.mkdir(parents=True)
             for name, path in group.items():
                 shutil.copyfile(path, folder / name)
-        manifest = dict(schema=1, **identity, assets=[dict(name=n, size=(work/'assets'/n).stat().st_size,
-                         sha256=sha256(work/'assets'/n)) for n in names])
+        evidence = ({'evidence': {prefix + '/' + n: sha256(p) for prefix in ('proofs', 'signing')
+                                 for n,p in files(work / prefix).items()}} if local else {})
+        manifest = dict(schema=2 if local else 1, **identity, assets=asset_rows, **evidence)
         json_write(work / 'candidate.json', manifest)
-        validate_candidate(work, env)
+        validate_candidate(work, env, local=local)
         work.rename(output)
     return manifest
 
@@ -678,13 +743,24 @@ def require_latest_forward(api, identity):
     require(number(tag) < number(identity['tag']), 'newer or equivalent Latest already exists; refusing rollback')
 
 
-def publish(candidate, env=None, api=None, output=None):
+def publish(candidate, env=None, api=None, output=None, *, local=False):
     env = os.environ if env is None else env
-    manifest = validate_candidate(candidate, env)
-    identity = context(env)
-    tag_context(env, identity)
+    manifest = validate_candidate(candidate, env, local=local)
+    identity = context(env, local=local)
+    if local:
+        ref = 'refs/tags/' + identity['tag']
+        require(git('rev-parse', ref + '^{commit}') == identity['source_sha'], 'peeled tag commit mismatch')
+        require(git('cat-file', '-t', ref) == 'tag', 'local promotion requires an annotated tag')
+        require(not git('ls-tree', '--name-only', 'HEAD', '--', WORKFLOW),
+                'legacy tag workflow still present in the release commit')
+    else:
+        tag_context(env, identity)
+    if api is None:
+        api = GitHub(env)
     remote_tag(api, identity)
     body = changelog(identity['tag'])
+    provenance = (dict(candidate_origin='local', candidate_manifest_sha256=sha256(Path(candidate) / 'candidate.json'))
+                  if local else dict(candidate_run_id=manifest['run_id']))
     if output is None:
         base = checked_path(env.get('RUNNER_TEMP') or tempfile.gettempdir())
         output = Path(tempfile.mkdtemp(prefix='entropy-publication-', dir=base))
@@ -695,8 +771,8 @@ def publish(candidate, env=None, api=None, output=None):
     def receipt(status, **fields):
         nonlocal sequence
         sequence += 1
-        result = dict(schema=1, status=status, repository=REPOSITORY, tag=manifest['tag'],
-                      source_sha=manifest['source_sha'], candidate_run_id=manifest['run_id'],
+        result = dict(schema=2 if local else 1, status=status, repository=REPOSITORY, tag=manifest['tag'],
+                      source_sha=manifest['source_sha'], **provenance,
                       assets=manifest['assets'], **fields)
         json_write(output / f'{sequence:03d}-{status}.json', result)
         return result
@@ -766,8 +842,8 @@ def publish(candidate, env=None, api=None, output=None):
         raise
 
 
-def stage(candidate, output, env=None):
-    manifest = validate_candidate(candidate, env)
+def stage(candidate, output, env=None, *, local=False):
+    manifest = validate_candidate(candidate, env, local=local)
     output = fresh(output, candidate)
     with tempfile.TemporaryDirectory(prefix='.candidate-stage-', dir=output.parent) as tmp:
         work = Path(tmp) / 'assets'
@@ -785,20 +861,19 @@ def main(argv=None, env=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('plan')
-    packaging = commands.add_parser('pack')
-    for name in ('assets', 'proofs', 'signing', 'output'):
-        packaging.add_argument('--' + name, type=Path, required=True)
-    packaging.add_argument('--tag', required=True)
+    for command in ('pack', 'pack-local'):
+        packaging = commands.add_parser(command)
+        for name in ('assets', 'proofs', 'signing', 'output'):
+            packaging.add_argument('--' + name, type=Path, required=True)
+        packaging.add_argument('--tag', required=True)
     fetching = commands.add_parser('fetch')
     fetching.add_argument('--run-id', type=int, required=True)
     fetching.add_argument('--artifact-id', type=int, required=True)
     fetching.add_argument('--output', type=Path, required=True)
-    staging = commands.add_parser('stage')
-    staging.add_argument('--candidate', type=Path, required=True)
-    staging.add_argument('--output', type=Path, required=True)
-    publishing = commands.add_parser('publish')
-    publishing.add_argument('--candidate', type=Path, required=True)
-    publishing.add_argument('--output', type=Path, help='fresh local publication receipts directory (otherwise RUNNER_TEMP)')
+    for command in ('stage', 'stage-local', 'publish', 'publish-local'):
+        action = commands.add_parser(command)
+        action.add_argument('--candidate', type=Path, required=True)
+        action.add_argument('--output', type=Path, required=command != 'publish')
     args = parser.parse_args(argv)
     try:
         if args.command == 'plan':
@@ -813,18 +888,18 @@ def main(argv=None, env=None):
                     stream.write(lines)
             else:
                 print(lines, end='')
-        elif args.command == 'pack':
-            result = pack(args.assets, args.proofs, args.signing, args.output, args.tag, env)
-            print('frozen candidate verified: ' + result['tag'])
+        elif args.command in ('pack', 'pack-local'):
+            result = pack(args.assets, args.proofs, args.signing, args.output, args.tag, env, local=args.command == 'pack-local')
+            print(f'frozen candidate verified: {result["tag"]}')
         elif args.command == 'fetch':
             result = fetch(args.run_id, args.artifact_id, args.output, env, GitHub(env))
             print('original candidate downloaded and verified: ' + result['tag'])
-        elif args.command == 'stage':
-            result = stage(args.candidate, args.output, env)
+        elif args.command in ('stage', 'stage-local'):
+            result = stage(args.candidate, args.output, env, local=args.command == 'stage-local')
             print('frozen public bytes staged: ' + result['tag'])
         else:
-            validate_candidate(args.candidate, env)
-            result = publish(args.candidate, env, GitHub(env), args.output)
+            local = args.command == 'publish-local'
+            result = publish(args.candidate, env, output=args.output, local=local)
             print(result['status'] + ': ' + result['tag'])
         return 0
     except CandidateError as error:

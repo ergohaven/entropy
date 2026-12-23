@@ -98,10 +98,76 @@ python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 python3 scripts/test_macos_manual_workflow.py
 ```
 
-An explicit release preparation run still qualifies both Linux architectures,
-Windows, and both macOS architectures on GitHub Actions.
+The deployed release workflow still runs qualification on GitHub Actions.
+Use the local path below to qualify its replacement without publishing files
+or changing the deployed workflow.
 
-### Prepare once, promote the same files
+### Qualify a local release candidate
+
+Use a dedicated clean checkout at the same commit on each native build host.
+Set up the usual build dependencies on each host (see the platform sections
+below). Linux package checks also need Docker, Task, Xvfb, D-Bus, and Pillow;
+the Nix checks need a local Nix store with flakes enabled. Use a fresh release
+output directory outside the checkout for each gate. Pass the same full commit
+SHA to all of them:
+
+```sh
+python3 -B scripts/qualify_local_release.py <gate> --source-sha "$SOURCE_SHA" --output "$OUT/<gate>"
+```
+
+Run `linux-x86_64-native`, `linux-x86_64-packages`, and `nix-x86_64` on Linux
+x86_64; `linux-aarch64-packages` and `nix-aarch64` on Linux ARM64;
+`windows-x86_64-native` on Windows with the MSVC Rust toolchain and Git Bash on
+PATH; and `macos-arm64-native` / `macos-x86_64-native` on their respective Macs.
+Each successful gate retains a receipt and its log. The Linux package gates
+and the Windows gate also retain the exact distributable files.
+
+On either native Mac, use the same clean checkout and assemble a private
+`CARGO_TARGET_DIR` with the two qualified executables at
+`aarch64-apple-darwin/release/entropy` and `x86_64-apple-darwin/release/entropy`.
+Use `TARGET=universal` and a private, fresh `RUNNER_TEMP`. Compile `scripts/import_macos_certificate.swift`
+with `swiftc` to `$RUNNER_TEMP/entropy-certificate-import` **before** exposing
+signing credentials. Set `ENTROPY_LOCAL_SIGNING_SHA` to `$SOURCE_SHA`, and
+`ENTROPY_LOCAL_ARM64_SHA256` and `ENTROPY_LOCAL_X86_64_SHA256` to the
+`binary_sha256` values from their respective native receipts. Run
+`bash scripts/sign_macos_release.sh` with the existing release certificate via
+the Mac's approved secret provisioning. Run `bash
+scripts/collect_macos_signing_evidence.sh` without signing credentials.
+The signer checks both input hashes, combines and signs the app once without
+rebuilding, and writes `dist/macos-universal/entropy-$TAG-macos-universal.dmg`.
+The collector mounts that exact DMG read-only and verifies the app and executable
+for both architectures with the existing certificate pin. Do not copy credentials
+into receipts or release outputs. Before publishing, verify installation and
+launch on Intel and Apple Silicon. Entropy 0.7 on macOS can open the release page
+for the first universal upgrade; its direct-download matcher predates Universal 2.
+
+Gather only the `.log`/`.json` pairs under `$OUT/proofs`, the ten original
+input files (four per Linux architecture, one Windows EXE, and one signed Mac
+DMG) under `$OUT/assets`, and
+`signing-evidence.txt` plus `SHA256SUMS` under
+`$OUT/signing/release-signing-evidence-universal`. `pack-local` keeps the four
+Linux x86_64 files separate, but wraps the four unchanged ARM64 packages in
+`entropy-$TAG-linux-arm64.zip`. Each ARM64 member is checked against its native
+receipt. The public set has seven downloads plus `SHA256SUMS.txt`, which
+covers the ZIP as a whole. Freeze and check the candidate offline:
+
+```sh
+python3 -B scripts/release_candidate.py pack-local --tag "$TAG" \
+  --assets "$OUT/assets" --proofs "$OUT/proofs" --signing "$OUT/signing" \
+  --output "$OUT/candidate"
+```
+
+Before retiring the old workflow, verify this complete candidate and exercise
+installation/startup on the native platforms, including the signed macOS
+upgrade. Do not tag or publish during this trial. After the cutover is approved
+and deployed, `publish-local --candidate … --output …` requires an authorized,
+already pushed annotated tag at the candidate commit and rejects a commit that
+still contains the old tag workflow. It uploads the original bytes into a
+draft, verifies them before publishing, then verifies anonymous downloads.
+After that succeeds, use `scripts/update_homebrew.py --tag "$TAG" --publish`
+with the authorized release identity; it checks the actual public DMGs again.
+
+### Deployed GitHub route (until cutover)
 
 Prepare the intended public version and changelog on `main`, then run
 **Actions → Release → Run workflow** on `main` with **prepare_release** enabled

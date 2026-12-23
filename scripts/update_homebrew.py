@@ -29,14 +29,16 @@ def version(tag):
 
 
 def render(tag, hashes):
+    universal = 'universal' in hashes
+    arch = '' if universal else '  arch arm: "arm64", intel: "x86_64"\n\n'
+    digest = (f'  sha256 "{hashes["universal"]}"' if universal else
+              f'  sha256 arm:   "{hashes["arm64"]}",\n         intel: "{hashes["x86_64"]}"')
+    filename_arch = 'universal' if universal else '#{arch}'
     return '''cask "entropy" do
-  arch arm: "arm64", intel: "x86_64"
+%s  version "%s"
+%s
 
-  version "%s"
-  sha256 arm:   "%s",
-         intel: "%s"
-
-  url "https://github.com/ergohaven/entropy/releases/download/v#{version}/entropy-v#{version}-macos-#{arch}.dmg"
+  url "https://github.com/ergohaven/entropy/releases/download/v#{version}/entropy-v#{version}-macos-%s.dmg"
   name "Entropy"
   desc "Configure programmable keyboards and input devices"
   homepage "https://github.com/ergohaven/entropy"
@@ -52,7 +54,7 @@ def render(tag, hashes):
     Quit Entropy before upgrading. Existing layouts and settings are preserved.
   EOS
 end
-''' % (version(tag), hashes['arm64'], hashes['x86_64'])
+''' % (arch, version(tag), digest, filename_arch)
 
 
 def published(api, tag):
@@ -61,8 +63,13 @@ def published(api, tag):
             release.get('draft') is False and release.get('prerelease') is False and
             release.get('published_at') and release.get('author', {}).get('login') == 'kissetfall',
             'tag must be the public stable Latest release owned by kissetfall')
-    names = ['SHA256SUMS.txt'] + [f'entropy-{tag}-macos-{arch}.dmg' for arch in ('arm64', 'x86_64')]
     rows = api.pages(f'{BASE}/releases/{release["id"]}/assets')
+    prefix = f'entropy-{tag}-macos-'
+    universal = prefix + 'universal.dmg'
+    thin = [prefix + f'{arch}.dmg' for arch in ('arm64', 'x86_64')]
+    seen = {row.get('name') for row in rows}
+    require(not (universal in seen and seen.intersection(thin)), 'mixed universal and thin macOS release inventory')
+    names = ['SHA256SUMS.txt'] + ([universal] if universal in seen else thin)
     assets = {}
     for name in names:
         matches = [row for row in rows if row.get('name') == name]
@@ -100,8 +107,8 @@ def verified_cask(api, tag):
                 raise CandidateError('invalid or duplicate release checksum')
             checksums[match[2]] = match[1]
         hashes = {}
-        for arch in ('arm64', 'x86_64'):
-            name = f'entropy-{tag}-macos-{arch}.dmg'
+        for name in assets.keys() - {'SHA256SUMS.txt'}:
+            arch = name.removeprefix(f'entropy-{tag}-macos-').removesuffix('.dmg')
             hashes[arch] = sha256(folder / name)
             require(checksums.get(name) == hashes[arch], 'DMG does not match published SHA256SUMS.txt')
     require(published(api, tag) == identity, 'Latest release or assets changed during verification')
@@ -182,7 +189,7 @@ def main():
             with args.output.open('x', encoding='utf-8') as stream:
                 stream.write(text)
             status = 'rendered locally; no remote writes'
-        print(f'homebrew: {args.tag}: {status}; both public DMGs and checksums verified')
+        print(f'homebrew: {args.tag}: {status}; public macOS images and checksums verified')
         return 0
     except CandidateError as error:
         print(f'homebrew: {error}', file=sys.stderr)

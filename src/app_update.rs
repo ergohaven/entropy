@@ -965,15 +965,20 @@ fn asset_matches_platform(os: &str, arch: &str, name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     match (os, arch) {
         ("linux", "x86_64") => name.ends_with(".appimage") && name.contains("x86_64"),
-        ("linux", "aarch64") => name.ends_with(".appimage") && name.contains("aarch64"),
+        ("linux", "aarch64") => {
+            name.ends_with("-linux-arm64.zip")
+                || (name.ends_with(".appimage") && name.contains("aarch64"))
+        }
         ("windows", "x86_64") => {
             name.ends_with(".exe") && name.contains("windows") && name.contains("x86_64")
         }
         ("macos", "aarch64") => {
-            name.ends_with(".dmg") && name.contains("macos") && name.contains("arm64")
+            name.ends_with("-macos-universal.dmg")
+                || (name.ends_with(".dmg") && name.contains("macos") && name.contains("arm64"))
         }
         ("macos", "x86_64") => {
-            name.ends_with(".dmg") && name.contains("macos") && name.contains("x86_64")
+            name.ends_with("-macos-universal.dmg")
+                || (name.ends_with(".dmg") && name.contains("macos") && name.contains("x86_64"))
         }
         _ => false,
     }
@@ -1261,6 +1266,36 @@ mod tests {
         for tag in ["0.3.21", "v0.3.21-rc.1", "v0.3.21+build.1", "v0.03.21"] {
             assert!(latest_entropy_release_from_api(entropy_release(tag, &[])).is_err());
         }
+    }
+
+    #[test]
+    fn linux_arm64_finds_the_bundle_without_matching_it_on_other_platforms() {
+        let bundle = "entropy-v0.8-linux-arm64.zip";
+        assert!(asset_matches_platform("linux", "aarch64", bundle));
+        assert!(asset_matches_platform(
+            "linux", "aarch64", "entropy-v0.7-aarch64.AppImage"
+        ));
+        for (os, arch) in [("linux", "x86_64"), ("macos", "aarch64"), ("windows", "x86_64")] {
+            assert!(!asset_matches_platform(os, arch, bundle));
+        }
+    }
+
+    #[test]
+    fn both_macs_accept_the_universal_dmg_without_accepting_the_other_legacy_architecture() {
+        for (arch, other) in [("aarch64", "x86_64"), ("x86_64", "arm64")] {
+            assert!(asset_matches_platform(
+                "macos", arch, "entropy-v0.8-macos-universal.dmg"
+            ));
+            assert!(!asset_matches_platform(
+                "macos", arch, &format!("entropy-v0.7-macos-{other}.dmg")
+            ));
+            assert!(!asset_matches_platform(
+                "macos", arch, "entropy-v0.8-macos-universal.app.zip"
+            ));
+        }
+        assert!(!asset_matches_platform(
+            "linux", "x86_64", "entropy-v0.8-macos-universal.dmg"
+        ));
     }
 
     #[test]

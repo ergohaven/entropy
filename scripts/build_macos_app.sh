@@ -67,6 +67,12 @@ validate_binary_arch() {
 
 	local archs
 	archs="$(lipo -archs "$binary")"
+	if [[ "$ARCH" == universal ]]; then
+		[[ "$archs" == 'x86_64 arm64' || "$archs" == 'arm64 x86_64' ]] || {
+			echo "Expected exactly two universal slices, found: $archs" >&2; exit 1;
+		}
+		return
+	fi
 	if [[ " $archs " != *" $ARCH "* || ( -n "$FROM_BINARY" && "$archs" != "$ARCH" ) ]]; then
 		echo "Expected $binary to match architecture '$ARCH', found: $archs" >&2
 		exit 1
@@ -74,7 +80,12 @@ validate_binary_arch() {
 }
 
 TARGET="${TARGET:-}"
-if [[ -n "$TARGET" ]]; then
+if [[ "$TARGET" == universal ]]; then
+	[[ "$REQUIRE_STABLE_SIGNING" == 1 && -n "${ENTROPY_LOCAL_SIGNING_SHA:-}" ]] || exit 1
+	command -v lipo >/dev/null && command -v hdiutil >/dev/null || exit 1
+	BIN="$(target_root)/universal/release/entropy"
+	ARCH=universal
+elif [[ -n "$TARGET" ]]; then
 	BUILD_ARGS=(--release --locked --bin entropy --target "$TARGET")
 	BIN="$(target_root)/$TARGET/release/entropy"
 	ARCH="$(target_arch_label "$TARGET")"
@@ -90,6 +101,10 @@ else
 fi
 
 DIST_DIR="$ROOT/dist/macos"
+if [[ "$ARCH" == universal ]]; then
+	DIST_DIR="$ROOT/dist/macos-universal"
+	[[ ! -e "$DIST_DIR" && ! -L "$DIST_DIR" ]] || exit 1
+fi
 DMG_STAGING="$DIST_DIR/dmg-staging"
 BINARY_STAGE=""
 trap 'rm -rf "$DMG_STAGING"; if [[ -n "$BINARY_STAGE" ]]; then rm -rf "$BINARY_STAGE"; fi' EXIT
@@ -216,6 +231,7 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 mv "$BINARY_STAGE/entropy" "$MACOS_DIR/entropy"
 chmod 755 "$MACOS_DIR/entropy"
+chmod 755 "$APP_PATH" "$CONTENTS_DIR" "$MACOS_DIR" "$RESOURCES_DIR"
 
 ICON_PLIST=""
 if [[ -f "$ROOT/assets/entropy.icns" ]]; then
@@ -259,6 +275,8 @@ cat >"$CONTENTS_DIR/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+chmod 644 "$CONTENTS_DIR/Info.plist"
+if [[ -f "$RESOURCES_DIR/entropy.icns" ]]; then chmod 644 "$RESOURCES_DIR/entropy.icns"; fi
 
 sign_app_bundle
 
@@ -271,6 +289,7 @@ fi
 if command -v hdiutil >/dev/null 2>&1; then
     rm -rf "$DMG_STAGING"
     mkdir -p "$DMG_STAGING"
+    chmod 755 "$DMG_STAGING"
     ditto "$APP_PATH" "$DMG_STAGING/$APP_NAME.app"
     ln -s /Applications "$DMG_STAGING/Applications"
 	create_dmg_with_retries

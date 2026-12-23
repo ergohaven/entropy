@@ -12,6 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
+import update_homebrew
 candidate_spec = importlib.util.spec_from_file_location('release_candidate', ROOT / 'scripts/release_candidate.py')
 assert candidate_spec is not None and candidate_spec.loader is not None
 release_candidate = importlib.util.module_from_spec(candidate_spec)
@@ -23,6 +24,33 @@ spec.loader.exec_module(assets)
 
 
 class ReleasePublication(unittest.TestCase):
+    def test_homebrew_uses_one_verified_universal_image_for_both_macs(self):
+        tag = 'v0.8'
+        name = f'entropy-{tag}-macos-universal.dmg'
+        image = b'fixture universal image'
+        sha = hashlib.sha256(image).hexdigest()
+        url = f'https://github.com/ergohaven/entropy/releases/download/{tag}/{name}'
+        content = {name: image, 'SHA256SUMS.txt': f'{sha}  {name}\n'.encode()}
+        class API:
+            def get(self, _):
+                return dict(id=29, tag_name=tag, draft=False, prerelease=False,
+                            published_at='2026-01-01', author={'login': 'kissetfall'})
+            def pages(self, _):
+                return [dict(id=i, name=n, state='uploaded', size=len(data),
+                    digest='sha256:' + hashlib.sha256(data).hexdigest(), uploader={'login': 'kissetfall'},
+                    browser_download_url=f'https://github.com/ergohaven/entropy/releases/download/{tag}/{n}')
+                    for i,(n,data) in enumerate(content.items(), start=1)]
+            def anonymous(self, source, output, _):
+                output.write_bytes(content[source.rsplit('/',1)[1]])
+        text, (_, inventory) = update_homebrew.verified_cask(API(), tag)
+        self.assertIn(f'  sha256 "{sha}"', text)
+        self.assertIn(url.replace('v0.8', 'v#{version}'), text)
+        self.assertNotIn('  arch ', text)
+        self.assertEqual(set(inventory), set(content))
+        content['SHA256SUMS.txt'] = f'{"0" * 64}  {name}\n'.encode()
+        with self.assertRaisesRegex(ValueError, 'does not match published'):
+            update_homebrew.verified_cask(API(), tag)
+
     def fixture(self, root, tag="v0.7"):
         source = root / "inputs"
         names = [f"entropy-{tag}-{suffix}" for suffix in (
