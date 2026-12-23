@@ -616,8 +616,27 @@ impl EntropyApp {
     }
 
     pub(super) fn application_layout_editor_layer_names(&self) -> Vec<String> {
-        self.application_layout_settings()
-            .and_then(|settings| settings.active_layout())
+        self.application_layout_display_layer_names()
+    }
+
+    fn application_layout_display_layer_names(&self) -> Vec<String> {
+        let profile = self
+            .application_layout_settings()
+            .and_then(|settings| settings.active_layout());
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.deferred_device_load.is_staged()
+            && profile.is_none_or(|layout| layout.id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID)
+            && self.application_layout_target_geometry().is_some_and(|g| g.version() >= 8 && !g.native())
+        {
+            // Show Default names as each read arrives, without saving a partial keymap.
+            if let Some(names) = self
+                .connected_application_layout_device_key()
+                .and_then(|key| self.native_default_layer_names(&key))
+            {
+                return names;
+            }
+        }
+        profile
             .map(|layout| layout.layer_names.clone())
             .unwrap_or_else(crate::application_layouts::default_layer_names)
     }
@@ -976,10 +995,7 @@ impl EntropyApp {
     }
 
     pub(super) fn application_layout_active_layer_names(&self) -> Vec<String> {
-        self.application_layout_settings()
-            .and_then(|settings| settings.active_layout())
-            .map(|layout| layout.layer_names.clone())
-            .unwrap_or_else(crate::application_layouts::default_layer_names)
+        self.application_layout_display_layer_names()
     }
 
     pub(super) fn application_layout_current_key_binding(
