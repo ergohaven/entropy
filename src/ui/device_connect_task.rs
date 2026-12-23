@@ -19,6 +19,18 @@ fn vial_cache_dir() -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn connect_with_optional_rgb_retry<T>(
+    may_reopen: bool,
+    mut attempt: impl FnMut(bool, &mut bool) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut retired_during_rgb = false;
+    match attempt(false, &mut retired_during_rgb) {
+        Err(_) if may_reopen && retired_during_rgb => attempt(true, &mut false),
+        result => result,
+    }
+}
+
 const VIAL_DEFINITION_CACHE_VERSION: u8 = 4;
 const QMK_SETTINGS_CACHE_VERSION: u8 = 8;
 
@@ -813,7 +825,10 @@ impl EntropyApp {
             return;
         }
         let language = self.app_settings.language;
-        let supplied_hid = self.connect_hid.take();
+        let mut supplied_hid = self.connect_hid.take();
+        // A borrowed/export session must never be replaced with a fresh
+        // writable connection. Only the normal GUI connect owns its endpoint.
+        let may_reopen = supplied_hid.is_none() && !self.headless;
 
         std::thread::spawn(move || {
             let progress = |message: &str| -> Result<(), String> {
@@ -823,20 +838,25 @@ impl EntropyApp {
                 let _ = tx.send(ConnectTaskMessage::Progress(message.to_owned()));
                 Ok(())
             };
-            let result = (|| -> Result<ConnectResult, String> {
+            let result = connect_with_optional_rgb_retry(may_reopen, |skip_rgb, retired_during_rgb| {
                 if dev.firmware == FirmwareProtocol::Rynk {
                     return Self::connect_rynk(&dev, language, &progress);
                 }
                 use crate::hid::HidDevice;
 
-                progress("Opening HID device…")?;
+                if skip_rgb {
+                    progress("Reconnecting without RGB settings…")?;
+                    log::info!("Opening a fresh HID session after the optional RGB read retired the previous one");
+                } else {
+                    progress("Opening HID device…")?;
+                }
                 log::info!(
                     "Opening HID device: {} {:04X}:{:04X}",
                     dev.name,
                     dev.vendor_id,
                     dev.product_id
                 );
-                let opened = match supplied_hid {
+                let opened = match supplied_hid.take() {
                     Some(hid) => Ok(hid),
                     None => HidDevice::open_fresh_for(&dev),
                 };
@@ -1426,17 +1446,21 @@ impl EntropyApp {
                     )
                 };
 
-                let rgb_settings = if staged_initial_load {
-                    RgbSettingsState::default()
-                } else if layer_led_settings.supported && layout.lighting_mode.is_none() {
-                    // hpd3-style Ergohaven boards use QMK RGBLight internally only as a
-                    // transport for per-layer LEDs. If the Vial definition does not
-                    // explicitly advertise a standard lighting backend, expose Layer LEDs
-                    // instead of the generic RGB page.
+                // Without a declared lighting backend, the generic RGB loader
+                // has nothing to read (including devices with only Layer LEDs).
+                let rgb_settings = if skip_rgb || staged_initial_load || layout.lighting_mode.is_none() {
                     RgbSettingsState::default()
                 } else {
                     progress("Reading RGB settings…")?;
-                    load_rgb_settings(&dev_conn, &layout)
+                    if !dev_conn.is_transport_available() {
+                        return Err("HID transport retired before the RGB settings read".into());
+                    }
+                    let settings = load_rgb_settings(&dev_conn, &layout);
+                    if !dev_conn.is_transport_available() {
+                        *retired_during_rgb = true;
+                        return Err("HID transport retired during the optional RGB settings read".into());
+                    }
+                    settings
                 };
 
                 let display_settings = if dev.supports_dedicated_display_settings()
@@ -1571,7 +1595,7 @@ impl EntropyApp {
                     &json,
                     rmk_native_capabilities.vial_macro_ext,
                 );
-                let deferred_load = if staged_initial_load {
+                let mut deferred_load = if staged_initial_load {
                     let definition_fingerprint = vial_definition_fingerprint(&json)
                         .map_err(|error| format!("Layout fingerprint failed: {error}"))?;
                     let modules_supported = module_settings.supported;
@@ -1615,6 +1639,14 @@ impl EntropyApp {
                 } else {
                     DeferredDeviceLoadState::complete(layer_count)
                 };
+                if skip_rgb && layout.supports_rgb {
+                    // The editor can use the fresh keymap, but the omitted
+                    // lighting state must not be sold as a complete backup.
+                    deferred_load.set_section_status(
+                        DeferredLoadSection::Rgb,
+                        DeferredLoadStatus::Failed("Failed to read RGB lighting settings".into()),
+                    );
+                }
 
                 let native_rmk_marker = supports_rmk_native_key_actions
                     || supports_rmk_native_combo_output
@@ -1710,7 +1742,7 @@ impl EntropyApp {
                     deferred_load,
                     rynk_read_losses: Vec::new(),
                 })
-            })();
+            });
 
             let result = result.and_then(ConnectResult::require_live_transport);
             let _ = tx.send(ConnectTaskMessage::Done(Box::new(result)));

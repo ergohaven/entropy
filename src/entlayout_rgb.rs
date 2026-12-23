@@ -21,6 +21,15 @@ impl EntropyApp {
     /// Complete-device backups cannot omit known lighting whose physical value
     /// is unknown. Component serializers may still skip it for import planning.
     pub(super) fn entlayout_lighting_complete(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.rgb_settings.loaded
+            && matches!(
+                self.deferred_device_load.section_status(DeferredLoadSection::Rgb),
+                DeferredLoadStatus::Failed(_)
+            )
+        {
+            return false;
+        }
         (!self.rgb_settings.supported || self.rgb_settings.loaded)
             && self.entlayout_unconfirmed_indication_qsids().is_empty()
     }
