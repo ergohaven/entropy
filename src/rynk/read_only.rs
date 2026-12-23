@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use rmk_types_rynk::protocol::rynk::Cmd;
 
+use super::client::GET_FIRMWARE_TARGET_CMD;
+
 #[derive(Clone, Default)]
 pub(crate) struct ReadOnlyRynkSession {
     ledger: Arc<Mutex<ReadOnlyRynkLedger>>,
@@ -102,5 +104,6 @@ pub(crate) fn is_read_cmd(cmd: Cmd) -> bool {
             | Cmd::GetLayoutOption
             | Cmd::GetWriteStatus
             | Cmd::GetApplicationLayoutState
+            | GET_FIRMWARE_TARGET_CMD
     )
 }
