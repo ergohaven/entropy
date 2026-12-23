@@ -368,7 +368,7 @@ impl EntropyApp {
         // Revoke the selected background publisher before the worker reboots
         // its device. Other connected keyboards keep their existing publishers.
         if hid.is_some() {
-            self.clear_connected_keyboard_state("Firmware update in progress");
+            self.clear_connected_keyboard_state("");
             self.selected_device = None;
             self.connect_state = ConnectState::SelectingDevice;
         }
@@ -1763,6 +1763,48 @@ mod tests {
         };
         app.firmware_flash.dialog = Some(dialog);
         (app, recorder, tx, origin)
+    }
+
+    #[test]
+    fn firmware_flash_handoff_keeps_the_device_chooser_neutral() {
+        use egui_kittest::kittest::Queryable;
+        let _config = ScopedTempConfig::new();
+        let (mut app, _, tx, _) = first_rmk_peripheral_in_flight();
+        app.app_settings.language = crate::i18n::Language::English;
+        tx.send(Event::Progress(Stage::Unlocking(vec![(2, 1), (2, 2)])))
+            .unwrap();
+        app.poll_firmware_flash(&egui::Context::default());
+
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 650.0))
+            .with_context_setup(crate::keycode_picker::setup_picker_test_fonts)
+            .build_ui_state(
+                |ui, app: &mut EntropyApp| {
+                    app.draw_device_selection_empty_state(ui, ui.max_rect());
+                    app.draw_firmware_flash(ui.ctx());
+                },
+                app,
+            );
+        harness.run_steps(2);
+        harness.get_by_label("Hold the physical D + F keys to unlock.");
+        harness.get_by_label("Select keyboard");
+        assert!(harness.query_by_label("Could not open device").is_none());
+
+        tx.send(Event::Finished(Ok(Outcome::Verified))).unwrap();
+        harness.state_mut().poll_firmware_flash(&egui::Context::default());
+        harness.run();
+        harness.get_by_label("Close").click();
+        harness.run();
+        assert!(harness.state().firmware_flash.dialog.is_none());
+        harness.get_by_label("Select keyboard");
+
+        let app = harness.state_mut();
+        app.selected_device = Some(0);
+        app.show_connection_failure("Simulated connection failure".into());
+        harness.run();
+        harness.get_by_label("Could not open device");
+        harness.get_by_label("Copy error");
+        assert!(harness.state().status_msg.contains("Simulated connection failure"));
     }
 
     #[test]
