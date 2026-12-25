@@ -1352,9 +1352,10 @@ fn platform_available_apps() -> ApplicationScan {
                 merge_applications(&mut applications, parse_wmctrl_apps(&output));
             }
         }
-        LinuxForegroundBackend::KdeWayland
-        | LinuxForegroundBackend::UnsupportedWayland
-        | LinuxForegroundBackend::Unavailable => {}
+        LinuxForegroundBackend::KdeWayland => {
+            merge_applications(&mut applications, kwin_applications());
+        }
+        LinuxForegroundBackend::UnsupportedWayland | LinuxForegroundBackend::Unavailable => {}
     }
     merge_applications(&mut applications, linux_x11_applications());
     let catalog = linux_installed_apps();
@@ -2101,7 +2102,50 @@ const KWIN_CALL_TIMEOUT: Duration = Duration::from_secs(5);
 // Set while the script runs. Application exit unloads the script through this
 // proxy, on the monitor's own connection.
 #[cfg(target_os = "linux")]
-static KWIN_FOREGROUND_SCRIPT: Mutex<Option<zbus::blocking::Proxy<'static>>> = Mutex::new(None);
+static KWIN_FOREGROUND_SCRIPT: Mutex<Option<KwinScript>> = Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+#[derive(Default, Clone)]
+struct KwinWindows(std::sync::Arc<Mutex<Vec<KwinWindow>>>);
+
+#[cfg(target_os = "linux")]
+struct KwinScript {
+    scripting: zbus::blocking::Proxy<'static>,
+    windows: KwinWindows,
+}
+
+#[cfg(target_os = "linux")]
+fn kwin_applications() -> Vec<DetectedApplication> {
+    let windows = KWIN_FOREGROUND_SCRIPT
+        .lock()
+        .ok()
+        .and_then(|script| script.as_ref().map(|script| script.windows.clone()));
+    windows.map_or_else(Vec::new, |windows| windows.applications())
+}
+
+#[cfg(target_os = "linux")]
+impl KwinWindows {
+    fn applications(&self) -> Vec<DetectedApplication> {
+        let windows = self
+            .0
+            .lock()
+            .map(|windows| windows.clone())
+            .unwrap_or_default();
+        windows
+            .into_iter()
+            .filter_map(|window| {
+                kwin_window_status(
+                    KWIN_FOREGROUND_BACKEND,
+                    "",
+                    &window.resource_class,
+                    window.pid,
+                )
+                .focused()
+                .cloned()
+            })
+            .collect()
+    }
+}
 
 #[cfg(target_os = "linux")]
 fn linux_kde_wayland_status() -> ForegroundStatus {
@@ -2152,60 +2196,86 @@ fn kwin_window_status(backend: &str, title: &str, class: &str, pid: u32) -> Fore
 
 #[cfg(target_os = "linux")]
 struct KwinForegroundReceiver {
+    windows: KwinWindows,
     events: mpsc::Sender<String>,
     kwin: zbus::names::OwnedUniqueName,
 }
 
 #[cfg(target_os = "linux")]
-#[zbus::interface(name = "org.ergohaven.Entropy.KWinForeground1")]
+impl KwinForegroundReceiver {
+    fn check_sender(&self, header: &zbus::message::Header<'_>) -> zbus::fdo::Result<()> {
+        if header.sender().map(|sender| sender.as_str()) != Some(self.kwin.as_str()) {
+            return Err(zbus::fdo::Error::AccessDenied(
+                "Only KWin reports windows".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[zbus::interface(name = "org.ergohaven.Entropy.KWinForeground1", spawn = false)]
 impl KwinForegroundReceiver {
     fn active_window(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
         payload: String,
     ) -> zbus::fdo::Result<()> {
-        // Any client on the session bus can call this method.
-        if header.sender().map(|sender| sender.as_str()) != Some(self.kwin.as_str()) {
-            return Err(zbus::fdo::Error::AccessDenied(
-                "Only KWin reports the focused window".to_owned(),
-            ));
-        }
+        self.check_sender(&header)?;
         let _ = self.events.send(payload);
+        Ok(())
+    }
+
+    fn window_list(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        payload: String,
+    ) -> zbus::fdo::Result<()> {
+        self.check_sender(&header)?;
+        let windows = kwin_payload(&payload)
+            .map_err(|error| zbus::fdo::Error::InvalidArgs(error.to_string()))?;
+        if let Ok(mut current) = self.windows.0.lock() {
+            *current = windows;
+        }
         Ok(())
     }
 }
 
 #[cfg(target_os = "linux")]
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct KwinActiveWindow {
+struct KwinWindow {
+    #[serde(default)]
     caption: String,
     resource_class: String,
     pid: u32,
 }
 
 #[cfg(target_os = "linux")]
-fn kwin_status_from_payload(payload: &str) -> Result<ForegroundStatus, String> {
-    let invalid = |error: serde_json::Error| format!("Invalid KWin focus event: {error}");
+fn kwin_payload<T: serde::de::DeserializeOwned>(payload: &str) -> serde_json::Result<T> {
     // KWin can hand the JSON text over as an escaped string literal.
-    let value = match serde_json::from_str::<serde_json::Value>(payload).map_err(invalid)? {
-        serde_json::Value::String(inner) => serde_json::from_str(&inner).map_err(invalid)?,
-        value => value,
-    };
-    Ok(
-        match serde_json::from_value::<Option<KwinActiveWindow>>(value).map_err(invalid)? {
-            Some(window) => kwin_window_status(
-                KWIN_FOREGROUND_BACKEND,
-                &window.caption,
-                &window.resource_class,
-                window.pid,
-            ),
-            None => ForegroundStatus {
-                backend: KWIN_FOREGROUND_BACKEND.to_owned(),
-                state: ForegroundState::NoFocusedWindow,
-            },
+    match serde_json::from_str::<serde_json::Value>(payload)? {
+        serde_json::Value::String(inner) => serde_json::from_str(&inner),
+        value => serde_json::from_value(value),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn kwin_status_from_payload(payload: &str) -> Result<ForegroundStatus, String> {
+    let window = kwin_payload::<Option<KwinWindow>>(payload)
+        .map_err(|error| format!("Invalid KWin focus event: {error}"))?;
+    Ok(match window {
+        Some(window) => kwin_window_status(
+            KWIN_FOREGROUND_BACKEND,
+            &window.caption,
+            &window.resource_class,
+            window.pid,
+        ),
+        None => ForegroundStatus {
+            backend: KWIN_FOREGROUND_BACKEND.to_owned(),
+            state: ForegroundState::NoFocusedWindow,
         },
-    )
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -2377,11 +2447,16 @@ impl KwinForegroundMonitor {
         .and_then(|bus| bus.call("GetNameOwner", &("org.kde.KWin",)))
         .map_err(|error| format!("KWin is not on the session bus: {error}"))?;
         let (events, received) = mpsc::channel();
+        let windows = KwinWindows::default();
         connection
             .object_server()
             .at(
                 KWIN_FOREGROUND_PATH,
-                KwinForegroundReceiver { events, kwin },
+                KwinForegroundReceiver {
+                    events,
+                    kwin,
+                    windows: windows.clone(),
+                },
             )
             .map_err(|error| format!("Cannot serve the KWin focus receiver: {error}"))?;
         let scripting = kwin_scripting_proxy(&connection)
@@ -2413,7 +2488,10 @@ impl KwinForegroundMonitor {
             return Err("KWin refused the Entropy foreground script".to_owned());
         }
         if let Ok(mut loaded) = KWIN_FOREGROUND_SCRIPT.lock() {
-            *loaded = Some(monitor.scripting.clone());
+            *loaded = Some(KwinScript {
+                scripting: monitor.scripting.clone(),
+                windows,
+            });
         }
         zbus::blocking::Proxy::new(
             &connection,
@@ -2476,7 +2554,7 @@ impl Drop for KwinForegroundMonitor {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn unload_kwin_foreground_script() {
-    let Some(scripting) = KWIN_FOREGROUND_SCRIPT
+    let Some(script_state) = KWIN_FOREGROUND_SCRIPT
         .lock()
         .ok()
         .and_then(|mut loaded| loaded.take())
@@ -2484,7 +2562,7 @@ pub(crate) fn unload_kwin_foreground_script() {
         return;
     };
     let script = kwin_foreground_script_name(std::process::id());
-    unload_kwin_script(&scripting, &script);
+    unload_kwin_script(&script_state.scripting, &script);
     let _ = std::fs::remove_file(kwin_foreground_script_dir().join(format!("{script}.js")));
 }
 
@@ -3450,12 +3528,18 @@ mod tests {
             };
         }
         const window = (caption, resourceClass) => ({
-            caption, resourceClass, pid: 0,
+            caption, resourceClass, pid: 0, normalWindow: true, skipTaskbarChanged: signal(),
             captionChanged: signal(), windowClassChanged: signal(),
         });
         const editor = window("Draft", "org.kde.kate");
         const browser = window("Docs", "firefox");
-        const workspace = { activeWindow: editor, windowActivated: signal() };
+        browser.pid = -1;
+        const panel = { ...window("Panel", "plasmashell"), normalWindow: false };
+        const windows = [editor, browser, panel];
+        const workspace = {
+            activeWindow: editor, windowActivated: signal(), windowList: () => windows.slice(),
+            windowAdded: signal(), windowRemoved: signal(),
+        };
         const focus = (window) => {
             workspace.activeWindow = window;
             workspace.windowActivated.emit(window);
@@ -3488,6 +3572,38 @@ mod tests {
         step("after no window", () => {
             browser.captionChanged.emit();
             browser.windowClassChanged.emit();
+        });
+        step("close", () => {
+            windows.splice(windows.indexOf(browser), 1);
+            workspace.windowRemoved.emit(browser);
+        });
+        step("open", () => {
+            const reopened = window("New tab", "firefox");
+            windows.push(reopened);
+            workspace.windowAdded.emit(reopened);
+        });
+        step("duplicate", () => {
+            const second = window("Another tab", "firefox");
+            windows.push(second);
+            workspace.windowAdded.emit(second);
+            windows.pop();
+            workspace.windowRemoved.emit(second);
+        });
+        step("popup", () => {
+            const popup = { ...window("Menu", "menu"), normalWindow: false };
+            windows.push(popup);
+            workspace.windowAdded.emit(popup);
+            windows.pop();
+            workspace.windowRemoved.emit(popup);
+        });
+        step("hide", () => {
+            editor.skipTaskbar = true;
+            editor.skipTaskbarChanged.emit();
+        });
+        step("dialog", () => {
+            const dialog = { ...window("Settings", "settings"), normalWindow: false, dialog: true };
+            windows.push(dialog);
+            workspace.windowAdded.emit(dialog);
         });
         process.stdout.write(JSON.stringify(steps));
     "#;
@@ -3527,11 +3643,12 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         let steps: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        let reports = |step: &str| -> Vec<serde_json::Value> {
+        let reports_for = |step: &str, method: &str| -> Vec<serde_json::Value> {
             steps[step]
                 .as_array()
                 .unwrap()
                 .iter()
+                .filter(|call| call[3] == method)
                 .map(|call| {
                     let call: Vec<&str> = call
                         .as_array()
@@ -3545,13 +3662,41 @@ mod tests {
                             ":1.42",
                             KWIN_FOREGROUND_PATH,
                             KWIN_FOREGROUND_INTERFACE,
-                            "ActiveWindow"
+                            method
                         ]
                     );
                     serde_json::from_str(call[4]).unwrap()
                 })
                 .collect()
         };
+        let reports = |step| reports_for(step, "ActiveWindow");
+        let lists = |step| reports_for(step, "WindowList");
+        let classes = |step| {
+            let snapshots = lists(step);
+            snapshots
+                .last()
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    assert!(entry.get("caption").is_none());
+                    entry["resourceClass"].as_str().unwrap().to_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(classes("load"), ["org.kde.kate", "firefox"]);
+        assert_eq!(classes("unfocused"), ["old", "firefox"]);
+        assert_eq!(classes("close"), ["old"]);
+        assert_eq!(classes("open"), ["old", "firefox"]);
+        assert_eq!(classes("hide"), ["firefox"]);
+        assert_eq!(lists("load")[0][1]["pid"], 0);
+        assert!(lists("popup").is_empty());
+        assert!(lists("duplicate").is_empty());
+        assert_eq!(classes("dialog"), ["firefox", "settings"]);
+        assert!(lists("after no window").is_empty());
+        assert!(lists("caption").is_empty());
+        assert!(lists("focus").is_empty());
         let window = |caption: &str, class: &str| serde_json::json!({ "caption": caption, "resourceClass": class, "pid": 0 });
 
         assert_eq!(reports("load"), [window("Draft", "org.kde.kate")]);
@@ -3589,6 +3734,7 @@ mod tests {
     fn kwin_receiver_accepts_only_the_kwin_connection() {
         let (events, received) = mpsc::channel();
         let receiver = KwinForegroundReceiver {
+            windows: KwinWindows::default(),
             events,
             kwin: zbus::names::OwnedUniqueName::try_from(":1.10").unwrap(),
         };
@@ -3612,6 +3758,23 @@ mod tests {
             .active_window(kwin.header(), "null".to_owned())
             .unwrap();
         assert_eq!(received.try_recv().unwrap(), "null");
+
+        let list = r#"[{"resourceClass":"firefox","pid":0},{"resourceClass":"entropy","pid":0}]"#;
+        assert!(receiver.window_list(other.header(), list.into()).is_err());
+        assert!(receiver.windows.applications().is_empty());
+        receiver.window_list(kwin.header(), list.into()).unwrap();
+        receiver
+            .active_window(
+                kwin.header(),
+                r#"{"resourceClass":"entropy","pid":0,"caption":"Entropy"}"#.into(),
+            )
+            .unwrap();
+        let choices = running_application_choices(&receiver.windows.applications());
+        assert_eq!(choices.len(), 2);
+        assert!(choices.iter().any(|app| app.executable == "firefox"));
+        receiver.window_list(kwin.header(), "[]".into()).unwrap();
+        assert!(receiver.windows.applications().is_empty());
+        assert_eq!(received.try_iter().count(), 1);
     }
 
     #[test]
@@ -3680,7 +3843,10 @@ mod tests {
         assert_eq!(next_call(), call("isScriptLoaded", false));
 
         // Application exit only sends the unload request.
-        *KWIN_FOREGROUND_SCRIPT.lock().unwrap() = Some(monitor.scripting.clone());
+        *KWIN_FOREGROUND_SCRIPT.lock().unwrap() = Some(KwinScript {
+            scripting: monitor.scripting.clone(),
+            windows: KwinWindows::default(),
+        });
         let started = Instant::now();
         unload_kwin_foreground_script();
         assert!(started.elapsed() < timeout, "{:?}", started.elapsed());
