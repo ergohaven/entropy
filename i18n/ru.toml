@@ -683,6 +683,7 @@ failed_to_restore = "не удалось полностью восстанови
 light = "Светлая"
 dark = "Тёмная"
 light_light = "☀ Светлая"
+system_theme = "Системная"
 dark_dark = "🌙 Тёмная"
 unlock_unlock_keyboard = "Разблокировать устройство"
 unlock_keyboard = "Разблокировать устройство"

@@ -683,6 +683,7 @@ failed_to_restore = "failed to fully restore settings after the import error ({e
 light = "Light"
 dark = "Dark"
 light_light = "☀ Light"
+system_theme = "System"
 dark_dark = "🌙 Dark"
 unlock_unlock_keyboard = "Unlock device"
 unlock_keyboard = "Unlock Device"

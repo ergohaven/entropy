@@ -937,7 +937,13 @@ impl EntropyApp {
                     );
                     crate::ui_style::allocate_ui_at_rect(ui, theme_rect, |ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            draw_theme_selector_labels(ui, lang, &mut sticky_dark_mode, true);
+                            use egui::ThemePreference::{Dark, Light};
+                            let selected = if sticky_dark_mode { Dark } else { Light };
+                            if let Some(choice) = draw_theme_selector_labels(
+                                ui, lang, selected, sticky_dark_mode, &[Dark, Light],
+                            ) {
+                                sticky_dark_mode = choice == Dark;
+                            }
                         });
                     });
 

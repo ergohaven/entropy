@@ -81,47 +81,71 @@ pub(crate) fn app_inactive_entry_text(dark: bool) -> Color32 {
     }
 }
 
+impl AppSettings {
+    pub(crate) fn theme_preference(&self) -> egui::ThemePreference {
+        if self.follow_system_theme {
+            egui::ThemePreference::System
+        } else if self.dark_mode {
+            egui::ThemePreference::Dark
+        } else {
+            egui::ThemePreference::Light
+        }
+    }
+
+    pub(crate) fn set_theme_preference(&mut self, preference: egui::ThemePreference) {
+        self.follow_system_theme = preference == egui::ThemePreference::System;
+        if !self.follow_system_theme {
+            self.dark_mode = preference == egui::ThemePreference::Dark;
+        }
+    }
+}
+
 pub(crate) fn draw_theme_selector_labels(
     ui: &mut egui::Ui,
     lang: crate::i18n::Language,
-    dark_mode: &mut bool,
-    dark_first: bool,
-) {
+    selected: egui::ThemePreference,
+    dark: bool,
+    choices: &[egui::ThemePreference],
+) -> Option<egui::ThemePreference> {
+    use egui::ThemePreference::{Dark, Light, System};
     ui.horizontal(|ui| {
-        let active = app_accent();
-        let inactive = app_muted_text(*dark_mode);
-        let mut theme_label = |ui: &mut egui::Ui, is_dark: bool| {
-            let key = if is_dark {
-                "app_chrome.dark_dark"
-            } else {
-                "app_chrome.light_light"
+        let inactive = app_muted_text(dark);
+        let mut clicked = None;
+        for (index, &choice) in choices.iter().enumerate() {
+            if index > 0 {
+                ui.add(
+                    egui::Label::new(RichText::new("|").size(12.0).color(inactive))
+                        .selectable(false),
+                );
+            }
+            let key = match choice {
+                Light => "app_chrome.light_light",
+                Dark => "app_chrome.dark_dark",
+                System => "app_chrome.system_theme",
             };
-            let selected = *dark_mode == is_dark;
+            let color = if choice == selected {
+                app_accent()
+            } else {
+                inactive
+            };
             let resp = ui.add(
                 egui::Label::new(
                     RichText::new(crate::i18n::tr_catalog(lang, key))
                         .size(12.0)
-                        .color(if selected { active } else { inactive }),
+                        .color(color),
                 )
                 .selectable(false)
                 .sense(egui::Sense::click()),
             );
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if choice != selected
+                && resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            {
+                clicked = Some(choice);
             }
-            if resp.clicked() {
-                *dark_mode = is_dark;
-            }
-        };
-
-        let (first, second) = if dark_first {
-            (true, false)
-        } else {
-            (false, true)
-        };
-
-        theme_label(ui, first);
-        ui.add(egui::Label::new(RichText::new("|").size(12.0).color(inactive)).selectable(false));
-        theme_label(ui, second);
-    });
+        }
+        clicked
+    })
+    .inner
 }

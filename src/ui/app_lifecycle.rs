@@ -23,11 +23,11 @@ fn periodic_device_scan_interval_secs(
 }
 
 fn theme_application_required(
-    last_applied_theme: Option<(bool, AppAccentColor)>,
-    dark_mode: bool,
+    last_applied_theme: Option<(egui::ThemePreference, AppAccentColor)>,
+    preference: egui::ThemePreference,
     accent_color: AppAccentColor,
 ) -> bool {
-    last_applied_theme != Some((dark_mode, accent_color))
+    last_applied_theme != Some((preference, accent_color))
 }
 
 #[cfg(test)]
@@ -2277,25 +2277,106 @@ mod tests {
     }
 
     #[test]
+    fn system_theme_tracks_live_changes_and_respects_manual_override() {
+        use egui::SystemTheme as Window;
+        use egui::Theme::{Dark, Light};
+        let mut app = EntropyApp::new_inert_for_test();
+        let ctx = egui::Context::default();
+        app.app_settings.sticky_layout_dark_mode = true;
+        app.apply_app_theme(&ctx);
+        let render = |app: &mut EntropyApp, system_theme, expected, command| {
+            let input = egui::RawInput {
+                system_theme,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |root_ui| {
+                app.apply_root_theme(root_ui);
+                assert_eq!(app.dark_mode, expected);
+                assert_eq!(root_ui.visuals(), &app_visuals(expected));
+                assert_eq!(ctx.global_style().visuals, app_visuals(expected));
+                assert_eq!(
+                    ctx.options(|o| o.theme_preference),
+                    app.app_settings.theme_preference()
+                );
+            });
+            // No renderer consumes these texture updates in this test.
+            output.textures_delta.clear();
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            let sent = commands.iter().find_map(|cmd| match cmd {
+                egui::ViewportCommand::SetTheme(theme) => Some(*theme),
+                _ => None,
+            });
+            assert_eq!(sent, command);
+        };
+        render(&mut app, None, false, Some(Window::SystemDefault));
+        render(&mut app, Some(Dark), true, None);
+        render(&mut app, Some(Light), false, None);
+        app.app_settings
+            .set_theme_preference(egui::ThemePreference::Light);
+        render(&mut app, Some(Light), false, Some(Window::Light));
+        render(&mut app, Some(Dark), false, None);
+        app.app_settings.accent_color = AppAccentColor::Blue;
+        render(&mut app, Some(Dark), false, None);
+        app.app_settings
+            .set_theme_preference(egui::ThemePreference::Dark);
+        render(&mut app, Some(Light), true, Some(Window::Dark));
+        app.app_settings
+            .set_theme_preference(egui::ThemePreference::System);
+        render(&mut app, Some(Dark), true, Some(Window::SystemDefault));
+        render(&mut app, Some(Light), false, None);
+        app.app_settings
+            .set_theme_preference(egui::ThemePreference::Dark);
+        render(&mut app, None, true, Some(Window::Dark));
+        app.app_settings
+            .set_theme_preference(egui::ThemePreference::System);
+        render(&mut app, None, false, Some(Window::SystemDefault));
+        render(&mut app, Some(Dark), true, None);
+        assert!(app.app_settings.sticky_layout_dark_mode);
+    }
+
+    #[test]
+    fn legacy_light_theme_starts_light_on_a_dark_system() {
+        let mut app = EntropyApp::new_inert_for_test();
+        app.app_settings = serde_json::from_str(r#"{"dark_mode":false}"#).unwrap();
+        let ctx = egui::Context::default();
+        app.apply_app_theme(&ctx);
+        let input = egui::RawInput {
+            system_theme: Some(egui::Theme::Dark),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            app.apply_root_theme(ui);
+            assert!(!app.dark_mode);
+            assert_eq!(ui.visuals(), &app_visuals(false));
+        });
+        output.textures_delta.clear();
+        assert!(output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::ViewportCommand::SetTheme(egui::SystemTheme::Light))));
+    }
+
+    #[test]
     fn theme_is_applied_only_initially_and_after_changes() {
+        use egui::ThemePreference::{Light, System};
         assert!(theme_application_required(
             None,
-            false,
+            Light,
             AppAccentColor::Rose
         ));
         assert!(!theme_application_required(
-            Some((false, AppAccentColor::Rose)),
-            false,
+            Some((Light, AppAccentColor::Rose)),
+            Light,
             AppAccentColor::Rose
         ));
         assert!(theme_application_required(
-            Some((false, AppAccentColor::Rose)),
-            true,
+            Some((Light, AppAccentColor::Rose)),
+            System,
             AppAccentColor::Rose
         ));
         assert!(theme_application_required(
-            Some((false, AppAccentColor::Rose)),
-            false,
+            Some((Light, AppAccentColor::Rose)),
+            Light,
             AppAccentColor::Blue
         ));
     }
@@ -2424,6 +2505,31 @@ mod tests {
     }
 }
 
+impl EntropyApp {
+    fn apply_root_theme(&mut self, root_ui: &mut egui::Ui) {
+        if self.apply_app_theme(root_ui.ctx()) {
+            // The root UI captured its style before this pass applied a manual choice.
+            root_ui.set_style(root_ui.ctx().global_style());
+        }
+    }
+
+    pub(crate) fn apply_app_theme(&mut self, ctx: &egui::Context) -> bool {
+        let preference = self.app_settings.theme_preference();
+        let accent_color = self.app_settings.accent_color;
+        let changed = theme_application_required(self.last_applied_theme, preference, accent_color);
+        if changed {
+            ctx.options_mut(|options| options.fallback_theme = egui::Theme::Light);
+            // Passing a resolved Light/Dark here would pin the native window in System mode.
+            ctx.set_theme(preference);
+            ctx.set_visuals_of(egui::Theme::Light, app_visuals(false));
+            ctx.set_visuals_of(egui::Theme::Dark, app_visuals(true));
+            self.last_applied_theme = Some((preference, accent_color));
+        }
+        self.dark_mode = ctx.theme() == egui::Theme::Dark;
+        changed
+    }
+}
+
 impl eframe::App for EntropyApp {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         app_panel_fill(visuals.dark_mode).to_normalized_gamma_f32()
@@ -2439,7 +2545,10 @@ impl eframe::App for EntropyApp {
         self.flush_pending_tap_hold_numeric_writes();
         self.flush_pending_text_expander_settings();
         self.flush_typing_trainer_symbol_stats();
-        self.app_settings.dark_mode = self.dark_mode;
+        if self.app_settings.follow_system_theme {
+            // Older releases only read dark_mode. Keep their last visible palette.
+            self.app_settings.dark_mode = self.dark_mode;
+        }
         save_app_settings(&self.app_settings);
         #[cfg(target_os = "linux")]
         crate::app_discovery::unload_kwin_foreground_script();
@@ -2492,6 +2601,7 @@ impl eframe::App for EntropyApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx_owned = root_ui.ctx().clone();
         let ctx = &ctx_owned;
+        self.apply_root_theme(root_ui);
         self.apply_ui_scale(ctx);
         self.handle_ui_scale_shortcuts(ctx);
         self.remember_main_window_size(ctx);
@@ -2526,12 +2636,6 @@ impl eframe::App for EntropyApp {
 
         #[cfg(not(target_arch = "wasm32"))]
         self.flush_pending_middle_click_assignments(ctx);
-
-        let accent_color = self.app_settings.accent_color;
-        if theme_application_required(self.last_applied_theme, self.dark_mode, accent_color) {
-            ctx.set_visuals(app_visuals(self.dark_mode));
-            self.last_applied_theme = Some((self.dark_mode, accent_color));
-        }
 
         // Deliver results from any background file dialog (import/export pickers
         // run off the UI thread so the portal round-trip never freezes egui).
@@ -2858,15 +2962,16 @@ impl eframe::App for EntropyApp {
                     if chrome_opacity <= 0.96 {
                         ui.disable();
                     }
-                    let previous_dark_mode = self.dark_mode;
-                    draw_theme_selector_labels(
+                    use egui::ThemePreference::{Dark, Light, System};
+                    if let Some(choice) = draw_theme_selector_labels(
                         ui,
                         self.app_settings.language,
-                        &mut self.dark_mode,
-                        false,
-                    );
-                    if self.dark_mode != previous_dark_mode {
-                        self.app_settings.dark_mode = self.dark_mode;
+                        self.app_settings.theme_preference(),
+                        self.dark_mode,
+                        &[Light, Dark, System],
+                    ) {
+                        self.app_settings.set_theme_preference(choice);
+                        ctx.request_repaint();
                         save_app_settings(&self.app_settings);
                     }
                 });

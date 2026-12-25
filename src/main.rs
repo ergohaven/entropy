@@ -541,6 +541,8 @@ fn main() -> eframe::Result<()> {
                 .unwrap_or_else(|| EntropyApp::new(cc).with_startup_device(launch_device.clone()));
             #[cfg(not(target_os = "windows"))]
             let app = EntropyApp::new(cc).with_startup_device(launch_device.clone());
+            let mut app = app;
+            app.apply_app_theme(&cc.egui_ctx);
             cc.egui_ctx.set_zoom_factor(app.app_settings.ui_scale);
             #[cfg(target_os = "windows")]
             let app = if launch_minimized {

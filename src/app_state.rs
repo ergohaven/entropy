@@ -131,6 +131,9 @@ pub(crate) struct AppSettings {
     pub(crate) window_size: Option<[f32; 2]>,
     #[serde(default)]
     pub(crate) dark_mode: bool,
+    // Existing profiles keep their manual choice. Only fresh installs follow the OS.
+    #[serde(default)]
+    pub(crate) follow_system_theme: bool,
     #[serde(default = "crate::i18n::default_language")]
     pub(crate) language: crate::i18n::Language,
     #[serde(default = "default_encoder_hover_enlarge")]
@@ -306,6 +309,7 @@ impl Default for AppSettings {
             sticky_layout_window_size: None,
             window_size: None,
             dark_mode: false,
+            follow_system_theme: true,
             language: crate::i18n::default_language(),
             encoder_hover_enlarge: default_encoder_hover_enlarge(),
             show_made_by_signature: default_show_made_by_signature(),
@@ -364,8 +368,19 @@ mod app_settings_tests {
     }
 
     #[test]
-    fn app_settings_default_dark_mode_is_light() {
-        assert!(!AppSettings::default().dark_mode);
+    fn system_theme_defaults_and_legacy_preferences() {
+        let settings = AppSettings::default();
+        let saved = serde_json::to_string(&settings).unwrap();
+        let restored: AppSettings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.theme_preference(), egui::ThemePreference::System);
+        for (json, expected) in [
+            ("{}", egui::ThemePreference::Light),
+            (r#"{"dark_mode":false}"#, egui::ThemePreference::Light),
+            (r#"{"dark_mode":true}"#, egui::ThemePreference::Dark),
+        ] {
+            let legacy: AppSettings = serde_json::from_str(json).unwrap();
+            assert_eq!(legacy.theme_preference(), expected);
+        }
     }
 
     #[test]
@@ -6120,7 +6135,7 @@ pub struct EntropyApp {
     /// Stack of layers to return to on right-click (last = most recent)
     pub(crate) jump_back_stack: Vec<usize>,
     pub(crate) dark_mode: bool,
-    pub(crate) last_applied_theme: Option<(bool, AppAccentColor)>,
+    pub(crate) last_applied_theme: Option<(egui::ThemePreference, AppAccentColor)>,
     pub(crate) native_time_offset: f64,
     pub(crate) app_settings: AppSettings,
     /// Monotonic app clock, independent of painted egui input time. The
