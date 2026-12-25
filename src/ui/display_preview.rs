@@ -7,6 +7,59 @@ const DISPLAY_DIAGONAL_INCHES: f32 = 1.69;
 const DISPLAY_CORNER_RADIUS_MM: f32 = 3.0;
 const MILLIMETERS_PER_INCH: f32 = 25.4;
 
+// Matches QMK's split_display_palette.h. An unset preset selects the board default.
+#[derive(Clone, Copy)]
+struct SplitDisplayPalette {
+    background: Color32,
+    accent: Color32,
+    text: Color32,
+    secondary: Color32,
+    subdued: Color32,
+    muted: Color32,
+}
+
+fn split_display_palette(id: u16, phenom: bool) -> SplitDisplayPalette {
+    let colors = match id {
+        2 => [0x101824, 0x88BCF2, 0xEBF3FD, 0xA9BDD2, 0x748DA7, 0x9AABC0],
+        3 => [0x171A1D, 0xB9C4CF, 0xF0F2F4, 0xB1BAC3, 0x828D99, 0xA3ADB7],
+        0 if phenom => return split_display_palette(2, false),
+        _ => [0x070705, 0xF2DB95, 0xFFF8E7, 0xC1C1C0, 0x837F76, 0x929291],
+    };
+    let [background, accent, text, secondary, subdued, muted] = colors.map(|rgb: u32| {
+        Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+    });
+    SplitDisplayPalette { background, accent, text, secondary, subdued, muted }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SplitPreviewAppearance<'a> {
+    palette: SplitDisplayPalette,
+    profile: &'a str,
+    phenom: bool,
+}
+
+impl<'a> SplitPreviewAppearance<'a> {
+    pub(super) fn new(id: u16, phenom: bool, profile: &'a str) -> Self {
+        Self { palette: split_display_palette(id, phenom), profile, phenom }
+    }
+}
+
+#[cfg(test)]
+fn default_split_preview() -> SplitPreviewAppearance<'static> {
+    SplitPreviewAppearance::new(0, false, "Default")
+}
+
+impl EntropyApp {
+    pub(super) fn split_display_preview_profile(&self) -> String {
+        self.application_layout_settings()
+            .and_then(|settings| settings.active_layout())
+            .map(|layout| layout.name.trim())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Default")
+            .to_owned()
+    }
+}
+
 // 0 = default, 1 = after idle timeout, 2 = key press.
 fn sm62_preview_mode(settings: &[u8], scene: u8) -> u8 {
     if scene == 2 && (settings[3] != 0 || settings[0] == 3) {
@@ -29,6 +82,7 @@ include!("sm62_clock_preview.rs");
 include!("sm62_player_preview.rs");
 
 fn paint_sm62_screen(
+    appearance: SplitPreviewAppearance<'_>,
     ui: &egui::Ui,
     screen: egui::Rect,
     settings: &[u8],
@@ -43,8 +97,8 @@ fn paint_sm62_screen(
     let painter = ui.painter();
     let scale = screen.width() / DISPLAY_WIDTH;
     let at = |x: f32, y: f32| screen.min + egui::vec2(x * scale, y * scale);
-    let muted = Color32::from_rgb(131, 127, 118);
-    painter.rect_filled(screen, display_corner_radius(screen.width()), Color32::from_rgb(7, 7, 5));
+    let muted = appearance.palette.subdued;
+    painter.rect_filled(screen, display_corner_radius(screen.width()), appearance.palette.background);
     let mode = sm62_preview_mode(settings, scene);
     let orbit = sm62_orbit_update(ui, side, mode == 2 && !screens_off && ui.is_rect_visible(screen), settings[0] == 2, screens_off || !ui.is_rect_visible(screen));
     if screens_off { painter.rect_filled(screen, display_corner_radius(screen.width()), Color32::BLACK); return; }
@@ -62,7 +116,7 @@ fn paint_sm62_screen(
         return;
     }
     if mode == 3 {
-        paint_sm62_keymap(ui, screen, settings[4] != 0, scene == 2, side);
+        paint_sm62_keymap(appearance.palette, ui, screen, settings[4] != 0, scene == 2, side);
         return;
     }
     if stars_enabled {
@@ -74,13 +128,13 @@ fn paint_sm62_screen(
     }
     }
     if mode == 1 {
-        paint_sm62_player(ui, screen, language);
+        paint_sm62_player(appearance, ui, screen, language);
         return;
     }
-    paint_sm62_layer_header(ui, screen);
+    paint_sm62_layer_header(appearance, ui, screen);
     if clock_live {
         paint_sm62_clock_time(
-            ui,
+            appearance, ui,
             screen,
             &chrono::Local::now().format("%H:%M").to_string(),
         );
@@ -88,7 +142,7 @@ fn paint_sm62_screen(
             use chrono::Datelike;
             let now = chrono::Local::now();
             paint_sm62_date(
-                ui,
+                appearance, ui,
                 screen,
                 &format!("{:02}.{:02}.{:04}", now.day(), now.month(), now.year()),
             );
@@ -96,12 +150,13 @@ fn paint_sm62_screen(
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(30));
     } else {
-        paint_sm62_clock_fallback(ui, screen);
+        paint_sm62_clock_fallback(appearance, ui, screen);
     }
-    paint_sm62_language(ui, screen, language);
+    paint_sm62_language(appearance, ui, screen, language);
 }
 
 pub(super) fn draw_sm62_preview(
+    appearance: SplitPreviewAppearance<'_>,
     ui: &mut egui::Ui,
     settings: &[u8],
     scene: u8,
@@ -123,14 +178,14 @@ pub(super) fn draw_sm62_preview(
         if screens_off {
             Color32::BLACK
         } else {
-            Color32::from_rgb(7, 7, 5)
+            appearance.palette.background
         },
         Stroke::new(1.0_f32, Color32::from_gray(75)),
         egui::StrokeKind::Inside,
     );
     let screen = egui::Rect::from_center_size(outer.center(), size);
     paint_sm62_screen(
-        ui,
+        appearance, ui,
         screen,
         settings,
         scene,
@@ -1657,7 +1712,7 @@ mod tests {
         let mut fonts=egui::FontDefinitions::default();
         fonts.families.insert(egui::FontFamily::Name("display_preview".into()),fonts.families[&egui::FontFamily::Proportional].clone()); ctx.set_fonts(fonts);
         let output=crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput::default(),|ctx| {ctx.root_ui(|ui| egui::CentralPanel::default().show(ui,|ui| {
-            super::draw_sm62_preview(ui,&[0,0,20,1,1],0,false,245.0,0,None,false,false,false);
+            super::draw_sm62_preview(super::default_split_preview(), ui,&[0,0,20,1,1],0,false,245.0,0,None,false,false,false);
         }));}));
         let meshes:Vec<_>=output.shapes.iter().filter_map(|s| if let egui::Shape::Mesh(m)=&s.shape {Some(m)} else {None}).collect();
         assert_eq!(meshes.len(),16,"11 actual Zen header glyphs plus original S M : 6 2, never SVG, local time or fabricated date");
@@ -1665,10 +1720,10 @@ mod tests {
             "the clock header must also use actual C bitmaps");
         let outer=output.shapes.iter().find_map(|s| if let egui::Shape::Rect(r)=&s.shape { (r.stroke.color==egui::Color32::from_gray(75)).then_some(r.rect) } else {None}).unwrap();
         let screen=outer.shrink(7.0); let scale=screen.width()/240.0;
-        // Shared Regular20 LAYER and Medium20 MAIN retain actual firmware bounds.
+        // Shared Regular20 profile and Medium20 MAIN retain actual firmware bounds.
         assert_eq!(
             meshes[0].calc_bounds(),
-            screen_rect(screen, 75.0, 20.0, 10.0, 14.0)
+            screen_rect(screen, 89.0, 20.0, 12.0, 14.0)
         );
         assert_eq!(
             meshes[7].calc_bounds(),
@@ -1710,7 +1765,7 @@ mod tests {
             let mut fonts=egui::FontDefinitions::default();
             fonts.families.insert(egui::FontFamily::Name("display_preview".into()),fonts.families[&egui::FontFamily::Proportional].clone()); ctx.set_fonts(fonts);
             let output=crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput::default(),|ctx| {ctx.root_ui(|ui| egui::CentralPanel::default().show(ui,|ui| {
-                super::draw_sm62_preview(ui,&settings,scene,false,245.0,0,None,false,off,false);
+                super::draw_sm62_preview(super::default_split_preview(), ui,&settings,scene,false,245.0,0,None,false,off,false);
             }));}));
             let rects:Vec<_>=output.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r)=&s.shape {Some(r)} else {None}).collect();
             let outer=rects.iter().find(|r| r.stroke.color==egui::Color32::from_gray(75)).unwrap();
@@ -1730,7 +1785,7 @@ mod tests {
         let ctx=egui::Context::default();
         let output=crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput::default(),|ctx| {
             ctx.root_ui(|ui| egui::CentralPanel::default().show(ui,|ui| {
-                super::draw_sm62_preview(ui,&[2,1,20,1,1],0,true,245.0,0,None,true,false,false);
+                super::draw_sm62_preview(super::default_split_preview(), ui,&[2,1,20,1,1],0,true,245.0,0,None,true,false,false);
             }));
         }));
         assert!(output.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.brush.is_some() && r.corner_radius.nw>0)),"ship image must be a rounded textured panel, not an unclipped rectangular mesh");
@@ -1863,7 +1918,7 @@ mod tests {
         ctx.set_fonts(fonts);
         let output = crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput::default(), |ctx| {
             ctx.root_ui(|ui| egui::CentralPanel::default().show(ui, |ui| {
-                paint_sm62_screen(ui, egui::Rect::from_min_size(egui::Pos2::ZERO,
+                paint_sm62_screen(default_split_preview(), ui, egui::Rect::from_min_size(egui::Pos2::ZERO,
                     egui::vec2(240.0, 280.0)), &[3, 0, 20, 1, 1], 2, false, 0, Some("RU"), true, false,true);
             }));
         }));
@@ -1900,7 +1955,7 @@ mod tests {
         ctx.set_fonts(fonts);
         let output = crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput::default(), |ctx| {
             ctx.root_ui(|ui| egui::CentralPanel::default().show(ui, |ui| {
-                paint_sm62_screen(ui, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0,280.0)), &[0,0,20,1,1],0,true,0,None,true,false,true);
+                paint_sm62_screen(default_split_preview(), ui, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0,280.0)), &[0,0,20,1,1],0,true,0,None,true,false,true);
             }));
         }));
         let images = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Mesh(_))).count();
@@ -1921,7 +1976,7 @@ mod tests {
         ctx.set_fonts(fonts);
         let output = crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput::default(), |ctx| {
             ctx.root_ui(|ui| egui::CentralPanel::default().show(ui, |ui| {
-                paint_sm62_screen(ui, egui::Rect::from_min_size(egui::Pos2::ZERO,
+                paint_sm62_screen(default_split_preview(), ui, egui::Rect::from_min_size(egui::Pos2::ZERO,
                     egui::vec2(240.0, 280.0)), &[1, 0, 20, 1, 1], 0, false, 0, Some("RU"), true, false,true);
             }));
         }));

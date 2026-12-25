@@ -288,7 +288,7 @@ fn load_cached_qmk_settings(
 struct LiveQmkHostCapabilities {
     settings_confirmed: bool,
     extended_protocol: bool,
-    legacy_lcd_clock: bool,
+    lcd_clock: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -296,7 +296,7 @@ impl LiveQmkHostCapabilities {
     fn apply(self, layout: &mut KeyboardLayout) {
         layout.live_features.qmk_settings_confirmed = self.settings_confirmed;
         layout.live_features.extended_host_protocol = self.extended_protocol;
-        layout.live_features.time |= self.legacy_lcd_clock;
+        layout.live_features.time |= self.lcd_clock;
     }
 }
 
@@ -308,11 +308,13 @@ fn current_qmk_settings(
 ) -> (Vec<u16>, LiveQmkHostCapabilities) {
     match query() {
         Ok(settings) => {
+            let qmk = !is_rmk_vial_definition(definition);
+            let phenom_clock = qmk && crate::qmk_hid_host::supports_phenom_lcd_clock(definition, &settings);
             let host = LiveQmkHostCapabilities {
                 settings_confirmed: true,
-                extended_protocol: crate::qmk_hid_host::supports_extended_host_protocol(&settings),
-                legacy_lcd_clock: !is_rmk_vial_definition(definition)
-                    && crate::qmk_hid_host::supports_legacy_lcd_clock(definition, &settings),
+                extended_protocol: phenom_clock || crate::qmk_hid_host::supports_extended_host_protocol(&settings),
+                lcd_clock: phenom_clock
+                    || (qmk && crate::qmk_hid_host::supports_legacy_lcd_clock(definition, &settings)),
             };
             (settings, host)
         }
@@ -1871,6 +1873,34 @@ mod tests {
         host.apply(&mut layout);
         assert!(!layout.live_features.time);
         assert!(!layout.live_features.extended_host_protocol);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn phenom_split_lcd_enables_time_and_date_only_with_live_display_fields() {
+        let mut definition = legacy_lcd_definition();
+        definition["settings"] = serde_json::json!([
+            {"name":"Phenom left display", "fields":[
+                {"qsid":450,"type":"select","title":"Default mode","variants":["Clock","Player","Layout"]},
+                {"qsid":460,"type":"boolean","title":"Show date","bit":0}
+            ]},
+            {"name":"Phenom right display", "fields":[
+                {"qsid":455,"type":"select","title":"Default mode","variants":["Clock","Player","Layout"]},
+                {"qsid":461,"type":"boolean","title":"Show date","bit":0}
+            ]}
+        ]);
+        let ids = [450, 455, 460, 461];
+        let cap = |settings: &[u16]| current_qmk_settings(&definition, || Ok(settings.to_vec()), || None).1;
+        let mut layout = KeyboardLayout::from_vial_json(&definition).unwrap();
+        assert!(!layout.live_features.time);
+        cap(&ids).apply(&mut layout);
+        assert!(layout.live_features.time && layout.live_features.extended_host_protocol);
+        assert!(!cap(&ids[..3]).lcd_clock);
+        let (_, cached) = current_qmk_settings(&definition, || Err(anyhow::anyhow!("unavailable")), || Some(ids.to_vec()));
+        assert!(!cached.lcd_clock && !cached.extended_protocol);
+        definition["settings"][0]["fields"][0]["title"] = "Unrelated".into();
+        let (_, mismatched) = current_qmk_settings(&definition, || Ok(ids.to_vec()), || None);
+        assert!(!mismatched.lcd_clock && !mismatched.extended_protocol);
     }
 
     #[test]

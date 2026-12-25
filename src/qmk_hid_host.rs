@@ -939,8 +939,36 @@ impl BridgeTransportControl {
     }
 }
 
-// Date settings and the BA/AF receiver ship together. Query the existing Vial
-// capability list, never BA/AF themselves (legacy firmware echoes those reports).
+// These four IDs are only advertised together by the Phenom split LCD renderer.
+// That firmware handles AA (time), AF (date) and BA (host heartbeat).
+const PHENOM_LCD_CLOCK_FIELDS: [(&str, u16, u16); 2] = [
+    ("Phenom left display", 450, 460),
+    ("Phenom right display", 455, 461),
+];
+
+fn supports_phenom_lcd_clock_ids(settings: &[u16]) -> bool {
+    PHENOM_LCD_CLOCK_FIELDS.iter()
+        .all(|(_, mode, date)| settings.contains(mode) && settings.contains(date))
+}
+
+pub(crate) fn supports_phenom_lcd_clock(definition: &serde_json::Value, settings: &[u16]) -> bool {
+    supports_phenom_lcd_clock_ids(settings)
+        && definition.get("settings").and_then(serde_json::Value::as_array).is_some_and(|tabs| {
+            PHENOM_LCD_CLOCK_FIELDS.iter().all(|(name, mode, date)| tabs.iter().any(|tab| {
+                tab.get("name").and_then(serde_json::Value::as_str) == Some(*name)
+                    && tab.get("fields").and_then(serde_json::Value::as_array).is_some_and(|fields| {
+                        [(*mode, "select", "Default mode"), (*date, "boolean", "Show date")]
+                            .iter().all(|(id, kind, title)| fields.iter().any(|field| {
+                                field.get("qsid").and_then(serde_json::Value::as_u64) == Some(u64::from(*id))
+                                    && field.get("type").and_then(serde_json::Value::as_str) == Some(*kind)
+                                    && field.get("title").and_then(serde_json::Value::as_str) == Some(*title)
+                            }))
+                    })
+            }))
+        })
+}
+
+// Probe advertised setting IDs instead of BA/AF themselves (legacy firmware echoes them).
 pub(crate) fn supports_extended_host_protocol(settings: &[u16]) -> bool {
     crate::app::DATE_QSIDS[..10]
         .iter()
@@ -993,7 +1021,12 @@ pub(crate) enum HostProtocol {
 }
 
 impl HostProtocol {
+    #[cfg(test)]
     fn extended(self, device: &HostDataHid) -> bool {
+        self.extended_for(device, false)
+    }
+
+    fn extended_for(self, device: &HostDataHid, phenom: bool) -> bool {
         match (self, device) {
             // Permission belongs to the selected physical handle, not its path.
             (Self::Selected(supported), HostDataHid::Shared(_)) => supported,
@@ -1002,7 +1035,8 @@ impl HostProtocol {
                 #[cfg(target_os = "macos")]
                 let _lock = hid.macos_hid_operation_lock();
                 hid.query_qmk_settings()
-                    .is_ok_and(|settings| supports_extended_host_protocol(&settings))
+                    .is_ok_and(|settings| supports_extended_host_protocol(&settings)
+                        || (phenom && supports_phenom_lcd_clock_ids(&settings)))
             }
             (Self::Discover, HostDataHid::Shared(_)) => false,
         }
@@ -2154,7 +2188,7 @@ fn run_bridge(
                         Ordering::Release,
                     );
                 }
-                extended_protocol = !application_probe_failed && mode.time && protocol.extended(dev);
+                extended_protocol = !application_probe_failed && mode.time && protocol.extended_for(dev, target.is_ergohaven_phenom());
                 reset_layout_sync_state(&mut last_layout, &mut last_layout_full_send);
                 last_application_layout = None;
                 log::info!(

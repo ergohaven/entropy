@@ -24,7 +24,7 @@ mod preview_edge_tests {
                         let size=fitted_display_size((ui.available_width()-14.0).min(240.0),280.0*scale);
                         let outer=egui::Rect::from_min_size(start,size+egui::vec2(14.0,14.0));
                         let screen=egui::Rect::from_center_size(outer.center(),size);
-                        draw_sm62_preview(ui,&settings,0,true,280.0*scale+14.0,side,Some("RU"),true,off,false);
+                        draw_sm62_preview(default_split_preview(), ui,&settings,0,true,280.0*scale+14.0,side,Some("RU"),true,off,false);
                         geometry=Some((outer,screen));
                     }));
                 }));
@@ -36,7 +36,7 @@ mod preview_edge_tests {
                 assert_eq!(frame.corner_radius,egui::CornerRadius::from(display_corner_radius(size_from(screen))+7.0));
                 assert!(!output.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect==screen && r.stroke.width>0.0)),"no inset seam");
                 let reference=crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput::default(),|ctx| {
-                    ctx.root_ui(|ui| egui::CentralPanel::default().show(ui,|ui|paint_sm62_screen(ui,screen,&settings,0,true,side,Some("RU"),true,off,false)));
+                    ctx.root_ui(|ui| egui::CentralPanel::default().show(ui,|ui|paint_sm62_screen(default_split_preview(), ui,screen,&settings,0,true,side,Some("RU"),true,off,false)));
                 }));
                 // Exact production content shapes (including meshes/UV/positions) stay unchanged.
                 let actual:Vec<_>=output.shapes.iter().filter(|s| !matches!(&s.shape,egui::Shape::Rect(r) if r.rect==outer)).collect();
@@ -78,7 +78,7 @@ mod preview_edge_tests {
                                         let mut settings = [0u8; 8];
                                         settings[0] = mode;
                                         draw_sm62_preview(
-                                            ui,
+                                            default_split_preview(), ui,
                                             &settings,
                                             0,
                                             true,

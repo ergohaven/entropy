@@ -7,21 +7,24 @@ for development history. The first public beta is `v0.1.0-beta.1`.
 
 ## v0.8
 
-Transfer layouts between keyboards, use application layouts on supported RMK firmware, and install Entropy on Linux ARM64.
+Set up advanced features step by step, transfer layouts between keyboards, and use app-specific layouts on compatible RMK firmware.
 
 ### What's new
-- Open a saved `.entlayout` on a different keyboard. Entropy maps the layout to the target keyboard and shows you what will transfer before you apply it. Macropad imports handle Vial unlock more reliably.
-- On compatible RMK/Rynk firmware, Entropy can switch key and encoder assignments when you change applications, without overwriting the saved Default layout. Keep Entropy running to use application layouts.
-- The action picker shows what the selected key and firmware support. Phenom, Phenom Mini and Phenom Micro expose Universal Symbols settings on compatible QMK firmware. Qube settings and Velvet's automatic mouse layer are easier to configure.
-- The connection screen shows when a keyboard is reconnecting instead of displaying placeholder keys. Device settings, battery updates and the in-app guides have also been refined.
-- Linux packages are available for both x86_64 and ARM64, and Entropy has a new app icon.
+- **Step-by-step setup in Advanced.** Configure macros, combos, Tap Dance, and Key Overrides one step at a time, or switch back to the full editor.
+- **Interactive tutorials.** See what each supported feature does through examples you can replay without changing your layout.
+- **Transfer layouts between keyboards.** Open a `.entlayout` from another model. Entropy maps the keys and shows what can and cannot transfer before you apply it. Macropad imports also handle Vial unlock more reliably.
+- **App-specific layouts on RMK/Rynk.** Entropy switches key and encoder assignments with the active app without overwriting Default. This requires compatible firmware and Entropy running on the connected computer.
+- **A shared action picker.** The layout and feature editors use the same picker, which shows actions supported by the selected control and firmware.
+- Phenom, Phenom Mini, and Phenom Micro expose Universal Symbols settings on compatible QMK firmware. Qube display settings and Velvet's automatic mouse layer are easier to configure.
+- Entropy shows when a keyboard is reconnecting and displays saved layer names as they load. Battery updates have also been refined.
+- Linux packages are available for x86_64 and ARM64. Entropy has a new app icon.
 
 ### Download
 If you're upgrading from Entropy 0.6.0 or earlier, download and replace the app manually: those versions don't recognize two-component release tags.
 
-- Linux: AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE `.rpm` or Arch `.pkg.tar.zst`. Choose the package for your operating system and CPU architecture.
-- Windows x86_64: portable `.exe`; the Microsoft Visual C++ v14 x64 Redistributable may be required.
-- macOS: choose the Apple Silicon or Intel DMG and drag Entropy into Applications. The app is self-signed, not notarized. If macOS blocks it, use Privacy & Security → Open Anyway.
+- **Linux** (glibc 2.39 or newer): choose AppImage, `.deb`, `.rpm`, or `.pkg.tar.zst`. The ARM64 ZIP contains all four formats for ARM64.
+- **Windows x86_64:** run the installer. If you previously used the portable EXE, quit it before installing and launch Entropy from the Start menu afterward.
+- **macOS:** the Universal DMG works on both Apple Silicon and Intel. Quit Entropy before replacing it in Applications. The app is self-signed and not notarized. If macOS blocks launch, use Privacy & Security → Open Anyway. If Entropy 0.7 doesn't offer the Universal download in-app, download it from the release page.
 
 Feature availability depends on your keyboard and firmware. Before updating firmware, save your current layout to a `.entlayout` file in Entropy.
 

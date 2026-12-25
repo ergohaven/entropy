@@ -72,6 +72,9 @@ pub(crate) struct AppSettings {
     #[serde(default)]
     pub(crate) layout_element_visibility:
         std::collections::BTreeMap<String, LayoutElementVisibility>,
+    /// Local Display view selection for each Phenom device, in left/right order.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) phenom_display_views: std::collections::BTreeMap<String, [bool; 2]>,
     /// Tracks each device whose model-wide encoder visibility was imported locally.
     #[serde(default)]
     pub(crate) migrated_fixed_encoder_visibility: std::collections::BTreeSet<String>,
@@ -282,6 +285,7 @@ impl Default for AppSettings {
             guided_settings_enabled: default_guided_settings_enabled(),
             reduce_guided_motion: false,
             layout_element_visibility: std::collections::BTreeMap::new(),
+            phenom_display_views: Default::default(),
             migrated_fixed_encoder_visibility: std::collections::BTreeSet::new(),
             application_layouts: std::collections::BTreeMap::new(),
             sm62_host_rules: std::collections::BTreeMap::new(),
@@ -2834,6 +2838,9 @@ pub(crate) struct RgbSettingsState {
 pub(crate) const DISPLAY_COLOR_QSIDS: [u16; 3] = [320, 321, 322];
 pub(crate) const DISPLAY_BUTTON_STYLE_QSID: u16 = 323;
 pub(crate) const DISPLAY_BRIGHTNESS_QSID: u16 = 318;
+pub(crate) const SM62_DISPLAY_BRIGHTNESS_QSID: u16 = 250;
+pub(crate) const SM62_DISPLAY_SCHEME_QSID: u16 = 251;
+pub(crate) const SPLIT_DISPLAY_SCHEME_COUNT: u8 = 4;
 pub(crate) const DISPLAY_TIMEOUT_QSID: u16 = 319;
 pub(crate) const DISPLAY_BACKGROUND_COLOR_QSIDS: [u16; 3] = [330, 331, 332];
 pub(crate) const CLOCK_TEXT_COLOR_QSIDS: [u16; 3] = [333, 334, 335];
@@ -2896,6 +2903,7 @@ pub(crate) struct DisplaySettingsState {
     pub(crate) background_color_supported: bool,
     pub(crate) background_color: [u8; 3],
     pub(crate) confirmed_background_color: [u8; 3],
+    pub(crate) sm62_color_scheme: Option<u8>,
     pub(crate) brightness_supported: bool,
     pub(crate) brightness: u8,
     pub(crate) confirmed_brightness: u8,
@@ -3006,6 +3014,10 @@ impl DisplaySettingsState {
             self.confirmed_sm62_values[index] = readback.min(255) as u8;
             return;
         }
+        if qsid == SM62_DISPLAY_SCHEME_QSID && self.sm62_supported {
+            self.sm62_color_scheme = u8::try_from(readback).ok().filter(|v| *v < SPLIT_DISPLAY_SCHEME_COUNT);
+            return;
+        }
         let value = readback.min(u8::MAX as u16) as u8;
         if let Some(index) = DATE_QSIDS.iter().position(|q| *q == qsid) {
             self.date[index] = value;
@@ -3022,7 +3034,9 @@ impl DisplaySettingsState {
         {
             self.background_color[index] = value;
             self.confirmed_background_color[index] = value;
-        } else if qsid == DISPLAY_BRIGHTNESS_QSID {
+        } else if qsid == DISPLAY_BRIGHTNESS_QSID
+            || (self.sm62_supported && qsid == SM62_DISPLAY_BRIGHTNESS_QSID)
+        {
             self.brightness = value.min(100);
             self.confirmed_brightness = value.min(100);
         } else if qsid == DISPLAY_BUTTON_STYLE_QSID {
@@ -3136,6 +3150,7 @@ impl Default for DisplaySettingsState {
             background_color_supported: false,
             background_color: [0, 0, 0],
             confirmed_background_color: [0, 0, 0],
+            sm62_color_scheme: None,
             brightness_supported: false,
             brightness: 100,
             confirmed_brightness: 100,
@@ -3231,6 +3246,18 @@ pub(crate) fn load_display_settings(
         let mut state = DisplaySettingsState::default();
         state.sm62_supported = true;
         state.supported = true;
+        if supported_qmk_settings.contains(&SM62_DISPLAY_BRIGHTNESS_QSID) {
+            let brightness = read_display_setting_u8(dev_conn, SM62_DISPLAY_BRIGHTNESS_QSID)?;
+            anyhow::ensure!(brightness <= 100, "Invalid SM62 display brightness: {brightness}");
+            state.brightness_supported = true;
+            state.brightness = brightness;
+            state.confirmed_brightness = brightness;
+        }
+        if supported_qmk_settings.contains(&SM62_DISPLAY_SCHEME_QSID) {
+            let scheme = read_display_setting_u8(dev_conn, SM62_DISPLAY_SCHEME_QSID)?;
+            anyhow::ensure!(scheme < SPLIT_DISPLAY_SCHEME_COUNT, "Invalid SM62 color scheme: {scheme}");
+            state.sm62_color_scheme = Some(scheme);
+        }
         state.display_timeout_supported = supported_qmk_settings.contains(&DISPLAY_TIMEOUT_QSID);
         if state.display_timeout_supported {
             let timeout = read_display_setting_u8(dev_conn, DISPLAY_TIMEOUT_QSID)?;
@@ -3533,6 +3560,7 @@ pub(crate) fn load_display_settings(
         background_color_supported,
         background_color,
         confirmed_background_color: background_color,
+        sm62_color_scheme: None,
         brightness_supported,
         brightness,
         confirmed_brightness: brightness,

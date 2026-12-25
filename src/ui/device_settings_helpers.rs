@@ -1593,6 +1593,7 @@ impl EntropyApp {
 
     fn is_module_settings_title(title: &str) -> bool {
         if title.eq_ignore_ascii_case("Qube display")
+            || super::display_settings_ui::phenom_display_tab_side(title).is_some()
             || title.eq_ignore_ascii_case("Encoders")
             || title.eq_ignore_ascii_case("Touchpad settings")
             || title.eq_ignore_ascii_case("Trackpad settings")

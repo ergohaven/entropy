@@ -258,7 +258,8 @@ fn preview_repaint_is_gated_by_visible_animation_and_effective_mode() {
             let out=crate::app::discard_texture_deltas(ctx.run_pass(egui::RawInput {time:Some(10.0+n as f64*0.1),..Default::default()},|ctx| {
                 ctx.root_ui(|ui|egui::CentralPanel::default().show(ui,|ui| {
                     if !visible {ui.set_clip_rect(egui::Rect::NOTHING);}
-                    super::super::display_preview::draw_sm62_preview(ui,&settings,scene,false,245.0,side,None,stars_enabled,off,live);
+                    super::super::display_preview::draw_sm62_preview(
+                        super::super::display_preview::SplitPreviewAppearance::new(0, false, "Default"), ui,&settings,scene,false,245.0,side,None,stars_enabled,off,live);
                 }));
             }));
             delay=out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;

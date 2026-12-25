@@ -601,7 +601,7 @@ fn phenom_speed_busy_owner_coalesces_and_side_switch_retains_pending_edit() {
 #[test]
 fn phenom_speed_page_renders_one_mode_slider_in_both_languages() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     let json = serde_json::from_str(include_str!(
         "../../tests/fixtures/phenom-qmk-settings-a39f2668.json"
     ))
@@ -639,10 +639,24 @@ fn phenom_speed_page_renders_one_mode_slider_in_both_languages() {
                             .module_settings
                             .set_value(134 + side as u16, mode);
                         harness.run();
-                        assert_eq!(
-                            harness.get_all_by_role(Role::Slider).count(),
-                            if mode == 0 { 1 } else { 2 }
-                        );
+                        let tr = |key| crate::i18n::tr_catalog(language, key);
+                        let mut expected = vec![
+                            tr("modules_settings.auto_layer_timeout"),
+                            tr("modules_settings.k04_threshold"),
+                        ];
+                        match mode {
+                            1 => expected.push(tr("modules_settings.precise_speed")),
+                            2 => expected.push(tr("modules_settings.trackball_scroll_speed")),
+                            3 => expected.push(tr("modules_settings.caret_speed")),
+                            _ => {}
+                        }
+                        expected.sort_unstable();
+                        let mut sliders: Vec<_> = harness
+                            .get_all_by_role(Role::Slider)
+                            .map(|node| node.accesskit_node().label().unwrap_or_default().to_owned())
+                            .collect();
+                        sliders.sort_unstable();
+                        assert_eq!(sliders, expected, "{language:?}/{width}/{side}/{module}/{mode}");
                         if mode != 0 {
                             harness.get_by_label(crate::i18n::tr_catalog(
                                 language,

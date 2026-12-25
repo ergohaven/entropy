@@ -30,14 +30,14 @@ mod clock_player_parity_tests {
                     // Identical production background and owning bitmap painters,
                     // without fabricated production time/date or HID activity.
                     ui.painter().rect_filled(screen, display_corner_radius(screen.width()), Color32::from_rgb(7,7,5));
-                    paint_sm62_layer_header(ui, screen);
+                    paint_sm62_layer_header(default_split_preview(), ui, screen);
                     if self.live {
-                        paint_sm62_clock_time(ui, screen, "12:34");
-                        if self.date { paint_sm62_date(ui, screen, "14.10.2026"); }
+                        paint_sm62_clock_time(default_split_preview(), ui, screen, "12:34");
+                        if self.date { paint_sm62_date(default_split_preview(), ui, screen, "14.10.2026"); }
                     } else {
-                        paint_sm62_clock_fallback(ui, screen);
+                        paint_sm62_clock_fallback(default_split_preview(), ui, screen);
                     }
-                    paint_sm62_language(ui, screen, self.language.as_deref());
+                    paint_sm62_language(default_split_preview(), ui, screen, self.language.as_deref());
                 });
                 self.frames += 1;
                 if self.frames == 5 {
@@ -117,10 +117,10 @@ mod clock_player_parity_tests {
                                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                                     if framed {
                                         ui.set_width(240.0 * scale + 14.0);
-                                        draw_sm62_preview(ui, &[mode,0,20,1,1], 0, true,
+                                        draw_sm62_preview(default_split_preview(), ui, &[mode,0,20,1,1], 0, true,
                                             280.0 * scale + 14.0, side, language, stars, false, live);
                                     } else {
-                                        paint_sm62_screen(ui, screen, &[mode,0,20,1,1], 0,
+                                        paint_sm62_screen(default_split_preview(), ui, screen, &[mode,0,20,1,1], 0,
                                             true, side, language, stars, false, live);
                                     }
                                 });
@@ -263,21 +263,27 @@ fn sm62_clock_live_shift(hours: &str, minutes: &str) -> i32 {
     let right = 132 + glyph(m[0])[6] + glyph(m[1])[4] + glyph(m[1])[2];
     (240 - (right - left)) / 2 - left
 }
-fn paint_sm62_clock_time(ui: &egui::Ui, screen: egui::Rect, time: &str) {
+fn paint_sm62_clock_time(appearance: SplitPreviewAppearance<'_>, ui: &egui::Ui, screen: egui::Rect, time: &str) {
     let (hours,minutes) = time.split_once(':').unwrap_or(("SM","62"));
     let valid_pair = |s: &str| s.len() == 2 && s.bytes().all(|c| c.is_ascii_digit());
     let shift = if valid_pair(hours) && valid_pair(minutes) && hours < "24" && minutes < "60" {
         sm62_clock_live_shift(hours, minutes) as f32
     } else { 0.0 };
-    let cream = Color32::from_rgb(255,248,231);
-    let gold = Color32::from_rgb(242,219,149);
+    let cream = appearance.palette.text;
+    let gold = appearance.palette.accent;
     paint_sm62_clock_label(ui,screen,hours,48,7.0+shift,124.0,98.0,2,cream);
     paint_sm62_clock_label(ui,screen,":",48,110.0+shift,124.0,20.0,1,gold);
     paint_sm62_clock_label(ui,screen,minutes,48,132.0+shift,124.0,84.0,0,cream);
 }
 // Mirror the accepted firmware's visible-bounds centering, using the original
 // Unbounded48 atlas/metrics. Placeholder behavior remains unchanged.
-fn paint_sm62_clock_fallback(ui: &egui::Ui, screen: egui::Rect) {
+fn paint_sm62_clock_fallback(appearance: SplitPreviewAppearance<'_>, ui: &egui::Ui, screen: egui::Rect) {
+    if appearance.phenom {
+        let scale = screen.width() / DISPLAY_WIDTH;
+        ui.painter().text(screen_rect(screen, 20.0, 124.0, 200.0, 21.0).center(),
+            egui::Align2::CENTER_CENTER, "PHENOM", display_preview_font(20.0, scale), appearance.palette.text);
+        return;
+    }
     let glyph = |c: char| {
         sm62_clock_font(48)
             .glyphs
@@ -288,13 +294,13 @@ fn paint_sm62_clock_fallback(ui: &egui::Ui, screen: egui::Rect) {
     let left = 7.0 + 98.0 - sm62_clock_text_width("SM", 48) + glyph('S')[4] as f32;
     let right = 132.0 + glyph('6')[6] as f32 + glyph('2')[4] as f32 + glyph('2')[2] as f32;
     let shift = ((240.0 - (right - left)) / 2.0).floor() - left;
-    let cream = Color32::from_rgb(255, 248, 231);
-    let gold = Color32::from_rgb(242, 219, 149);
+    let cream = appearance.palette.text;
+    let gold = appearance.palette.accent;
     paint_sm62_clock_label(ui, screen, "SM", 48, 7.0 + shift, 124.0, 98.0, 2, cream);
     paint_sm62_clock_label(ui, screen, ":", 48, 110.0 + shift, 124.0, 20.0, 1, gold);
     paint_sm62_clock_label(ui, screen, "62", 48, 132.0 + shift, 124.0, 84.0, 0, cream);
 }
-fn paint_sm62_date(ui: &egui::Ui, screen: egui::Rect, date: &str) {
+fn paint_sm62_date(appearance: SplitPreviewAppearance<'_>, ui: &egui::Ui, screen: egui::Rect, date: &str) {
     paint_sm62_clock_label(
         ui,
         screen,
@@ -304,6 +310,6 @@ fn paint_sm62_date(ui: &egui::Ui, screen: egui::Rect, date: &str) {
         170.0,
         140.0,
         1,
-        Color32::from_rgb(193, 193, 192),
+        appearance.palette.secondary,
     );
 }

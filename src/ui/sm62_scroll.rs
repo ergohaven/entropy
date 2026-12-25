@@ -91,6 +91,40 @@ fn sm62_display_scroll<R>(
     output
 }
 
+pub(super) fn split_display_body(
+    ui: &mut egui::Ui,
+    preview: impl FnOnce(&mut egui::Ui, f32),
+    controls: impl FnOnce(&mut egui::Ui),
+) {
+    let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+    let settings_width = metrics.settings_row_content_width_for(crate::ui_style::settings_page_list_width(ui));
+    let body = ui.available_rect_before_wrap();
+    sm62_display_scroll(ui, body, |ui| {
+        let wide = ui.available_width() + 0.1
+            >= SM62_DISPLAY_PREVIEW_WIDTH + SM62_DISPLAY_PANEL_GAP + settings_width;
+        let column = |ui: &mut egui::Ui| {
+            ui.set_width(settings_width.min(ui.available_width()));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            controls(ui);
+        };
+        if wide {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.vertical(|ui| {
+                    ui.set_width(SM62_DISPLAY_PREVIEW_WIDTH);
+                    preview(ui, SM62_DISPLAY_PREVIEW_WIDTH);
+                });
+                ui.add_space(SM62_DISPLAY_PANEL_GAP);
+                ui.vertical(column);
+            });
+        } else {
+            ui.vertical_centered(|ui| preview(ui, 210.0));
+            ui.add_space(10.0);
+            ui.vertical_centered(column);
+        }
+    });
+}
+
 fn sm62_display_scroll_offset_id() -> egui::Id {
     egui::Id::unique("sm62_display_settings_offset")
 }

@@ -4189,41 +4189,11 @@ impl EntropyApp {
         }
     }
 
-    fn draw_display_brightness_slider(&mut self, ui: &mut egui::Ui, dark: bool, scale: f32) {
-        let mut brightness = self.display_settings.brightness as f32;
-        let value_color = if dark {
-            Color32::from_gray(230)
-        } else {
-            Color32::from_gray(55)
-        };
-        ui.visuals_mut().selection.bg_fill = app_accent();
-        ui.visuals_mut().widgets.active.bg_fill = app_accent();
-        ui.visuals_mut().widgets.active.weak_bg_fill = app_accent();
-        ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0_f32, app_accent());
-        let mut changed = false;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_sized(
-                [42.0 * scale, 34.0 * scale],
-                egui::Label::new(
-                    RichText::new(format!("{}%", brightness as u8))
-                        .size(12.0 * scale)
-                        .color(value_color),
-                )
-                .halign(egui::Align::RIGHT),
-            );
-            ui.spacing_mut().slider_width = 146.0 * scale;
-            changed = ui
-                .add_sized(
-                    [146.0 * scale, 34.0 * scale],
-                    egui::Slider::new(&mut brightness, 0.0..=100.0)
-                        .step_by(1.0)
-                        .show_value(false)
-                        .trailing_fill(true),
-                )
-                .changed();
-        });
-        if changed {
-            self.apply_display_brightness(brightness.round() as u8);
+    fn draw_display_brightness_slider(&mut self, ui: &mut egui::Ui, _dark: bool, scale: f32) {
+        let mut brightness = self.display_settings.brightness;
+        let response = display_brightness_slider(ui, scale, &mut brightness);
+        if response.changed() {
+            self.apply_display_brightness(brightness);
         }
     }
 
@@ -6210,6 +6180,7 @@ mod icon_catalog_tests {
 
 // Shared with the macropad standby dropdown. SM62 sends seconds, not enum IDs.
 include!("sm62_shared_settings.rs");
+include!("phenom_display_settings.rs");
 #[cfg(test)]
 #[path = "display_settings/sm62_shared_write_tests.rs"]
 mod sm62_shared_write_tests;
@@ -6267,25 +6238,42 @@ fn sm62_display_controls(
     values: &mut [u8; 10],
     changed: &mut Vec<usize>,
     russian: bool,
+    screens_off: Option<&mut [u8; 2]>,
+) -> egui::Id {
+    split_display_scene_controls(ui, side, values, changed, russian, screens_off, true)
+}
+
+fn split_display_scene_controls(
+    ui: &mut egui::Ui,
+    side: usize,
+    values: &mut [u8; 10],
+    changed: &mut Vec<usize>,
+    russian: bool,
     mut screens_off: Option<&mut [u8; 2]>,
+    spaceship: bool,
 ) -> egui::Id {
     let base = side * 5;
     let width = ui.available_width();
-    let row_height = 54.0;
     let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+    let row_height = metrics.settings_row_height();
     let control_width = metrics.settings_control_width().min(width.max(1.0));
-    let mut modes: Vec<String> = (if russian { ["Часы", "Плеер", "Корабль", "Раскладка"] }
-        else { ["Clock", "Player", "Spaceship", "Layout"] })
-        .into_iter().map(str::to_owned).collect();
+    let mut mode_ids = if spaceship { vec![0, 1, 2, 3] } else { vec![0, 1, 3] };
     if screens_off.is_some() {
-        modes.push(if russian { "Выключен" } else { "Off" }.to_owned());
+        mode_ids.push(4);
     }
+    let mode_labels = if russian {
+        ["Часы", "Плеер", "Корабль", "Раскладка", "Выключен"]
+    } else {
+        ["Clock", "Player", "Spaceship", "Layout", "Off"]
+    };
+    let modes = mode_ids.iter().map(|&id| mode_labels[id as usize].to_owned()).collect::<Vec<_>>();
     // Off is a view of the existing per-half power setting, not a new firmware
     // mode. Keep the saved scene intact while this display is off.
     let mut mode = if screens_off.as_deref().is_some_and(|pair| pair[side] != 0) {
         4
     } else {
-        values[base].min(3)
+        let saved = values[base].min(3);
+        if !spaceship && saved == 2 { 0 } else { saved }
     };
     let mut mode_edited = false;
     display_settings_row(
@@ -6304,13 +6292,13 @@ fn sm62_display_controls(
                 ui,
                 ui.make_persistent_id(("sm62_mode", side)),
                 &modes,
-                mode as usize,
+                mode_ids.iter().position(|&id| id == mode).unwrap_or_default(),
                 control_width,
                 metrics.settings_control_height(),
                 metrics.settings_control_font_size(),
             );
             if let Some(picked) = picked {
-                mode = picked as u8;
+                mode = mode_ids[picked];
                 mode_edited = ui.is_enabled();
             }
         },
@@ -6320,7 +6308,12 @@ fn sm62_display_controls(
             pair[side] = u8::from(mode == 4);
         }
         if mode != 4 {
-            sm62_apply_mode_change(values, changed, side, mode);
+            if spaceship {
+                sm62_apply_mode_change(values, changed, side, mode);
+            } else if mode != values[base] {
+                values[base] = mode;
+                changed.push(base);
+            }
         }
         // Couple this option only to an explicit enabled mode selection.
         // Stored Layout/keypress=0 is valid input to a read-only render.
@@ -6330,90 +6323,92 @@ fn sm62_display_controls(
         }
     }
 
-    let language = if russian {
-        crate::i18n::Language::Russian
-    } else {
-        crate::i18n::Language::English
-    };
-    let mut options: Vec<Option<u8>> = vec![
-        None,
-        Some(5),
-        Some(10),
-        Some(15),
-        Some(20),
-        Some(30),
-        Some(60),
-        Some(120),
-    ];
-    let mut labels: Vec<String> = STANDBY_DELAY_KEYS
-        .iter()
-        .map(|key| crate::i18n::tr_catalog(language, key).to_owned())
-        .collect();
-    // SM62 wording only; macropad's shared intervals/catalog remain unchanged.
-    labels[0] = if russian {
-        "Без анимации"
-    } else {
-        "No animation"
-    }
-    .to_owned();
-    let current = if values[base + 1] == 0 {
-        None
-    } else {
-        Some(values[base + 2])
-    };
-    let selected = options
-        .iter()
-        .position(|value| *value == current)
-        .unwrap_or_else(|| {
-            options.push(current);
-            labels.push(format!(
-                "{} {}",
-                values[base + 2],
-                if russian { "с" } else { "s" }
-            ));
-            options.len() - 1
-        });
-    let mut picked = None;
     let mut idle_dropdown_id = egui::Id::NULL;
-    display_settings_row(
-        ui,
-        width,
-        row_height,
-        if russian {
-            "Анимация ожидания через"
+    if spaceship {
+        let language = if russian {
+            crate::i18n::Language::Russian
         } else {
-            "Enable standby mode after"
-        },
-        true,
-        control_width,
-        |ui| {
-            ui.add_enabled_ui(mode != 2 && mode != 4, |ui| {
-                idle_dropdown_id = ui.make_persistent_id(("sm62_idle_delay", side));
-                let (_, choice) = crate::ui_style::modern_dropdown_select_sized(
-                    ui,
-                    idle_dropdown_id,
-                    &labels,
-                    selected,
-                    control_width,
-                    metrics.settings_control_height(),
-                    metrics.settings_control_font_size(),
-                );
-                picked = choice;
-            });
-        },
-    );
-    if let Some(picked) = picked {
-        let timeout = options[picked];
-        if let Some(timeout) = timeout {
-            if values[base + 2] != timeout {
-                values[base + 2] = timeout;
-                changed.push(base + 2);
-            }
+            crate::i18n::Language::English
+        };
+        let mut options: Vec<Option<u8>> = vec![
+            None,
+            Some(5),
+            Some(10),
+            Some(15),
+            Some(20),
+            Some(30),
+            Some(60),
+            Some(120),
+        ];
+        let mut labels: Vec<String> = STANDBY_DELAY_KEYS
+            .iter()
+            .map(|key| crate::i18n::tr_catalog(language, key).to_owned())
+            .collect();
+        // SM62 wording only; macropad's shared intervals/catalog remain unchanged.
+        labels[0] = if russian {
+            "Без анимации"
+        } else {
+            "No animation"
         }
-        let enabled = u8::from(timeout.is_some());
-        if values[base + 1] != enabled {
-            values[base + 1] = enabled;
-            changed.push(base + 1);
+        .to_owned();
+        let current = if values[base + 1] == 0 {
+            None
+        } else {
+            Some(values[base + 2])
+        };
+        let selected = options
+            .iter()
+            .position(|value| *value == current)
+            .unwrap_or_else(|| {
+                options.push(current);
+                labels.push(format!(
+                    "{} {}",
+                    values[base + 2],
+                    if russian { "с" } else { "s" }
+                ));
+                options.len() - 1
+            });
+        let mut picked = None;
+        display_settings_row(
+            ui,
+            width,
+            row_height,
+            if russian {
+                "Анимация ожидания через"
+            } else {
+                "Enable standby mode after"
+            },
+            true,
+            control_width,
+            |ui| {
+                ui.add_enabled_ui(mode != 2 && mode != 4, |ui| {
+                    idle_dropdown_id = ui.make_persistent_id(("sm62_idle_delay", side));
+                    let (_, choice) = crate::ui_style::modern_dropdown_select_sized(
+                        ui,
+                        idle_dropdown_id,
+                        &labels,
+                        selected,
+                        control_width,
+                        metrics.settings_control_height(),
+                        metrics.settings_control_font_size(),
+                    );
+                    picked = choice;
+                });
+            },
+        );
+        if let Some(picked) = picked {
+            let timeout = options[picked];
+            if let Some(timeout) = timeout {
+                if values[base + 2] != timeout {
+                    values[base + 2] = timeout;
+                    changed.push(base + 2);
+                }
+            }
+            let enabled = u8::from(timeout.is_some());
+            if values[base + 1] != enabled {
+                values[base + 1] = enabled;
+                changed.push(base + 1);
+            }
         }
     }
     for (offset, label_ru, label_en) in [(
@@ -6457,8 +6452,6 @@ fn sm62_display_controls(
 impl EntropyApp {
     fn draw_sm62_display_settings_page(&mut self, ui: &mut egui::Ui, content_rect: egui::Rect) {
         let russian = self.app_settings.language == crate::i18n::Language::Russian;
-        let settings_width = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx())
-            .settings_row_content_width_for(crate::ui_style::settings_page_list_width(ui));
         let preview_language = match self.standby_preview_language() {
             "EN" => Some("EN"),
             "RU" => Some("RU"),
@@ -6527,91 +6520,52 @@ impl EntropyApp {
                         "Нет связи с SM62. Переподключите клавиатуру для изменения настроек."
                     } else { "SM62 is disconnected. Reconnect the keyboard to change settings." });
                 }
-                // Preview and edit only the chosen half; shared rows remain global.
-                let scene = 0;
-                let body=ui.available_rect_before_wrap();
-                sm62_display_scroll(ui,body,|ui| {
-                        let wide = ui.available_width()
-                            >= SM62_DISPLAY_PREVIEW_WIDTH + SM62_DISPLAY_PANEL_GAP + settings_width;
-                        {
-                            let half_control = |ui: &mut egui::Ui, mut side: usize| {
-                                let width = ui.available_width();
-                                let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-                                let control_width = metrics.settings_control_width().min(width.max(1.0));
-                                let halves: Vec<String> = if russian { ["Левая", "Правая"] } else { ["Left", "Right"] }
-                                    .into_iter().map(str::to_owned).collect();
-                                display_settings_row(ui, width, 54.0,
-                                    if russian { "Половинка" } else { "Half" },
-                                    true, control_width, |ui| {
-                                        let (_, picked) = crate::ui_style::modern_dropdown_select_sized(
-                                            ui, half_id, &halves, side, control_width,
-                                            metrics.settings_control_height(), metrics.settings_control_font_size());
-                                        if let Some(picked) = picked { side = picked; }
-                                    });
-                                ui.ctx().data_mut(|data| data.insert_temp(half_id, side));
-                                side
-                            };
-                            let base = side * 5;
-                            let side_values: [u8; 5] = values[base..base + 5].try_into().unwrap();
-                            if wide {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 0.0;
-                                    ui.vertical(|ui| {
-                                        ui.set_width(SM62_DISPLAY_PREVIEW_WIDTH);
-                                        super::display_preview::draw_sm62_preview(ui, &side_values, scene, date_supported && date_values[side] != 0, SM62_DISPLAY_PREVIEW_WIDTH, side, if language_values[side] != 0 { preview_language } else { None }, stars_values[side] != 0, screens_off_values[side] != 0, clock_live);
-                                    });
-                                    ui.add_space(SM62_DISPLAY_PANEL_GAP);
-                                    ui.vertical(|ui| {
-                                        ui.set_width(settings_width.min(ui.available_width()));
-                                        side = half_control(ui, side);
-                                        ui.add_enabled_ui(ready, |ui| {
-                                            sm62_display_controls(ui, side, &mut values, &mut changed, russian,
-                                                screens_off_supported.then_some(&mut screens_off_values));
-                                        });
-                                    });
-                                });
-                            } else {
-                                ui.vertical_centered(|ui| {
-                                    super::display_preview::draw_sm62_preview(ui, &side_values, scene, date_supported && date_values[side] != 0, 210.0, side, if language_values[side] != 0 { preview_language } else { None }, stars_values[side] != 0, screens_off_values[side] != 0, clock_live);
-                                });
-                                ui.add_space(10.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.set_width(settings_width.min(ui.available_width()));
-                                    side = half_control(ui, side);
-                                    ui.add_enabled_ui(ready, |ui| {
-                                        sm62_display_controls(ui, side, &mut values, &mut changed, russian,
-                                            screens_off_supported.then_some(&mut screens_off_values));
-                                    });
-                                });
-                            }
-                            ui.add_space(16.0);
+                let preview_side = side;
+                let base = preview_side * 5;
+                let side_values: [u8; 5] = values[base..base + 5].try_into().unwrap();
+                let date = date_supported && date_values[preview_side] != 0;
+                let language = (language_values[preview_side] != 0).then_some(preview_language).flatten();
+                let stars = stars_values[preview_side] != 0;
+                let off = screens_off_values[preview_side] != 0;
+                let scheme = self.pending_settings_write_value(SM62_DISPLAY_SCHEME_QSID)
+                    .or_else(|| self.display_settings.sm62_color_scheme.map(u16::from)).unwrap_or(0);
+                let profile = self.split_display_preview_profile();
+                let appearance = super::display_preview::SplitPreviewAppearance::new(scheme, false, &profile);
+                split_display_body(ui, |ui, height| {
+                    super::display_preview::draw_sm62_preview(appearance, ui, &side_values, 0, date, height,
+                        preview_side, language, stars, off, clock_live);
+                }, |ui| {
+                    let width = ui.available_width();
+                    let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+                    let control_width = metrics.settings_control_width().min(width.max(1.0));
+                    let halves = if russian { ["Левая", "Правая"] } else { ["Left", "Right"] }.map(str::to_owned);
+                    display_settings_row(ui, width, metrics.settings_row_height(),
+                        if russian { "Половинка" } else { "Half" }, true, control_width, |ui| {
+                            let (_, picked) = crate::ui_style::modern_dropdown_select_sized(
+                                ui, half_id, &halves, side, control_width,
+                                metrics.settings_control_height(), metrics.settings_control_font_size());
+                            if let Some(picked) = picked { side = picked; }
+                        });
+                    ui.ctx().data_mut(|data| data.insert_temp(half_id, side));
+                    ui.add_enabled_ui(ready, |ui| {
+                        split_display_group(ui, russian, "Режим экрана", "Screen mode");
+                        sm62_display_controls(ui, side, &mut values, &mut changed, russian,
+                            screens_off_supported.then_some(&mut screens_off_values));
+                        ui.add_space(metrics.value(24.0));
+                        sm62_shared_controls(ui, side, &mut values, &mut changed, russian,
+                            date_supported.then_some(&mut date_values),
+                            hold_supported.then_some(&mut hold_values),
+                            language_supported.then_some(&mut language_values),
+                            stars_supported.then_some(&mut stars_values));
+                        if self.display_settings.sm62_color_scheme.is_some() {
+                            split_display_group(ui, russian, "Внешний вид", "Appearance");
+                            self.draw_sm62_color_scheme(ui);
                         }
-                        ui.add_space(12.0);
-                        let mut shared_settings = |ui: &mut egui::Ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.set_width(settings_width.min(ui.available_width()));
-                                ui.add_enabled_ui(ready, |ui| {
-                                    sm62_shared_controls(ui, side, &mut values, &mut changed, russian,
-                                        date_supported.then_some(&mut date_values),
-                                        hold_supported.then_some(&mut hold_values),
-                                        language_supported.then_some(&mut language_values),
-                                        stars_supported.then_some(&mut stars_values));
-                                    self.draw_sm62_timeout_control(ui);
-                                });
-                            });
-                        };
-                        if wide {
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                // Use the same preview column and gap as the
-                                // rows above, including the full shared section.
-                                ui.add_space(SM62_DISPLAY_PREVIEW_WIDTH + SM62_DISPLAY_PANEL_GAP);
-                                shared_settings(ui);
-                            });
-                        } else {
-                            shared_settings(ui);
-                        }
+                        split_display_group(ui, russian, "Подсветка и питание", "Backlight and power");
+                        self.draw_sm62_brightness_control(ui);
+                        self.draw_sm62_timeout_control(ui);
                     });
+                });
             },
         ).header_response.on_hover_text(if russian {
             "Выберите половинку, чтобы настроить её экран отдельно от другого"

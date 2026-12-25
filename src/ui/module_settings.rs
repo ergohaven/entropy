@@ -1386,6 +1386,7 @@ impl EntropyApp {
             ModuleSettingKind::Select => {
                 let dropdown_width = metrics.value(120.0);
                 let mixed = self.shared_encoder_values_mixed(field.qsid);
+                let display_side = self.phenom_display_module_selector(group_idx, &field);
                 let rotation_shift = if self.phenom_ball_rotation_field(group_kind, &field) {
                     3 // UI = (firmware - 90°) mod 360°, both trackball sides.
                 } else if self.phenom_left_touch_rotation_field(group_kind, &field) {
@@ -1436,6 +1437,14 @@ impl EntropyApp {
                         .to_owned(),
                     );
                 }
+                let display_choice = display_side.map(|side| {
+                    let index = variants.len();
+                    variants.push(crate::i18n::tr_catalog(self.app_settings.language, "display_settings.title").to_owned());
+                    if self.phenom_display_view_selected(side) {
+                        selected_idx = index;
+                    }
+                    index
+                });
                 crate::ui_style::settings_list_row_with_tooltip(
                     ui,
                     content_width,
@@ -1458,8 +1467,17 @@ impl EntropyApp {
                             &variants,
                             dropdown_width,
                         );
-                        if let Some((value, _)) = picked.and_then(|idx| choices.get(idx)) {
-                            self.write_module_setting_value(group_idx, &field, *value as u16);
+                        if let Some(picked) = picked {
+                            if let Some(side) = display_side.filter(|_| display_choice == Some(picked)) {
+                                // The firmware auto-detects the LCD; this is a view, not a QSID value.
+                                self.set_phenom_display_view(side, true);
+                            } else if let Some((value, _)) = choices.get(picked) {
+                                let leaving_display = display_side
+                                    .is_some_and(|side| self.set_phenom_display_view(side, false));
+                                if !leaving_display || *value as u16 != raw_value {
+                                    self.write_module_setting_value(group_idx, &field, *value as u16);
+                                }
+                            }
                         }
                     },
                 );
@@ -1522,7 +1540,11 @@ impl EntropyApp {
             ModuleSettingsRow::Field {
                 group_idx,
                 field_idx,
-            } => !moved.contains(&(*group_idx, *field_idx)),
+            } => !moved.contains(&(*group_idx, *field_idx))
+                && !(self.phenom_vial_model() && super::display_settings_ui::phenom_display_module_field(
+                    &self.module_settings.groups[*group_idx],
+                    &self.module_settings.groups[*group_idx].fields[*field_idx],
+                )),
             _ => true,
         };
         rows.retain(visible_field);
@@ -1874,6 +1896,53 @@ impl EntropyApp {
         }
     }
 
+    fn phenom_display_view_selected(&self, side: usize) -> bool {
+        self.layout_element_visibility_device_key()
+            .and_then(|key| self.app_settings.phenom_display_views.get(&key))
+            .is_some_and(|views| views[side])
+    }
+
+    /// Returns whether an explicit navigation change was made.
+    fn set_phenom_display_view(&mut self, side: usize, show_display: bool) -> bool {
+        let Some(key) = self.layout_element_visibility_device_key() else {
+            return false;
+        };
+        let views = &mut self.app_settings.phenom_display_views;
+        let mut selected = views.get(&key).copied().unwrap_or_default();
+        if selected[side] == show_display {
+            return false;
+        }
+        selected[side] = show_display;
+        if selected == [false; 2] {
+            views.remove(&key);
+        } else {
+            views.insert(key, selected);
+        }
+        save_app_settings(&self.app_settings);
+        true
+    }
+
+    fn phenom_display_module_selector(&self, group_idx: usize, field: &ModuleSettingField) -> Option<usize> {
+        let group = self.module_settings.groups.get(group_idx)?;
+        let side = match group.kind {
+            ModuleSettingsGroupKind::Left => 0,
+            ModuleSettingsGroupKind::Right => 1,
+            _ => return None,
+        };
+        (self.phenom_vial_model() && field.qsid == 372 + side as u16
+            && group.module_selector_field().is_some_and(|selector| selector.qsid == field.qsid)
+            && self.phenom_display_advertised(side)).then_some(side)
+    }
+
+    fn selected_phenom_display(&self) -> Option<(usize, usize, usize)> {
+        let group_idx = self.module_settings.selected_module_group()?;
+        let group = self.module_settings.groups.get(group_idx)?;
+        let selector = group.module_selector_field()?;
+        let side = self.phenom_display_module_selector(group_idx, selector)?;
+        let index = group.fields.iter().position(|field| field.qsid == selector.qsid)?;
+        self.phenom_display_view_selected(side).then_some((group_idx, index, side))
+    }
+
     pub(super) fn draw_module_settings_page(
         &mut self,
         ui: &mut egui::Ui,
@@ -1882,7 +1951,13 @@ impl EntropyApp {
         let lang = self.app_settings.language;
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let title = crate::i18n::tr_catalog(lang, self.module_settings_title_key());
-        let description = if self.velvet_trackball_presentation() {
+        let description = if self.selected_phenom_display().is_some() {
+            if lang == crate::i18n::Language::Russian {
+                "Настройки дисплеев сохраняются в клавиатуре"
+            } else {
+                "Display settings are saved on the keyboard"
+            }
+        } else if self.velvet_trackball_presentation() {
             ""
         } else {
             crate::i18n::tr_catalog(lang, self.module_settings_description_key())
@@ -1905,6 +1980,19 @@ impl EntropyApp {
                     return;
                 }
 
+                if let Some((_, _, side)) = self.selected_phenom_display() {
+                    let preview = self.phenom_display_preview(side);
+                    super::display_settings_ui::split_display_body(ui, preview, |ui| {
+                        let width = ui.available_width();
+                        self.draw_module_settings_side_selector(ui, width, metrics.settings_row_height(), false);
+                        let Some((group, field, side)) = self.selected_phenom_display() else { return; };
+                        self.draw_module_settings_field_row(ui, group, field, width, metrics.settings_row_height(), false);
+                        if self.selected_phenom_display().is_some() {
+                            self.draw_phenom_display_controls(ui, side);
+                        }
+                    });
+                    return;
+                }
                 let rows = self.module_settings_rows();
                 let list = allocate_adaptive_settings_list_viewport(
                     ui,

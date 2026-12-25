@@ -455,7 +455,9 @@ The shared Layout dropdown offers English and English + Russian. It presents the
 
 ## State and firmware capabilities
 
-Presentation changes must not create new stored settings, shadow values or a second write path.
+Phenom, Phenom Mini and Phenom Micro use the same split-display preview, responsive layout and controls as SM62. On Phenom they are only under Modules, after choosing Display for the inspected half. Display is navigation; Entropy remembers it locally for each device and half. Firmware detects the physical panel, and choosing or restoring the Display view never rewrites the saved pointing-module choice. Group rows with the same quiet headings as Advanced settings: screen mode, backlight and power, layout and language, and clock and player. Keep selected-half and shared edits distinct. On Phenom, brightness and timeout belong to the selected half; do not expose the raw rotation field in this editor. Put the color scheme under Shared display settings: it applies to both halves, including when neither screen changes modes. On SM62, brightness and timeout belong to both displays, and brightness is shown only when the firmware explicitly advertises it. Use the same brightness slider in 1% steps, without snapping to round numbers, and queue one persistent write after a drag. Spaceship, idle animation and stars are SM62-only; Phenom shows Clock, Player and Layout and uses Clock to preview a retired Spaceship setting from older firmware without rewriting it.
+
+Presentation-only layout changes must not create new stored settings, shadow values or a second write path.
 
 - Opening a page, changing the inspected half, hovering and repainting are read-only operations
 - Preserve mixed values until the user explicitly edits them

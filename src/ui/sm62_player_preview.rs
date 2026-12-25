@@ -101,8 +101,8 @@ fn paint_sm62_player_label(
 }
 
 // Clock and player use the same actual C font metrics, label boxes and accent.
-// Preserve the accepted player submission order (number, name, rule).
-fn paint_sm62_layer_header(ui: &egui::Ui, screen: egui::Rect) {
+// Preserve the player submission order (profile, layer name, rule).
+fn paint_sm62_layer_header(appearance: SplitPreviewAppearance<'_>, ui: &egui::Ui, screen: egui::Rect) {
     let label = |x, y, text, font, color| {
         paint_sm62_player_label(
             ui,
@@ -114,16 +114,34 @@ fn paint_sm62_layer_header(ui: &egui::Ui, screen: egui::Rect) {
             color,
         )
     };
-    label(40.0, 17.0, "LAYER / 0", 0, Color32::from_rgb(193, 193, 192));
-    label(40.0, 49.0, "MAIN", 1, Color32::from_rgb(255, 248, 231));
+    let profile = appearance.profile;
+    if !profile.is_empty() && profile.len() <= 16 && profile.bytes().all(|c| (32..=126).contains(&c)) {
+        paint_sm62_player_label(ui, screen,
+            egui::Rect::from_min_size(egui::pos2(12.0, 17.0), egui::vec2(216.0, 21.0)),
+            profile, 0, egui::Align::Center, appearance.palette.secondary);
+    } else {
+        // The bitmap atlas used for static labels is ASCII-only; use the embedded
+        // display font for dynamic profile names, including Cyrillic.
+        let bounds = screen_rect(screen, 12.0, 17.0, 216.0, 21.0);
+        let painter = ui.painter().with_clip_rect(bounds.intersect(ui.clip_rect()));
+        let font = display_preview_font(20.0, screen.width() / DISPLAY_WIDTH);
+        let mut job = egui::text::LayoutJob::simple_singleline(profile.to_owned(), font, appearance.palette.secondary);
+        job.wrap.max_width = bounds.width();
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let galley = painter.layout_job(job);
+        painter.galley(bounds.center() - galley.size() / 2.0, galley, appearance.palette.secondary);
+    }
+    label(40.0, 49.0, "MAIN", 1, appearance.palette.text);
     ui.painter().rect_filled(
         screen_rect(screen, 72.0, 41.0, 96.0, 3.0),
         0.0,
-        Color32::from_rgb(242, 219, 149),
+        appearance.palette.accent,
     );
 }
 
-fn paint_sm62_language(ui: &egui::Ui, screen: egui::Rect, language: Option<&str>) {
+fn paint_sm62_language(appearance: SplitPreviewAppearance<'_>, ui: &egui::Ui, screen: egui::Rect, language: Option<&str>) {
     if let Some(language) = language {
         paint_sm62_player_label(
             ui,
@@ -132,13 +150,13 @@ fn paint_sm62_language(ui: &egui::Ui, screen: egui::Rect, language: Option<&str>
             language,
             1,
             egui::Align::Max,
-            Color32::from_rgb(255, 248, 231),
+            appearance.palette.text,
         );
     }
 }
 
-fn paint_sm62_player(ui: &egui::Ui, screen: egui::Rect, language: Option<&str>) {
-    let cream = Color32::from_rgb(255, 248, 231);
+fn paint_sm62_player(appearance: SplitPreviewAppearance<'_>, ui: &egui::Ui, screen: egui::Rect, language: Option<&str>) {
+    let cream = appearance.palette.text;
     let label = |x, y, w, h, text, font, align, color| {
         paint_sm62_player_label(
             ui,
@@ -150,11 +168,11 @@ fn paint_sm62_player(ui: &egui::Ui, screen: egui::Rect, language: Option<&str>) 
             color,
         )
     };
-    paint_sm62_layer_header(ui, screen);
+    paint_sm62_layer_header(appearance, ui, screen);
     ui.painter().rect_filled(
         screen_rect(screen, 20.0, 121.0, 5.0, 17.0),
         0.0,
-        Color32::from_rgb(242, 219, 149),
+        appearance.palette.accent,
     );
     // Exact preview placeholders; never replace these with host metadata or firmware fallbacks.
     label(
@@ -180,7 +198,7 @@ fn paint_sm62_player(ui: &egui::Ui, screen: egui::Rect, language: Option<&str>) 
     ui.painter().rect_filled(
         screen_rect(screen, 20.0, 193.0, 200.0, 5.0),
         0.0,
-        Color32::from_rgb(131, 127, 118),
+        appearance.palette.subdued,
     );
     label(
         20.0,
@@ -190,9 +208,9 @@ fn paint_sm62_player(ui: &egui::Ui, screen: egui::Rect, language: Option<&str>) 
         "--:-- / --:--",
         1,
         egui::Align::Max,
-        Color32::from_rgb(146, 146, 145),
+        appearance.palette.muted,
     );
-    paint_sm62_language(ui, screen, language);
+    paint_sm62_language(appearance, ui, screen, language);
 }
 
 #[cfg(test)]
@@ -209,7 +227,7 @@ mod player_bitmap_tests {
                 crate::app::discard_texture_deltas(ctx.run_ui(egui::RawInput::default(), |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         paint_sm62_screen(
-                            ui,
+                            default_split_preview(), ui,
                             screen,
                             &[1, 0, 20, 1, 1],
                             0,
@@ -236,13 +254,13 @@ mod player_bitmap_tests {
             for (i, x, y, w, h, cx, cy, cw, ch, color) in [
                 (
                     0,
-                    75.0,
+                    89.0,
                     20.0,
-                    10.0,
+                    12.0,
                     14.0,
-                    40.0,
+                    12.0,
                     17.0,
-                    160.0,
+                    216.0,
                     21.0,
                     Color32::from_rgb(193, 193, 192),
                 ),
@@ -319,7 +337,7 @@ mod player_bitmap_tests {
             );
             assert_ne!(
                 meshes[0].1.texture_id, meshes[7].1.texture_id,
-                "regular layer and medium MAIN are different firmware fonts"
+                "regular profile and medium MAIN are different firmware fonts"
             );
         }
     }
@@ -345,7 +363,7 @@ mod player_bitmap_tests {
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
                         paint_sm62_screen(
-                            ui,
+                            default_split_preview(), ui,
                             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 280.0)),
                             &[1, 0, 20, 1, 1],
                             0,
