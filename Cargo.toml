@@ -34,6 +34,7 @@ name = "entropy"
 path = "src/main.rs"
 
 [build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 winresource = "0.1"
 serde = { version = "1", features = ["derive"] }
 toml = "=0.8.2"

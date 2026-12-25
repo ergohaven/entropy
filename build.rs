@@ -9,7 +9,29 @@ mod key_legends_build;
 
 const WINDOWS_ICON_PATH: &str = "assets/entropy.ico";
 
+fn generate_app_icons() {
+    println!("cargo:rerun-if-changed=assets/entropy.png");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let source = image::load_from_memory_with_format(
+        include_bytes!("assets/entropy.png"),
+        image::ImageFormat::Png,
+    )
+    .expect("invalid app icon")
+    .into_rgba8();
+    for size in [22, 32, 48, 64] {
+        let icon = image::imageops::resize(
+            &source,
+            size,
+            size,
+            image::imageops::FilterType::Lanczos3,
+        );
+        std::fs::write(out.join(format!("icon-{size}.rgba")), icon.as_raw())
+            .expect("could not write app icon");
+    }
+}
+
 fn main() {
+    generate_app_icons();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
     let public_version = public_version();

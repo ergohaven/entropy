@@ -402,7 +402,7 @@ fn main() -> eframe::Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
         .with_app_id(APP_ID)
-        .with_icon(app_icon::egui_icon(64))
+        .with_icon(app_icon::egui_icon())
         .with_inner_size(initial_window_size())
         .with_min_inner_size([800.0, 500.0]);
     #[cfg(target_os = "windows")]

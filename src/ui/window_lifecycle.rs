@@ -835,7 +835,7 @@ impl EntropyApp {
         if self.tray_icon.is_some() {
             return;
         }
-        let Some(icon) = crate::app_icon::tray_icon(32) else {
+        let Some(icon) = crate::app_icon::tray_icon() else {
             return;
         };
         self.bind_tray_handlers(ctx);

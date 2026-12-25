@@ -174,12 +174,13 @@ impl ksni::Tray for EntropyTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        [22, 32, 48]
+        use crate::app_icon::IconSize;
+        [IconSize::Small, IconSize::Tray, IconSize::Large]
             .into_iter()
             .map(|size| ksni::Icon {
                 width: size as i32,
                 height: size as i32,
-                data: argb_from_rgba(&crate::app_icon::rgba_icon(size)),
+                data: argb_from_rgba(size.rgba()),
             })
             .collect()
     }
