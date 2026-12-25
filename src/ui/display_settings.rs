@@ -5477,8 +5477,21 @@ mod tests {
                 draw();let bottom=draw();drop(draw);
                 let shared=if russian {"Общие настройки экранов"} else {"Shared display settings"};
                 let symbol=if russian {"Раскладка"} else {"Layout"};
-                let shared_center=bottom.shapes.iter().find_map(|s|match &s.shape {egui::Shape::Text(t) if t.galley.job.text==shared=>Some(t.pos.x+t.galley.rect.center().x),_=>None}).unwrap();
-                assert!((shared_center-center).abs()<2.0,"shared heading must be centered over the settings column, width={width}");
+                let description = if russian {
+                    "Изменения применяются к обоим экранам"
+                } else {
+                    "Changes apply to both displays"
+                };
+                for text in [shared, description] {
+                    let text_center = bottom.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.job.text == text => {
+                            Some(t.pos.x + t.galley.rect.center().x)
+                        }
+                        _ => None,
+                    }).unwrap_or_else(|| panic!("missing {text} at width {width}"));
+                    assert!((text_center - center).abs() < 2.0,
+                        "{text} must be centered over the settings column, width={width}");
+                }
                 let left=bottom.shapes.iter().find_map(|s|match &s.shape {egui::Shape::Text(t) if t.galley.job.text==symbol=>Some(t.pos.x-2.0),_=>None}).unwrap();
                 let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(&ctx);
                 let gutter = metrics.settings_content_width() - metrics.settings_row_content_width();

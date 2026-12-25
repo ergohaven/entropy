@@ -284,22 +284,24 @@ fn split_display_shared_controls(
         && language.is_none() && stars.is_none() && appearance.is_none() {
         return;
     }
-    crate::ui_style::settings_section_header(
-        ui,
-        if russian {
-            "Общие настройки экранов"
+    ui.vertical_centered(|ui| {
+        crate::ui_style::settings_section_header(
+            ui,
+            if russian {
+                "Общие настройки экранов"
+            } else {
+                "Shared display settings"
+            },
+            if russian {
+                "Изменения применяются к обоим экранам"
+            } else {
+                "Changes apply to both displays"
+            },
+        ).on_hover_text(if russian {
+            "Эти настройки применяются сразу к обоим дисплеям, независимо от выбранной половинки"
         } else {
-            "Shared display settings"
-        },
-        if russian {
-            "Изменения применяются к обоим экранам"
-        } else {
-            "Changes apply to both displays"
-        },
-    ).on_hover_text(if russian {
-        "Эти настройки применяются сразу к обоим дисплеям, независимо от выбранной половинки"
-    } else {
-        "These settings apply to both displays, regardless of the selected half"
+            "These settings apply to both displays, regardless of the selected half"
+        });
     });
     if let Some(draw_appearance) = appearance {
         split_display_group(ui, russian, "Внешний вид", "Appearance");
