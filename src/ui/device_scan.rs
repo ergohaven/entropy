@@ -234,6 +234,12 @@ impl EntropyApp {
             let _ = requests.send((usb_only, tx));
             return;
         }
+        // Unit tests without a scripted scan must never enumerate host hardware.
+        // Complete through the normal receiver so polling still exercises the state machine.
+        if cfg!(test) {
+            let _ = tx.send(Ok(Vec::new()));
+            return;
+        }
         std::thread::spawn(move || {
             let result = if usb_only { DeviceManager::scan_usb_devices() }
                 else { DeviceManager::scan_devices() };
@@ -698,6 +704,19 @@ mod tests {
             path: format!("/nonexistent/entropy-test-{name}"),
             instance_token: "original-instance".to_owned(),
             firmware: FirmwareProtocol::Vial,
+        }
+    }
+
+    #[test]
+    fn unscripted_scans_complete_without_host_devices() {
+        for usb_only in [false, true] {
+            let mut app = EntropyApp::new_inert_for_test();
+            app.device_manager.replace_devices(vec![scan_test_device("previous")]);
+            app.start_device_scan_kind(usb_only);
+            assert!(matches!(app.device_scan_state, DeviceScanState::Scanning { .. }));
+            app.poll_device_scan(&egui::Context::default());
+            assert!(matches!(app.device_scan_state, DeviceScanState::Idle));
+            assert!(app.device_manager.devices().is_empty());
         }
     }
 

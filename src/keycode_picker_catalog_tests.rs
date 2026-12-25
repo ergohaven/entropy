@@ -121,7 +121,7 @@ fn shared_catalog_search_tracks_all_direct_modifier_choices() {
         _ => None,
     }).collect();
     assert_eq!(all.len(), 30);
-    picker.search.query = "Ctrl Alt Super".into();
+    picker.search.query = format!("Ctrl Alt {}", crate::keycode::gui_sym());
     picker.refresh_vial_search_results();
     assert!(picker.search.results().iter().any(|row| row.action == PickerAction::PickModKey(0x0D00)), "generated combination must be searchable by its modifier names");
 }
