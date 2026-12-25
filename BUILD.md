@@ -291,7 +291,7 @@ repository at `/work` and runs as your own user, so everything it writes —
 afterwards. Setting `DOCKER_IMAGE_READY=1` skips the image build, for CI setups
 that build it in a separate, layer-cached step.
 
-The image pins its base by digest, not by tag: `rust:1.97-bookworm` is rebuilt
+The image pins its base by digest, not by tag: `rust:1.100.1-bookworm` is rebuilt
 upstream, and without the digest the same `Dockerfile` would give a different
 toolchain on different days. The Debian archive is pinned too — `DEBIAN_SNAPSHOT`
 points `apt` at a dated snapshot instead of the rolling mirror, so the build

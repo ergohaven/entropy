@@ -1,10 +1,10 @@
 # Self-contained Linux build & packaging toolchain for Entropy: deb, rpm and
 # archlinux via nfpm, plus the AppImage. Lets `task docker:linux` produce the
 # same artifacts on any host with Docker, regardless of what is installed there.
-# Базовый образ пиннится дайджестом: тег rust:1.97-bookworm пересобирается
+# Базовый образ пиннится дайджестом: тег rust:1.100.1-bookworm пересобирается
 # апстримом, и «тот же Dockerfile» иначе даёт разный тулчейн в разные дни.
 # Дайджест индекса, а не конкретной платформы, — образ собирается и на arm64.
-ARG RUST_IMAGE=rust:1.97-bookworm@sha256:705e294093973d7c10e83400393dce7b3611f8e03e55a80af7fff6d02ae1affb
+ARG RUST_IMAGE=rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
 FROM ${RUST_IMAGE}
 
 ARG DEBIAN_FRONTEND=noninteractive

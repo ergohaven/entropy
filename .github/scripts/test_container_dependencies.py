@@ -96,7 +96,7 @@ elif name=='apt-helper':
     def test_base_snapshot_and_authentication_policy_remain_pinned(self):
         dockerfile = (ROOT / 'Dockerfile').read_text()
         self.assertIn('ARG DEBIAN_SNAPSHOT=20260901T000000Z', dockerfile)
-        self.assertIn('rust:1.97-bookworm@sha256:705e294093973d7c10e83400393dce7b3611f8e03e55a80af7fff6d02ae1affb', dockerfile)
+        self.assertIn('rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d', dockerfile)
         installer = (ROOT / 'scripts/install_debian_dependencies.sh').read_text()
         self.assertNotIn('--allow-unauthenticated', installer)
         self.assertNotIn('trusted=yes', installer)
