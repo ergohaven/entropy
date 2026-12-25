@@ -103,6 +103,15 @@ fn describe_devices(devices: &[Device]) -> String {
 }
 
 impl Device {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_hpd_v2_trackball(&self) -> bool {
+        // HPD v2 modules share a PID. Match the product strings from the two trackball builds.
+        self.vendor_id == ERGOHAVEN_VENDOR_ID
+            && self.product_id == 0x0051
+            && !self.is_bluetooth_transport()
+            && matches!(self.name.trim(), "HPD v2 ball/enc" | "HPD v2 enc/ball")
+    }
+
     /// Explicit firmware product marker, never inferred from USB or shared PID alone.
     pub(crate) fn is_named_k03_qube(&self) -> bool {
         self.product_id == 0x0070 && self.named_classic_qube().is_some()
@@ -914,6 +923,25 @@ fn drop_vial_twins_of_rynk_boards(devices: &mut Vec<Device>, rynk: &[Device]) {
 mod tests {
     use super::*;
     include!("device_usb_identity_tests.rs");
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn hpd_trackball_requires_matching_usb_identity() {
+        for (name, vid, pid, bus, expected) in [
+            ("HPD v2 ball/enc", ERGOHAVEN_VENDOR_ID, 0x0051, "Usb", true),
+            (" HPD v2 enc/ball ", ERGOHAVEN_VENDOR_ID, 0x0051, "Usb", true),
+            ("HPD v2 enc/enc", ERGOHAVEN_VENDOR_ID, 0x0051, "Usb", false),
+            ("HPD v2 enc/ball", ERGOHAVEN_VENDOR_ID, 0x0052, "Usb", false),
+            ("HPD v2 enc/ball", 0x1234, 0x0051, "Usb", false),
+            ("HPD v2 enc/ball", ERGOHAVEN_VENDOR_ID, 0x0051, "Bluetooth", false),
+        ] {
+            let mut device = test_usb_device("3-2", 9, pid);
+            device.vendor_id = vid;
+            device.bus_type = bus.into();
+            device.name = name.into();
+            assert_eq!(device.is_hpd_v2_trackball(), expected, "{device:?}");
+        }
+    }
 
     fn test_device(bus_type: &str, path: &str) -> Device {
         Device {

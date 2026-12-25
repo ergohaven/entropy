@@ -87,15 +87,40 @@ impl EntropyApp {
         let now = std::time::Instant::now();
         let poll_interval = self.matrix_tester_poll_interval();
 
-        if now.duration_since(self.matrix_tester_last_poll) >= poll_interval {
+        let remaining = self.matrix_poll_remaining(now, poll_interval);
+        if remaining.is_zero() {
             match self.start_vial_matrix_poll(ctx, rows, cols, remember_ever_pressed) {
                 VialHidTaskStart::Started => {
                     self.matrix_tester_last_poll = now;
                 }
                 VialHidTaskStart::Busy | VialHidTaskStart::NoDevice => {}
             }
+            ctx.request_repaint_after(poll_interval);
+        } else {
+            ctx.request_repaint_after(remaining);
         }
-        ctx.request_repaint_after(poll_interval);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn matrix_poll_remaining(
+        &self,
+        now: std::time::Instant,
+        interval: std::time::Duration,
+    ) -> std::time::Duration {
+        interval.saturating_sub(now.duration_since(self.matrix_tester_last_poll))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pace_hpd_matrix_poll(&mut self, completed_at: std::time::Instant) {
+        // A slow exchange can consume the whole start-to-start interval. Count
+        // from the worker reply so a late UI frame does not add another delay.
+        if self
+            .selected_device
+            .and_then(|idx| self.device_manager.devices().get(idx))
+            .is_some_and(crate::device::Device::is_hpd_v2_trackball)
+        {
+            self.matrix_tester_last_poll = completed_at;
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -410,6 +435,38 @@ fn matrix_tester_poll_interval_for_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn hpd_trackball_matrix_poll_waits_from_worker_completion() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        for (name, paced) in [
+            ("HPD v2 ball/enc", true),
+            ("HPD v2 enc/ball", true),
+            ("HPD v2 enc/enc", false),
+        ] {
+            let mut app = EntropyApp::new_inert_for_test();
+            let mut device = crate::device::test_usb_device("3-2", 9, 0x0051);
+            device.name = name.into();
+            app.device_manager.replace_devices(vec![device]);
+            app.selected_device = Some(0);
+            let interval = app.matrix_tester_poll_interval();
+            let start = std::time::Instant::now();
+            app.matrix_tester_last_poll = start;
+            let reply = start + 2 * interval;
+            app.pace_hpd_matrix_poll(reply);
+            let remaining = |now| app.matrix_poll_remaining(now, interval);
+            if paced {
+                assert_eq!(remaining(reply), interval);
+                let tick = std::time::Duration::from_nanos(1);
+                assert_eq!(remaining(reply + interval - tick), tick);
+                assert!(remaining(reply + interval).is_zero());
+            } else {
+                assert_eq!(app.matrix_tester_last_poll, start);
+                assert!(remaining(reply).is_zero());
+            }
+        }
+    }
 
     #[test]
     fn macos_bluetooth_matrix_polling_keeps_realtime_cadence() {

@@ -482,6 +482,7 @@ enum VialHidOutcome {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct VialHidTaskResult {
+    completed_at: std::time::Instant,
     hid_device: Option<crate::device_session::DeviceSession>,
     operation: VialHidOperation,
     outcome: Result<VialHidOutcome, String>,
@@ -1011,6 +1012,7 @@ impl EntropyApp {
             let hid_device = (!disconnected).then_some(hid_device);
             let outcome = outcome.map_err(|error| format!("{error:#}"));
             let _ = sender.send(VialHidTaskResult {
+                completed_at: std::time::Instant::now(),
                 hid_device,
                 operation,
                 outcome,
@@ -1206,6 +1208,9 @@ impl EntropyApp {
             return;
         }
 
+        if matches!(result.operation, VialHidOperation::Matrix { .. }) {
+            self.pace_hpd_matrix_poll(result.completed_at);
+        }
         self.hid_device = result.hid_device;
         match result.outcome {
             Ok(VialHidOutcome::ResidentExportPrepared(json)) => {
@@ -2561,6 +2566,7 @@ mod tests {
             });
             sender
                 .send(VialHidTaskResult {
+                    completed_at: std::time::Instant::now(),
                     hid_device: None,
                     operation,
                     outcome: Ok(VialHidOutcome::MacrosWritten(losses.clone())),
