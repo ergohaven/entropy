@@ -56,7 +56,7 @@ fn sm62_review_confirmed_deletion_does_not_reimport_stale_recovery() {
         let mut bridge=crate::qmk_hid_host::test_start_bridge(device.clone(),Default::default(),hid.shared_output(),None,crate::qmk_hid_host::HostProtocol::Selected(false),||None);
         bridge.bind_selected_application_layout_device(key);bridge.set_selected_application_layout_support(true);
         bridge.set_application_layout_snapshot(crate::application_layouts::ApplicationLayoutSnapshot::firmware_default());
-        if dedicated {assert!(bridge.adopt_selected_hid(hid).is_ok());} else {app.shared_hid_output=hid.shared_output();app.hid_device=Some(hid.into());}
+        if dedicated {assert!(bridge.adopt_selected_hid(hid, false).is_ok());} else {app.shared_hid_output=hid.shared_output();app.hid_device=Some(hid.into());}
         app.qmk_hid_hosts.insert(device.path.clone(),bridge);
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(12);
         loop {app.update_application_layout_runtime_with(Default::default());if app.application_layout_settings().unwrap().layouts[&id].layers[0][0]==9 {break;}assert!(std::time::Instant::now()<deadline,"confirmed C profile never reached the standard menu, role={role}, dedicated={dedicated}");std::thread::sleep(std::time::Duration::from_millis(5));}
@@ -112,7 +112,7 @@ fn sm62_review_blank_connection_does_not_store_automatic_templates() {
         let mut bridge=crate::qmk_hid_host::test_start_bridge(device.clone(),Default::default(),hid.shared_output(),None,crate::qmk_hid_host::HostProtocol::Selected(false),||None);
         bridge.bind_selected_application_layout_device(key);bridge.set_selected_application_layout_support(true);
         bridge.set_application_layout_snapshot(crate::application_layouts::ApplicationLayoutSnapshot::firmware_default());
-        if dedicated {assert!(bridge.adopt_selected_hid(hid).is_ok());} else {app.shared_hid_output=hid.shared_output();app.hid_device=Some(hid.into());}
+        if dedicated {assert!(bridge.adopt_selected_hid(hid, false).is_ok());} else {app.shared_hid_output=hid.shared_output();app.hid_device=Some(hid.into());}
         app.qmk_hid_hosts.insert(device.path.clone(),bridge);
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(12);
         loop {
@@ -166,7 +166,7 @@ fn sm62_p2_background_store_recovers_export_without_reconnect() {
         let mut bridge=crate::qmk_hid_host::test_start_bridge(device.clone(),Default::default(),hid.shared_output(),None,crate::qmk_hid_host::HostProtocol::Selected(false),||None);
         bridge.bind_selected_application_layout_device(key);bridge.set_selected_application_layout_support(true);
         bridge.set_application_layout_snapshot(crate::application_layouts::ApplicationLayoutSnapshot::firmware_default());
-        if dedicated {assert!(bridge.adopt_selected_hid(hid).is_ok());} else {app.shared_hid_output=hid.shared_output();app.hid_device=Some(hid.into());}
+        if dedicated {assert!(bridge.adopt_selected_hid(hid, false).is_ok());} else {app.shared_hid_output=hid.shared_output();app.hid_device=Some(hid.into());}
         app.qmk_hid_hosts.insert(device.path.clone(),bridge);
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(12);
         loop {

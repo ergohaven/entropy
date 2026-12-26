@@ -175,28 +175,10 @@ pub(crate) struct AppSettings {
     pub(crate) text_expansion_rules: Vec<crate::text_expander::TextExpansionRule>,
     #[serde(default = "default_layout_sync_enabled")]
     pub(crate) layout_sync_enabled: bool,
-    /// Rynk boards whose host data keeps going while they are not selected,
-    /// across restarts and replugs: each one selected before.
-    #[serde(default)]
-    pub(crate) rynk_host_boards: Vec<RynkHostBoard>,
     #[serde(default)]
     pub(crate) typing_trainer: TypingTrainerSettings,
     #[serde(default)]
     pub(crate) typing_trainer_history: Vec<TypingTrainerRunRecord>,
-}
-
-/// A Rynk board and the host data its bridge sent when it was last selected.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct RynkHostBoard {
-    pub(crate) identity: crate::device::DeviceIdentity,
-    #[serde(default)]
-    pub(crate) time: bool,
-    #[serde(default)]
-    pub(crate) volume: bool,
-    #[serde(default)]
-    pub(crate) layout: bool,
-    #[serde(default)]
-    pub(crate) media: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -332,7 +314,6 @@ impl Default for AppSettings {
             text_expander_rule_files: Vec::new(),
             text_expansion_rules: Vec::new(),
             layout_sync_enabled: default_layout_sync_enabled(),
-            rynk_host_boards: Vec::new(),
             typing_trainer: TypingTrainerSettings::default(),
             typing_trainer_history: Vec::new(),
         }

@@ -307,11 +307,14 @@ impl EntropyApp {
                         self.apply_device_scan_result_inner(merged, false);
                     } else { self.apply_device_scan_result(devices); }
                 },
-                Err(error) => log::warn!("{error}; preserving the previous device list"),
+                Err(error) => {
+                    log::warn!("{error}; preserving the previous device list");
+                    return;
+                }
             }
-            // A Rynk board selected before gets its bridge back once it is
-            // found, whether it is selected now or not.
-            self.sync_rynk_host_bridges();
+            // Reconcile hosts after full discovery and after USB hotplug,
+            // even when the editor is still on the device picker.
+            self.sync_qmk_hid_host_bridges();
         }
     }
 
@@ -571,8 +574,6 @@ impl EntropyApp {
                     // Rynk link can break under a board that stays plugged in.
                     // Do not wait for another OS re-enumeration to reopen it.
                     self.start_connect(idx);
-                } else {
-                    self.sync_qmk_hid_host_bridges();
                 }
                 return;
             }

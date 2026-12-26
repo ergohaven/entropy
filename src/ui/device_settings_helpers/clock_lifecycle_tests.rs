@@ -5,6 +5,33 @@ use crate::hid::{HidDevice, SharedHidOutput, TestHidRecorder};
 use crate::qmk_hid_host::{test_start_bridge, HostDataMode, HostProtocol, QmkHidHostBridge};
 use std::time::{Duration, Instant};
 
+#[test]
+fn phenom_and_macropad_get_background_owners_without_an_editor_selection() {
+    let phenom = crate::device::test_usb_device("3-3", 5, 0x52);
+    let macropad = crate::device::test_usb_device("3-2", 9, 0x42);
+    let mut app = EntropyApp::new_inert_for_test();
+    app.device_manager.replace_devices(vec![phenom.clone(), macropad.clone()]);
+    app.sync_qmk_hid_host_bridges_with(&mut QmkHidHostBridge::test_inert);
+    assert!(app.selected_device.is_none());
+    assert!(app.qmk_hid_hosts.contains_key(&phenom.path));
+    assert!(app.qmk_hid_hosts.contains_key(&macropad.path));
+
+    attach(&mut app, 0, true);
+    app.sync_qmk_hid_host_bridges_with(&mut QmkHidHostBridge::test_inert);
+    let macropad_owner = app.qmk_hid_hosts[&macropad.path].application_layout_owner_incarnation();
+    assert!(app.qmk_hid_hosts[&phenom.path].uses_shared_output());
+    assert!(!app.qmk_hid_hosts[&macropad.path].uses_shared_output());
+
+    app.app_settings.layout_sync_enabled = false;
+    app.sync_qmk_hid_host_bridges_with(&mut QmkHidHostBridge::test_inert);
+    assert_eq!(app.qmk_hid_hosts[&macropad.path].application_layout_owner_incarnation(), macropad_owner);
+
+    app.device_manager.replace_devices(vec![phenom.clone()]);
+    app.sync_qmk_hid_host_bridges_with(&mut QmkHidHostBridge::test_inert);
+    assert!(!app.qmk_hid_hosts.contains_key(&macropad.path));
+    assert!(app.qmk_hid_hosts[&phenom.path].uses_shared_output());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn generic_usb_serial_handoff_keeps_distinct_parents_and_excludes_composite_alias() {
@@ -33,7 +60,7 @@ fn generic_usb_serial_handoff_keeps_distinct_parents_and_excludes_composite_alia
     assert!(!app.qmk_hid_hosts[&a.path].uses_shared_output());
     assert_eq!(
         app.qmk_hid_hosts[&a.path].protocol(),
-        HostProtocol::Discover
+        HostProtocol::Background
     );
     assert_eq!(app.qmk_hid_hosts[&a.path].mode(), mode);
     for _ in 0..3 {
@@ -61,8 +88,8 @@ fn generic_usb_serial_handoff_keeps_distinct_parents_and_excludes_composite_alia
         "same composite device must remain exclusively owned by the connector"
     );
     assert_eq!(
-        starts, 3,
-        "one shared A, one dedicated A and one shared B only"
+        starts, 4,
+        "A and B each start as editor and background owners; no alias opens"
     );
 }
 
@@ -154,18 +181,15 @@ impl Factory {
         protocol: HostProtocol,
     ) -> QmkHidHostBridge {
         assert!(
-            mode.time && !mode.volume && !mode.layout && !mode.media,
+            !mode.volume && !mode.layout && !mode.media,
             "fixture must not invoke OS desktop services"
         );
         self.starts
             .push((target.path.clone(), shared.is_some(), protocol));
         let dedicated = if shared.is_none() {
             let (hid, recorder) = HidDevice::test_device();
-            let mut reply = [0xff; 32];
-            for (slot, qsid) in (357u16..=366).enumerate() {
-                reply[slot * 2..slot * 2 + 2].copy_from_slice(&qsid.to_le_bytes());
-            }
-            recorder.respond_with([reply]);
+            let features: &[&str] = if mode.time { &["time"] } else { &[] };
+            crate::qmk_hid_host::test_script_host_definition(&recorder, features, mode.time);
             self.dedicated.push((target.path.clone(), recorder));
             Some(hid)
         } else {
@@ -253,11 +277,11 @@ fn selected_clock_bridge_adopts_exact_hid_owner_without_a_lease_gap() {
 
     let before = recorder.requests().len();
     bridge
-        .adopt_selected_hid(hid)
+        .adopt_selected_hid(hid, false)
         .unwrap_or_else(|_| panic!("selected HID owner was not adopted"));
 
     assert!(!bridge.uses_shared_output());
-    assert_eq!(bridge.protocol(), HostProtocol::Discover);
+    assert_eq!(bridge.protocol(), HostProtocol::Background);
     wait(&recorder, before, 0xba, Some(1));
     no_clear(&recorder);
 }
@@ -288,7 +312,7 @@ fn production_selection_moves_old_usb_owner_into_existing_background_bridge() {
     assert!(!app.qmk_hid_hosts[&a.path].uses_shared_output());
     assert_eq!(
         app.qmk_hid_hosts[&a.path].protocol(),
-        HostProtocol::Discover
+        HostProtocol::Background
     );
 }
 
@@ -328,7 +352,7 @@ fn production_selection_to_bluetooth_keeps_macropad_owner_in_background() {
     assert!(!app.qmk_hid_hosts[&macropad.path].uses_shared_output());
     assert_eq!(
         app.qmk_hid_hosts[&macropad.path].protocol(),
-        HostProtocol::Discover
+        HostProtocol::Background
     );
 }
 
@@ -342,7 +366,7 @@ fn pending_new_selection_cannot_open_cancelled_loading_endpoint_in_background() 
     app.device_manager.replace_devices(vec![a, b.clone()]);
     app.qmk_hid_hosts.insert(
         b.path.clone(),
-        factory.start(b.clone(), time_mode(), None, HostProtocol::Discover),
+        factory.start(b.clone(), time_mode(), None, HostProtocol::Background),
     );
     let recording = factory.recorder(&b);
     wait(&recording, 0, 0xaf, None);
@@ -376,7 +400,7 @@ fn bluetooth_reconnect_of_b_does_not_stop_distinct_background_a() {
         .replace_devices(vec![a.clone(), b.clone()]);
     app.qmk_hid_hosts.insert(
         a.path.clone(),
-        factory.start(a.clone(), time_mode(), None, HostProtocol::Discover),
+        factory.start(a.clone(), time_mode(), None, HostProtocol::Background),
     );
     let background_a = factory.recorder(&a);
     let selected_b = attach(&mut app, 1, true);
@@ -403,7 +427,7 @@ fn production_connect_and_loading_scan_keep_existing_background_owner() {
         .replace_devices(vec![a.clone(), b.clone()]);
     app.qmk_hid_hosts.insert(
         a.path.clone(),
-        factory.start(a.clone(), time_mode(), None, HostProtocol::Discover),
+        factory.start(a.clone(), time_mode(), None, HostProtocol::Background),
     );
     let background_a = factory.recorder(&a);
     wait(&background_a, 0, 0xaf, None);
@@ -443,7 +467,7 @@ fn loading_b_preserves_a_clock_and_unrelated_c_worker_then_no_host_keyboard_b() 
     let original_a = attach(&mut app, 0, true);
     app.qmk_hid_hosts.insert(
         c.path.clone(),
-        factory.start(c.clone(), time_mode(), None, HostProtocol::Discover),
+        factory.start(c.clone(), time_mode(), None, HostProtocol::Background),
     );
     factory.sync(&mut app);
     let c_recording = factory.recorder(&c);
@@ -458,13 +482,13 @@ fn loading_b_preserves_a_clock_and_unrelated_c_worker_then_no_host_keyboard_b() 
     }
     assert_eq!(
         factory.starts.len(),
-        3,
-        "A shared, C dedicated, A dedicated only"
+        4,
+        "A shared, B and C dedicated, then A dedicated"
     );
     assert!(!app.qmk_hid_hosts.contains_key(&b.path));
     assert_eq!(
         app.qmk_hid_hosts[&a.path].protocol(),
-        HostProtocol::Discover
+        HostProtocol::Background
     );
     let before_a = background_a.requests().len();
     let before_c = c_recording.requests().len();
@@ -473,7 +497,7 @@ fn loading_b_preserves_a_clock_and_unrelated_c_worker_then_no_host_keyboard_b() 
     // Vial/QMK/RMK keyboards without host metadata must not inherit A's mode.
     let b_recording = attach(&mut app, 1, false);
     factory.sync(&mut app);
-    assert_eq!(factory.starts.len(), 3);
+    assert_eq!(factory.starts.len(), 4);
     assert!(b_recording.requests().is_empty());
     let before = background_a.requests().len();
     wait(&background_a, before, 0xba, Some(1));
@@ -538,7 +562,7 @@ fn selection_releases_target_alias_and_does_not_reopen_it_while_loading() {
         .replace_devices(vec![a.clone(), alias.clone()]);
     app.qmk_hid_hosts.insert(
         a.path.clone(),
-        factory.start(a.clone(), time_mode(), None, HostProtocol::Discover),
+        factory.start(a.clone(), time_mode(), None, HostProtocol::Background),
     );
     let recording = factory.recorder(&a);
     wait(&recording, 0, 0xaf, None);
@@ -561,7 +585,7 @@ fn replacement_at_same_path_cannot_inherit_known_background_clock_mode() {
         .replace_devices(vec![a.clone(), b.clone()]);
     app.qmk_hid_hosts.insert(
         a.path.clone(),
-        factory.start(a.clone(), time_mode(), None, HostProtocol::Discover),
+        factory.start(a.clone(), time_mode(), None, HostProtocol::Background),
     );
     wait(&factory.recorder(&a), 0, 0xaf, None);
     let mut replaced = a.clone();
@@ -569,8 +593,8 @@ fn replacement_at_same_path_cannot_inherit_known_background_clock_mode() {
     app.device_manager.replace_devices(vec![replaced, b]);
     loading(&mut app, 1);
     factory.sync(&mut app);
-    assert!(app.qmk_hid_hosts.is_empty());
-    assert_eq!(factory.starts.len(), 1);
+    assert_eq!(app.qmk_hid_hosts[&a.path].mode(), HostDataMode::default());
+    assert_eq!(factory.starts.len(), 2);
 }
 
 #[test]
@@ -585,7 +609,7 @@ fn failed_b_connection_and_picker_scan_keep_a_but_remove_disconnected_c() {
     for d in [&a, &c] {
         app.qmk_hid_hosts.insert(
             d.path.clone(),
-            factory.start(d.clone(), time_mode(), None, HostProtocol::Discover),
+            factory.start(d.clone(), time_mode(), None, HostProtocol::Background),
         );
     }
     let background_a = factory.recorder(&a);

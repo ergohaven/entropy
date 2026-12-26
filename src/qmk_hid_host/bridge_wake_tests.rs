@@ -123,6 +123,55 @@ const LAYOUT: HostDataMode = HostDataMode {
 };
 
 #[test]
+fn two_background_vial_owners_follow_the_same_layout_without_sharing_hid() {
+    let desktop = CellDesktop::default();
+    let layout = desktop.layout.clone();
+    let service = HostDataService::start(move || desktop.clone());
+    let start = |id, source: &str, features: &[&str]| {
+        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        test_script_host_definition(&recorder, features, false);
+        let mut device = target(id);
+        device.path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(source).display().to_string();
+        let mut hid = Some(hid);
+        let bridge = QmkHidHostBridge::start_with_desktop_service(
+            device, Default::default(), None, HostProtocol::Background, service.clone(),
+            move |_, _| Ok(HostDataHid::Dedicated(hid.take().expect("fixture reopened"))),
+        );
+        bridge.set_background_layout_sync(true);
+        (bridge, recorder)
+    };
+    let (mut a, packets_a) = start("first", "src/qmk_hid_host.rs", &["layout", "time"]);
+    let (mut b, packets_b) = start("second", "src/hid.rs", &["layout"]);
+    let deadline = Duration::from_secs(5);
+    for packets in [&packets_a, &packets_b] {
+        await_report(packets, 0, deadline, |r| r.starts_with(&[DATA_LAYOUT, 0]));
+    }
+    assert!(packets_a.requests().iter().any(|r| r[0] == DATA_TIME));
+    assert!(!packets_b.requests().iter().any(|r| r[0] == DATA_TIME));
+
+    a.set_background_layout_sync(false);
+    b.set_background_layout_sync(false);
+    let until = Instant::now() + deadline;
+    while a.layout_label().is_some() || b.layout_label().is_some() {
+        assert!(Instant::now() < until, "layout sync did not turn off");
+        thread::sleep(Duration::from_millis(2));
+    }
+    layout.store(1, Ordering::Release);
+    service.owner.shared.store_for_test(|snapshot| snapshot.layout = Some(1));
+    for packets in [&packets_a, &packets_b] {
+        assert!(!packets.requests().iter().any(|r| r.starts_with(&[DATA_LAYOUT, 1])));
+    }
+    a.set_background_layout_sync(true);
+    b.set_background_layout_sync(true);
+    for packets in [&packets_a, &packets_b] {
+        await_report(packets, 0, deadline, |r| r.starts_with(&[DATA_LAYOUT, 1]));
+        assert_eq!(packets.requests().iter().filter(|r| r.starts_with(&[0xfe, 0x01])).count(), 1);
+    }
+    stop_and_join(&mut a);
+    stop_and_join(&mut b);
+}
+
+#[test]
 fn desktop_lanes_sleep_until_their_next_sample() {
     let service = HostDataService::start(CellDesktop::default);
     let bridge = Arc::new(BridgeWake::default());
@@ -234,7 +283,8 @@ fn a_handed_over_owner_wakes_an_idle_bridge() {
         mut bridge, _owner, ..
     } = start_idle_layout_bridge("handoff", CellDesktop::default());
     let (dedicated, dedicated_reports) = crate::hid::HidDevice::test_device();
-    assert!(bridge.adopt_selected_hid(dedicated).is_ok());
+    bridge.set_background_layout_sync(true);
+    assert!(bridge.adopt_selected_hid(dedicated, true).is_ok());
     // The adopted owner gets the layout again on the bridge's next pass.
     await_report(&dedicated_reports, 0, Duration::from_secs(5), |r| {
         r[..2] == [DATA_LAYOUT, 0]

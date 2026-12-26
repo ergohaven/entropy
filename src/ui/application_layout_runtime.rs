@@ -2003,6 +2003,62 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn phenom_and_macropad_receive_their_own_foreground_profiles_together() {
+        use crate::app_discovery::{ApplicationDiscoverySnapshot, ForegroundState, ForegroundStatus};
+        use crate::application_layouts::{ApplicationLayoutGeometry, DetectedApplication};
+        use crate::qmk_hid_host::{HostProtocol, QmkHidHostBridge};
+
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = EntropyApp::new_inert_for_test();
+        let phenom = crate::device::test_usb_device("3-3", 5, 0x52);
+        let macropad = crate::device::test_usb_device("3-2", 9, 0x42);
+        app.device_manager.replace_devices(vec![phenom.clone(), macropad.clone()]);
+        app.sync_qmk_hid_host_bridges_with(&mut QmkHidHostBridge::test_inert);
+
+        let descriptor = KeyboardLayout::from_vial_json(&serde_json::json!({
+            "matrix": {"rows": 1, "cols": 1}, "layouts": {"keymap": [["0,0"]]}
+        })).unwrap();
+        let mut capability = [0; 32];
+        capability[..4].copy_from_slice(&[0xeb, 9, 0x5a, 1]);
+        capability[8..20].copy_from_slice(&[16, 1, 1, 0, 1, 1, 22, 1, 13, 27, 4, 12]);
+        capability[20..22].copy_from_slice(&2500u16.to_le_bytes());
+        let phenom_geometry = ApplicationLayoutGeometry::capability(&capability, 0).unwrap().descriptor(&descriptor).unwrap();
+        let focus = DetectedApplication { executable: "multi-profile-editor".into(), display_name: "Editor".into(), ..Default::default() };
+        let expected = [
+            (&phenom, phenom_geometry, "vial-0000000000000052-phenom-0052", 4),
+            (&macropad, ApplicationLayoutGeometry::legacy(7).unwrap(), "vial-0000000000000042", 5),
+        ];
+        for (device, geometry, key, keycode) in expected {
+            // A verified, previously configured owner has its own saved library.
+            let bridge = app.qmk_hid_hosts.get_mut(&device.path).unwrap();
+            assert_eq!(bridge.protocol(), HostProtocol::Background);
+            bridge.set_selected_application_layout_geometry(Some(geometry));
+            bridge.set_selected_application_layout_support(true);
+            bridge.bind_selected_application_layout_device(key.into());
+
+            let settings = app.app_settings.application_layouts.entry(key.into()).or_default();
+            settings.geometry = Some(geometry);
+            let profile = settings.create_for_application(&focus);
+            let profile = settings.layouts.get_mut(&profile).unwrap();
+            profile.layers = vec![vec![0; geometry.controls()]; 16];
+            profile.set_keycode(0, 0, keycode);
+        }
+        app.update_application_layout_runtime_with(ApplicationDiscoverySnapshot {
+            foreground: Some(focus.clone()),
+            foreground_status: ForegroundStatus { backend: "test".into(), state: ForegroundState::Focused(focus) },
+            ..Default::default()
+        });
+        assert!(app.selected_device.is_none());
+        for (device, geometry, _, keycode) in expected {
+            let snapshot = app.qmk_hid_hosts[&device.path].test_application_layout_snapshot();
+            assert!(snapshot.active, "{} never received its profile", device.path);
+            assert_eq!(snapshot.geometry, geometry);
+            assert_eq!(snapshot.layers[0][0], keycode);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn sm62_background_autoswitch_shared_owner_handoff_survives_k04_selection() { background_autoswitch_survives_k04_selection(true); }
 
     #[cfg(not(target_arch = "wasm32"))]

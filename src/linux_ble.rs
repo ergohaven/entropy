@@ -711,6 +711,19 @@ fn validate_service_identity(
     Ok(())
 }
 
+/// A paired entry is also listed while asleep. Do not have a background host
+/// page it merely because it appears in the device picker.
+pub(crate) fn host_data_endpoint_connected(device: &Device) -> bool {
+    let check = || -> Result<bool> {
+        let service = bluez_service_path(&device.path).context("Invalid BlueZ service")?;
+        let connection = bluez_connection()?;
+        let owner = validated_service_owner(&managed_objects(&connection)?, service, device)?;
+        let proxy = Proxy::new(&connection, BLUEZ_DESTINATION, owner.as_str(), DEVICE_INTERFACE)?;
+        Ok(proxy.get_property::<bool>("Connected")? && proxy.get_property::<bool>("ServicesResolved")?)
+    };
+    check().unwrap_or(false)
+}
+
 pub(crate) fn ensure_device_connected(connection: &Connection, device_path: &str) -> Result<()> {
     let proxy = Proxy::new(connection, BLUEZ_DESTINATION, device_path, DEVICE_INTERFACE)
         .context("Failed to create the BlueZ device proxy")?;

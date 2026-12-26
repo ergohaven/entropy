@@ -383,7 +383,7 @@ fn real_worker_owner_handoff_starts_a_new_failure_grace() {
         rx.recv_timeout(Duration::from_secs(5)).unwrap(),
         "first incident"
     );
-    assert!(bridge.control.handoff_selected(new_hid, false).is_ok());
+    assert!(bridge.control.handoff_selected(new_hid, false, false).is_ok());
     let outcome = rx.recv_timeout(Duration::from_secs(5));
     bridge.suppress_shutdown();
     let worker = bridge.thread.take().unwrap();

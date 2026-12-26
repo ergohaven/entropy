@@ -35,7 +35,7 @@ fn sm62_cold_foreground_uses_device_profile_before_any_catalog_write() {
         let mut bridge=crate::qmk_hid_host::test_start_bridge(device.clone(),Default::default(),hid.shared_output(),None,crate::qmk_hid_host::HostProtocol::Selected(false),||None);
         bridge.bind_selected_application_layout_device(key);bridge.set_selected_application_layout_support(true);
         bridge.set_application_layout_snapshot(crate::application_layouts::ApplicationLayoutSnapshot::firmware_default());
-        if dedicated {assert!(bridge.adopt_selected_hid(hid).is_ok());} else {app.shared_hid_output=hid.shared_output();app.hid_device=Some(hid.into());}
+        if dedicated {assert!(bridge.adopt_selected_hid(hid, false).is_ok());} else {app.shared_hid_output=hid.shared_output();app.hid_device=Some(hid.into());}
         let settings=app.application_layout_settings_mut().unwrap();settings.automatic_switching_enabled=true;
         let profile=settings.layouts.get_mut(&id).unwrap();profile.automatic_switching=true;
         let cold_foreground=crate::application_layouts::DetectedApplication{executable:profile.executable.clone(),..Default::default()};

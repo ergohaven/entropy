@@ -285,7 +285,7 @@ fn load_cached_qmk_settings(
 // Discover capabilities on each connection; the disk cache is only a fallback.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct LiveQmkHostCapabilities {
+pub(crate) struct LiveQmkHostCapabilities {
     settings_confirmed: bool,
     extended_protocol: bool,
     lcd_clock: bool,
@@ -293,7 +293,7 @@ struct LiveQmkHostCapabilities {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LiveQmkHostCapabilities {
-    fn apply(self, layout: &mut KeyboardLayout) {
+    pub(crate) fn apply(self, layout: &mut KeyboardLayout) {
         layout.live_features.qmk_settings_confirmed = self.settings_confirmed;
         layout.live_features.extended_host_protocol = self.extended_protocol;
         layout.live_features.time |= self.lcd_clock;
@@ -301,7 +301,7 @@ impl LiveQmkHostCapabilities {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn current_qmk_settings(
+pub(crate) fn current_qmk_settings(
     definition: &serde_json::Value,
     query: impl FnOnce() -> anyhow::Result<Vec<u16>>,
     fallback: impl FnOnce() -> Option<Vec<u16>>,

@@ -23,6 +23,7 @@ const SLOT_TITLE: u16 = 3;
 
 pub(crate) struct RynkHostBridge {
     mode: HostDataMode,
+    layout_sync: Arc<AtomicBool>,
     link: Arc<RynkLink>,
     wake: Arc<BridgeWake>,
     stop: Arc<AtomicBool>,
@@ -35,22 +36,24 @@ pub(crate) struct RynkHostBridge {
 impl RynkHostBridge {
     /// The bridge for the board behind `link`, sending what `mode` asks for
     /// and the board takes.
-    pub(crate) fn start(link: Arc<RynkLink>, mode: HostDataMode) -> Self {
+    pub(crate) fn start(link: Arc<RynkLink>, mode: HostDataMode, layout_sync: bool) -> Self {
         let desktop = HOST_DATA_SERVICE
             .get_or_init(|| HostDataService::start(NativeDesktopSource::new))
             .clone();
-        Self::start_with(link, mode, desktop, current_time_payload)
+        Self::start_with(link, mode, layout_sync, desktop, current_time_payload)
     }
 
     fn start_with(
         link: Arc<RynkLink>,
         mode: HostDataMode,
+        layout_sync: bool,
         desktop: HostDataService,
         clock: fn() -> (u8, u8),
     ) -> Self {
         let worker = RynkBridgeWorker {
             link,
             mode,
+            layout_sync: Arc::new(AtomicBool::new(layout_sync)),
             desktop,
             clock,
             wake: Arc::new(BridgeWake::default()),
@@ -61,6 +64,7 @@ impl RynkHostBridge {
         };
         let mut bridge = Self {
             mode,
+            layout_sync: worker.layout_sync.clone(),
             link: worker.link.clone(),
             wake: worker.wake.clone(),
             stop: worker.stop.clone(),
@@ -107,6 +111,12 @@ impl RynkHostBridge {
         self.mode
     }
 
+    pub(crate) fn set_layout_sync(&self, enabled: bool) {
+        if self.layout_sync.swap(enabled, Ordering::AcqRel) != enabled {
+            self.wake.wake();
+        }
+    }
+
     pub(crate) fn link(&self) -> &Arc<RynkLink> {
         &self.link
     }
@@ -139,7 +149,8 @@ impl Drop for RynkHostBridge {
 }
 
 /// A board's link on its way, opened off the UI thread.
-pub(crate) type LinkOpening = mpsc::Receiver<Result<Arc<RynkLink>, RynkClientError>>;
+pub(crate) type OpenedHostLink = (Arc<RynkLink>, HostDataMode);
+pub(crate) type LinkOpening = mpsc::Receiver<Result<OpenedHostLink, RynkClientError>>;
 
 /// Opens the link of the board `id` names, for a bridge nobody selected. A
 /// Bluetooth board that is away is not paged: the open fails NotConnected.
@@ -149,7 +160,11 @@ pub(crate) fn open_link(id: PhysicalId) -> LinkOpening {
         .name("rynk-host-open".into())
         .spawn(move || {
             let opened = match crate::rynk::transport::connected(&id) {
-                Ok(true) => RynkLink::open(&id),
+                Ok(true) => RynkLink::open(&id).and_then(|link| {
+                    let mode = crate::app::read_rynk_host_mode(&link)
+                        .map_err(|error| io::Error::other(format!("Rynk live capabilities: {error:#}")))?;
+                    Ok((link, mode))
+                }),
                 Ok(false) => Err(io::Error::from(io::ErrorKind::NotConnected).into()),
                 Err(error) => Err(error.into()),
             };
@@ -166,7 +181,7 @@ const AWAY_RECHECK: Duration = Duration::from_secs(5);
 const OPEN_RETRY_FIRST: Duration = Duration::from_secs(2);
 const OPEN_RETRY_MAX: Duration = Duration::from_secs(60);
 
-/// The link of a remembered board that has no bridge yet: an open on its way,
+/// The link of a board that has no bridge yet: an open on its way,
 /// or when to try again after the last one failed.
 pub(crate) struct RynkHostOpen {
     opening: Option<LinkOpening>,
@@ -191,8 +206,12 @@ impl RynkHostOpen {
         }
     }
 
+    pub(crate) fn defer_idle(&mut self, now: Instant) {
+        self.retry_at = now + OPEN_RETRY_MAX;
+    }
+
     /// The link once its open finished; a failed open sets when to retry.
-    pub(crate) fn poll(&mut self, now: Instant) -> Option<Arc<RynkLink>> {
+    pub(crate) fn poll(&mut self, now: Instant) -> Option<OpenedHostLink> {
         let opened = match self.opening.as_ref()?.try_recv() {
             Ok(opened) => opened,
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -224,6 +243,7 @@ impl RynkHostOpen {
 struct RynkBridgeWorker {
     link: Arc<RynkLink>,
     mode: HostDataMode,
+    layout_sync: Arc<AtomicBool>,
     desktop: HostDataService,
     clock: fn() -> (u8, u8),
     wake: Arc<BridgeWake>,
@@ -242,21 +262,31 @@ struct NativeApplicationPublication {
 
 impl RynkBridgeWorker {
     fn run(self) {
-        let mode = board_mode(self.mode, self.link.board().info.caps);
+        let available = board_mode(self.mode, self.link.board().info.caps);
         let native = self.link.board().info.revision >= 3 && self.link.board().info.caps & caps::APPLICATION_LAYOUTS != 0;
-        if mode.is_empty() && !native { return; }
+        if available.is_empty() && !native { return; }
         let mut applied = None;
         let mut active_revision = None;
         let mut next_profile_tick = Instant::now();
         let mut last_attempted_generation = None;
-        let _subscription = self.desktop.subscribe(mode, &self.wake);
+        let mut subscription = None;
+        let mut layout_was_enabled = false;
         let mut sent = Sent::default();
         while !self.stop.load(Ordering::Relaxed) {
+            let mut mode = available;
+            mode.layout &= self.layout_sync.load(Ordering::Acquire);
+            if mode.layout != layout_was_enabled {
+                layout_was_enabled = mode.layout;
+                self.layout_snapshot.store(u8::MAX, Ordering::Relaxed);
+                sent.0[SLOT_LAYOUT as usize] = None;
+                subscription = None;
+            }
+            subscription.get_or_insert_with(|| self.desktop.subscribe(mode, &self.wake));
             // A changed profile uses the publication wake immediately. Only
             // keepalives and retries of the same generation use the timer.
             let pending_profile = if native {
                 let p = self.application.lock().unwrap_or_else(|e| e.into_inner());
-                (last_attempted_generation != Some(p.generation) || Instant::now() >= next_profile_tick)
+                (p.snapshot.is_some() && (last_attempted_generation != Some(p.generation) || Instant::now() >= next_profile_tick))
                     .then(|| (p.generation, p.snapshot.clone()))
             } else { None };
             if let Some((generation, wanted)) = pending_profile {
@@ -301,8 +331,8 @@ impl RynkBridgeWorker {
             // once a second, as the Vial bridges do.
             self.wake.wait(if native { Duration::from_millis(100) } else { BRIDGE_IDLE_RECHECK });
         }
-        if native && self.clear_on_stop.load(Ordering::Relaxed) { let _ = deactivate_native_profile(&self.link); }
-        if mode.media && self.clear_on_stop.load(Ordering::Relaxed) {
+        if last_attempted_generation.is_some() && self.clear_on_stop.load(Ordering::Relaxed) { let _ = deactivate_native_profile(&self.link); }
+        if available.media && self.clear_on_stop.load(Ordering::Relaxed) {
             // Nothing plays once Entropy stops telling the board, as over Vial.
             for (slot, update) in [
                 (SLOT_ARTIST, HostDataUpdate::MediaArtist(Default::default())),
@@ -617,7 +647,11 @@ pub(crate) mod testing {
 
         /// A bridge on this desktop with the clock at noon.
         pub(crate) fn bridge(&self, link: Arc<RynkLink>, mode: HostDataMode) -> RynkHostBridge {
-            RynkHostBridge::start_with(link, mode, self.service.clone(), || (12, 0))
+            self.bridge_with_layout_sync(link, mode, true)
+        }
+
+        pub(crate) fn bridge_with_layout_sync(&self, link: Arc<RynkLink>, mode: HostDataMode, layout_sync: bool) -> RynkHostBridge {
+            RynkHostBridge::start_with(link, mode, layout_sync, self.service.clone(), || (12, 0))
         }
     }
 

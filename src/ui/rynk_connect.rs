@@ -44,6 +44,7 @@ impl EntropyApp {
         })?;
         let session = RynkSession::new(link);
         let info = session.info().clone();
+        let takes = |cap| info.caps & cap != 0;
         let capabilities = *session.capabilities();
         let magic_keycodes = session.magic_keycodes();
 
@@ -68,18 +69,7 @@ impl EntropyApp {
         let mut layout = KeyboardLayout::from_vial_json(&json)
             .map_err(|error| format!("Layout parse failed: {error}"))?;
         layout.firmware = FirmwareProtocol::Rynk;
-        // The definition names the host data the screen shows; the firmware
-        // says which of it SetHostData takes. The volume it shows nowhere.
-        // Universal Symbols follow the host layout whether a screen shows it
-        // or not, as over Vial.
-        let takes = |cap| info.caps & cap != 0;
-        let live = &mut layout.live_features;
-        live.extended_host_protocol = false;
-        live.time &= takes(caps::HOST_TIME);
-        live.volume = false;
-        live.layout =
-            (live.layout || takes(caps::UNIVERSAL_SYMBOLS)) && takes(caps::HOST_KEYBOARD_LAYOUT);
-        live.media &= takes(caps::HOST_MEDIA);
+        apply_rynk_live_features(&mut layout, info.caps);
         use_device_name_for_unnamed_layout(&mut layout, &dev.name);
         if (layout.rows, layout.cols)
             != (
@@ -440,6 +430,41 @@ impl EntropyApp {
 }
 
 const QK_REPEAT_KEY: u16 = 0x7C79;
+
+fn apply_rynk_live_features(layout: &mut KeyboardLayout, capabilities: u32) {
+    // The definition names what the screen shows; the handshake says which
+    // data the firmware accepts. Universal Symbols need the host layout too.
+    let takes = |cap| capabilities & cap != 0;
+    let live = &mut layout.live_features;
+    live.extended_host_protocol = false;
+    live.time &= takes(caps::HOST_TIME);
+    live.volume = false;
+    live.layout = (live.layout || takes(caps::UNIVERSAL_SYMBOLS)) && takes(caps::HOST_KEYBOARD_LAYOUT);
+    live.media &= takes(caps::HOST_MEDIA);
+}
+
+/// Same negotiated metadata as the editor, without reading the keymap or
+/// changing any setting on this background connection.
+pub(crate) fn read_rynk_host_mode(link: &std::sync::Arc<RynkLink>) -> anyhow::Result<crate::qmk_hid_host::HostDataMode> {
+    let session = RynkSession::new(link.clone());
+    let caps = session.info().caps;
+    if caps & (caps::HOST_TIME | caps::HOST_KEYBOARD_LAYOUT | caps::HOST_MEDIA) == 0 {
+        return Ok(Default::default());
+    }
+    let definition = board_definition(&session, rynk_cache_dir().as_deref())?;
+    let json = crate::hid::decode_vial_definition(&definition)?;
+    let mut layout = KeyboardLayout::from_vial_json(&json)?;
+    apply_rynk_live_features(&mut layout, caps);
+    let packed = if !layout.layout_options.is_empty() && caps & caps::LAYOUT_OPTIONS != 0 {
+        Some(session.layout_options()?)
+    } else {
+        None
+    };
+    Ok(packed.map_or_else(
+        || EntropyApp::qmk_hid_host_metadata_mode(&layout),
+        |packed| EntropyApp::qmk_hid_host_mode_for(&layout, Some(packed)),
+    ))
+}
 
 /// Where board definitions are kept by hash, beside the Vial cache. Tests
 /// read their boards' definitions every time.
