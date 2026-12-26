@@ -1788,9 +1788,10 @@ mod tests {
 
     fn combo(keys: [u16; 4], output: u16) -> ComboEntry {
         ComboEntry {
-            keys,
+            keys: keys.map(crate::keyboard::KeyBinding::Vial),
             output: output.into(),
             layer: None,
+            ..Default::default()
         }
     }
 

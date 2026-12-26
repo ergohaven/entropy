@@ -908,7 +908,7 @@ mod tests {
     #[test]
     fn shifted_symbols_are_available_to_mod_key_pickers() {
         let picker = KeycodePicker {
-            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Regular { modifiers: true, momentary_layers: false }, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
+            session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Regular { modifiers: true }, native_endpoint: true }, phase: PickerPhase::Action, suspended: None }),
             supports_rmk_native_key_actions: true,
             ..Default::default()
         };
@@ -1633,15 +1633,6 @@ impl KeycodePicker {
             .collect()
     }
 
-    fn layer_action_value_allowed(&self, value: u16, kind: MacroKeyPickKind) -> bool {
-        self.layer_action_operations(kind).into_iter().any(|(base, _)| {
-            (0..self.layer_count.min(32)).any(|layer| {
-                crate::action_support::layer_builder_value(base, layer) == Some(value)
-            })
-        })
-    }
-
-
     fn quantum_pending_binding(
         &self,
         base: u16,
@@ -2114,7 +2105,7 @@ impl KeycodePicker {
         (is_8bit_tap_key_choice(kc)
             && !matches!(kc.category, KeycodeCategory::Modifier)
             && !kc.name.starts_with("RGB_"))
-            || (self.regular_grammar().is_some_and(|(modifiers, _)| modifiers) && is_shifted_hid_key_choice(kc))
+            || (self.regular_grammar() == Some(true) && is_shifted_hid_key_choice(kc))
     }
 
 

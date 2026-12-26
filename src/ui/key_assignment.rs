@@ -22,7 +22,7 @@ impl EntropyApp {
             // Guard specialized authorship before undo, draft mutation or SET.
             let specialized = if let Some((index, field)) = self.combo_pick_target {
                 self.combo_entries.get(index).map(|entry| match field {
-                    ComboPickField::Trigger(key) => (Some(entry.keys[key].into()), crate::keycode_picker::BindingTarget::ComboTrigger),
+                    ComboPickField::Trigger(key) => (Some(entry.keys[key]), crate::keycode_picker::BindingTarget::ComboTrigger),
                     ComboPickField::Output => (Some(entry.output), crate::keycode_picker::BindingTarget::ComboOutput),
                 })
             } else if let Some(field) = self.key_override_pick_target {
@@ -36,7 +36,7 @@ impl EntropyApp {
                 self.alt_repeat_entries.get(index).map(|entry| (Some(match field {
                     AltRepeatPickField::LastKey => entry.keycode,
                     AltRepeatPickField::AltKey => entry.alt_keycode,
-                }.into()), crate::keycode_picker::BindingTarget::Key))
+                }.into()), field.binding_target()))
             } else { None };
             let proposed_override = if let Some(field) = self.key_override_pick_target {
                 let index = self.selected_key_override.min(self.key_override_entries.len().saturating_sub(1));
@@ -79,10 +79,19 @@ impl EntropyApp {
                 if !self.admit_action_assignment(binding, previous, crate::keycode_picker::BindingTarget::Key) { return; }
             }
             if let Some((combo_idx, field)) = self.combo_pick_target.take() {
-                self.push_combo_undo();
-                if let Some(combo) = self.combo_entries.get_mut(combo_idx) {
+                if let Some(previous) = self.combo_entries.get(combo_idx) {
+                    let mut combo = previous.clone();
                     match field {
-                        ComboPickField::Trigger(key_idx) => combo.keys[key_idx] = kc_value,
+                        ComboPickField::Trigger(key_idx) => {
+                            combo.keys[key_idx] = if self.rynk_board_connected() {
+                                binding
+                            } else {
+                                match crate::rynk::dynamic::vial_combo_trigger(binding) {
+                                    Ok(code) => code.into(),
+                                    Err(error) => { self.status_msg = format!("Action assignment refused: {error}"); return; }
+                                }
+                            };
+                        }
                         ComboPickField::Output => {
                             combo.output = match binding {
                                 crate::keyboard::KeyBinding::Vial(value) => {
@@ -96,7 +105,11 @@ impl EntropyApp {
                             };
                         }
                     }
-                    self.mark_combo_dirty();
+                    if &combo != previous {
+                        self.push_combo_undo();
+                        self.combo_entries[combo_idx] = combo;
+                        self.mark_combo_dirty();
+                    }
                 }
             } else if self.key_override_pick_target.take().is_some() {
                 if let Some((idx, proposed)) = proposed_override {
@@ -108,13 +121,18 @@ impl EntropyApp {
                 let idx = self
                     .selected_alt_repeat
                     .min(self.alt_repeat_entries.len().saturating_sub(1));
-                if let Some(entry) = self.alt_repeat_entries.get_mut(idx) {
+                if self.alt_repeat_entries.get(idx).is_some_and(|entry| match field {
+                    AltRepeatPickField::LastKey => entry.keycode != kc_value,
+                    AltRepeatPickField::AltKey => entry.alt_keycode != kc_value,
+                }) {
+                    self.push_alt_repeat_undo();
+                    let entry = &mut self.alt_repeat_entries[idx];
                     match field {
                         AltRepeatPickField::LastKey => entry.keycode = kc_value,
                         AltRepeatPickField::AltKey => entry.alt_keycode = kc_value,
                     }
+                    self.write_alt_repeat_entry(idx);
                 }
-                self.write_alt_repeat_entry(idx);
             } else if let Some((layer, encoder_visual_idx)) = self.selected_encoder {
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.application_layout_editor_active {
@@ -1195,7 +1213,7 @@ mod tests {
 
         app.apply_picker_results(&ctx);
 
-        assert_eq!(app.combo_entries[0].keys[0], 0);
+        assert_eq!(app.combo_entries[0].keys[0], crate::keyboard::KeyBinding::Vial(0));
         assert!(!app.combo_dirty);
         assert_eq!(
             app.status_msg,

@@ -7,6 +7,7 @@ use super::portable_settings::{
     ENT_PORTABLE_QSIDS,
 };
 use super::*;
+use crate::keyboard::KeyBinding;
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -827,6 +828,9 @@ fn preflight_vial_entlayout(
         let model = entkey_override_model(bundle.version, entry, NativeTarget::Vial)?;
         hid.preflight_key_override(index.try_into().context("Too many Key Overrides")?, &model)?;
     }
+    for (index, entry) in bundle.data.combos.entries.iter().enumerate() {
+        hid.preflight_combo_entry(index.try_into().context("Too many Combos")?, &entry.model(bundle.version, NativeTarget::Vial)?, true, false)?;
+    }
     if vial.vial_magic_keycodes_restricted() {
         // Validate every plain keycode before any native/dynamic preflight or
         // write. This covers layers and the Vial-shaped entries that bypass the
@@ -840,21 +844,6 @@ fn preflight_vial_entlayout(
         }
         for keycode in bundle.data.encoder_keymap.iter().flatten().copied() {
             vial.validate_vial_magic_keycode(keycode)?;
-        }
-        for entry in &bundle.data.combos.entries {
-            for keycode in entry.keys {
-                vial.validate_vial_magic_keycode(keycode)?;
-            }
-            if entlayout_native_binding(
-                bundle.version,
-                entry.native_output.as_deref(),
-                entry.rynk_output,
-                NativeTarget::Vial,
-            )?
-            .is_none()
-            {
-                vial.validate_vial_magic_keycode(entry.output)?;
-            }
         }
         for entry in &bundle.data.tap_dance.entries {
             for (keycode, native, rynk) in [
@@ -908,7 +897,6 @@ fn preflight_vial_entlayout(
             entry.rynk_output,
             NativeTarget::Vial,
         )? {
-            vial.preflight_vial_dynamic(binding, false)?;
             bindings.push(binding);
         }
     }
@@ -1028,6 +1016,7 @@ fn entlayout_actions_off_vial(
         }
     }
     for (index, entry) in bundle.data.combos.entries.iter().enumerate() {
+        entry.triggers_for(NativeTarget::Vial).with_context(|| format!("Combo {index} cannot be restored on Vial"))?;
         let binding = entlayout_native_binding(
             bundle.version,
             entry.native_output.as_deref(),
@@ -1413,7 +1402,7 @@ struct EntComboData {
     term: Option<u16>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct EntComboEntry {
     keys: [u16; 4],
     output: u16,
@@ -1423,6 +1412,70 @@ struct EntComboEntry {
     rynk_output: Option<rmk_types_rynk::action::KeyAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layer: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_keys: Option<[Option<KeyBinding>; 4]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra_keys: Vec<KeyBinding>,
+}
+
+impl EntComboEntry {
+    fn from_model(entry: &ComboEntry) -> Self {
+        let native_keys = entry.keys.map(|binding| (!matches!(binding, KeyBinding::Vial(_))).then_some(binding));
+        Self {
+            keys: entry.keys.map(KeyBinding::vial_keycode),
+            native_keys: native_keys.iter().any(Option::is_some).then_some(native_keys),
+            extra_keys: entry.extra_keys.clone(),
+            output: entry.output.vial_keycode(),
+            native_output: encode_native_binding(entry.output),
+            rynk_output: encode_rynk_key_action(entry.output),
+            layer: entry.layer,
+        }
+    }
+
+    fn trigger_bindings(&self) -> impl Iterator<Item = KeyBinding> + '_ {
+        self.keys.into_iter().zip(self.native_keys.unwrap_or_default())
+            .map(|(code, native)| native.unwrap_or(KeyBinding::Vial(code)))
+            .chain(self.extra_keys.iter().copied())
+    }
+
+    fn validate_triggers(&self) -> Result<()> {
+        if let Some(native) = self.native_keys {
+            for (code, payload) in self.keys.into_iter().zip(native) {
+                anyhow::ensure!(payload.is_none() || (code == 0 && !matches!(payload, Some(KeyBinding::Vial(_)))),
+                    "Ambiguous or invalid native Combo trigger");
+            }
+        }
+        anyhow::ensure!(self.extra_keys.len() <= rmk_types_rynk::combo::Combo::empty().actions.capacity() - self.keys.len()
+            && self.extra_keys.iter().all(|&value| value != KeyBinding::Vial(0)), "Invalid additional Combo triggers");
+        Ok(())
+    }
+
+    fn triggers_for(&self, target: NativeTarget) -> Result<ComboEntry> {
+        self.validate_triggers()?;
+        if target == NativeTarget::Vial && !self.extra_keys.is_empty() {
+            bail!("Vial supports at most four Combo triggers");
+        }
+        let convert = |binding| -> Result<KeyBinding> {
+            match target {
+                NativeTarget::AsWritten => Ok(binding),
+                NativeTarget::Rynk => crate::rynk::keycode::rynk_board_binding(binding)
+                    .context("Combo trigger has no lossless Rynk representation"),
+                NativeTarget::Vial => Ok(crate::rynk::dynamic::vial_combo_trigger(binding)?.into()),
+            }
+        };
+        let mut model = ComboEntry { layer: self.layer, ..ComboEntry::default() };
+        for (slot, binding) in model.keys.iter_mut().zip(self.trigger_bindings()) {
+            *slot = convert(binding)?;
+        }
+        model.extra_keys = self.extra_keys.iter().copied().map(convert).collect::<Result<_>>()?;
+        Ok(model)
+    }
+
+    fn model(&self, version: u16, target: NativeTarget) -> Result<ComboEntry> {
+        let mut entry = self.triggers_for(target)?;
+        entry.output = entlayout_dynamic_binding(version, self.output, self.native_output.as_deref(), self.rynk_output, target)?;
+        Ok(entry)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -2331,6 +2384,7 @@ impl EntropyApp {
             .layers
             .iter()
             .flatten()
+            .chain(self.combo_entries.iter().flat_map(|entry| entry.keys.iter().chain(&entry.extra_keys)))
             .chain(self.combo_entries.iter().map(|entry| &entry.output))
             .chain(
                 self.keycode_picker
@@ -2347,6 +2401,7 @@ impl EntropyApp {
             )
             .chain(self.key_override_entries.iter().flat_map(|entry| [&entry.trigger, &entry.replacement]))
             .any(|binding| binding.rynk_action().is_some())
+            || self.combo_entries.iter().any(|entry| !entry.extra_keys.is_empty())
             || self.key_override_entries.iter().any(|entry| entry.native.is_some());
         Some(EntLayoutFile {
             format: ENTLAYOUT_FORMAT.to_owned(),
@@ -2488,13 +2543,7 @@ impl EntropyApp {
                     entries: self
                         .combo_entries
                         .iter()
-                        .map(|entry| EntComboEntry {
-                            keys: entry.keys,
-                            output: entry.output.vial_keycode(),
-                            native_output: encode_native_binding(entry.output),
-                            rynk_output: encode_rynk_key_action(entry.output),
-                            layer: entry.layer,
-                        })
+                        .map(EntComboEntry::from_model)
                         .collect(),
                     names: self.combo_names.clone(),
                     colors: self.combo_colors.clone(),
@@ -3118,6 +3167,7 @@ impl EntropyApp {
             }
         }
         for combo in &bundle.data.combos.entries {
+            combo.validate_triggers()?;
             if let Some(encoded) = combo.native_output.as_deref() {
                 decode(encoded)?;
             }
@@ -3701,17 +3751,9 @@ impl EntropyApp {
             .enumerate()
         {
             if let Some(entry) = remap_entcombo_entry(entry, bundle, layout, limits) {
-                combos[idx] = ComboEntry {
-                    keys: entry.keys,
-                    output: entlayout_dynamic_binding(
-                        version,
-                        entry.output,
-                        entry.native_output.as_deref(),
-                        entry.rynk_output,
-                        NativeTarget::AsWritten,
-                    )?,
-                    layer: entry.layer,
-                };
+                let mut model = entry.triggers_for(NativeTarget::Rynk)?;
+                model.output = entlayout_dynamic_binding(version, entry.output, entry.native_output.as_deref(), entry.rynk_output, NativeTarget::AsWritten)?;
+                combos[idx] = model;
             }
         }
 
@@ -3817,8 +3859,8 @@ impl EntropyApp {
             check_keycode(keycode)?;
         }
         for entry in &combos {
-            for keycode in entry.keys {
-                check_keycode(keycode)?;
+            for binding in entry.trigger_bindings() {
+                check_binding(binding)?;
             }
             check_binding(entry.output)?;
         }
@@ -3955,12 +3997,14 @@ impl EntropyApp {
                     *key = lenient(*key);
                 }
                 entry.output = lenient(entry.output);
-                let keys = entry.keys.iter().filter(|&&key| key != 0).count();
+                let keys = entry.trigger_bindings().filter(|&key| key != KeyBinding::Vial(0)).count();
                 if keys <= capabilities.max_combo_keys as usize {
                     continue;
                 }
             }
             entry.keys = [0; 4];
+            entry.native_keys = None;
+            entry.extra_keys.clear();
             entry.output = 0;
             entry.native_output = None;
             entry.rynk_output = None;
@@ -4717,34 +4761,25 @@ impl EntropyApp {
                 let Some(combo) = remap_entcombo_entry(combo, bundle, &layout, limits) else {
                     continue;
                 };
-                let output = entlayout_dynamic_binding(
-                    bundle.version,
-                    combo.output,
-                    combo.native_output.as_deref(),
-                    combo.rynk_output,
-                    target,
-                )?;
-                if output.is_vial_native() && !supports_rmk_native_combo_output {
+                let proposed = combo.model(bundle.version, target)?;
+                if proposed.output.is_vial_native() && !supports_rmk_native_combo_output {
                     bail!("target firmware does not support native RMK Combo outputs");
                 }
                 if combo.layer.is_some() && !supports_rmk_combo_layers {
                     bail!("target firmware does not support layer-specific Combos");
                 }
                 let current = &self.combo_entries[idx];
+                let bindings_changed = current.keys != proposed.keys || current.extra_keys != proposed.extra_keys || current.output != proposed.output;
                 if complete_entlayout_document(bundle)
-                    && (current.keys != combo.keys || current.output != output
+                    && (bindings_changed
                         || (supports_rmk_combo_layers && current.layer != combo.layer))
                 {
                     self.deferred_device_load.mark_import_section_unconfirmed(DeferredLoadSection::Combos);
                 }
                 hid.set_combo_entry(
                     idx as u8,
-                    &ComboEntry {
-                        keys: combo.keys,
-                        output,
-                        layer: combo.layer,
-                    },
-                    current.keys != combo.keys || current.output != output,
+                    &proposed,
+                    bindings_changed,
                     supports_rmk_combo_layers && current.layer != combo.layer,
                 )?;
             }
@@ -5219,17 +5254,8 @@ impl EntropyApp {
                     } else {
                         combo_entries[idx].layer
                     };
-                    combo_entries[idx] = ComboEntry {
-                        keys: entry.keys,
-                        output: entlayout_dynamic_binding(
-                            bundle.version,
-                            entry.output,
-                            entry.native_output.as_deref(),
-                            entry.rynk_output,
-                            target,
-                        )?,
-                        layer,
-                    };
+                    combo_entries[idx] = entry.model(bundle.version, target)?;
+                    combo_entries[idx].layer = layer;
                 }
             }
             self.combo_entries = combo_entries;
@@ -5331,6 +5357,7 @@ impl EntropyApp {
             save_combo_colors(&self.combo_colors, &self.current_device_name);
         }
         self.combo_synced_entries = self.combo_entries.clone();
+        self.combo_undo_recovery = None;
         self.combo_dirty = false;
         self.combo_edit_revision = self.combo_edit_revision.wrapping_add(1);
         self.combo_attempted_revision = None;
@@ -5834,12 +5861,18 @@ fn remap_entcombo_entry(
     for (idx, keycode) in entry.keys.iter().copied().enumerate() {
         keys[idx] = try_map_entlayout_keycode(keycode, bundle, layout, limits)?;
     }
+    let extra_keys = entry.extra_keys.iter().copied().map(|binding| match binding {
+        KeyBinding::Vial(code) => try_map_entlayout_keycode(code, bundle, layout, limits).map(Into::into),
+        binding => Some(binding),
+    }).collect::<Option<Vec<_>>>()?;
     Some(EntComboEntry {
         keys,
         output: try_map_entlayout_keycode(entry.output, bundle, layout, limits)?,
         native_output: entry.native_output.clone(),
         rynk_output: entry.rynk_output,
         layer: entry.layer,
+        native_keys: entry.native_keys,
+        extra_keys,
     })
 }
 
@@ -6161,8 +6194,10 @@ fn check_entcombo_entry(
     {
         return Err(EntLayoutSkipReason::MissingLayer);
     }
-    for keycode in entry.keys {
-        check_entlayout_keycode(keycode, bundle, layout, limits)?;
+    for binding in entry.trigger_bindings() {
+        if let KeyBinding::Vial(code) = binding {
+            check_entlayout_keycode(code, bundle, layout, limits)?;
+        }
     }
     check_entlayout_keycode(entry.output, bundle, layout, limits)?;
     Ok(())
@@ -8281,6 +8316,7 @@ mod tests {
             native_output: None,
             rynk_output: None,
             layer: Some(2),
+            ..Default::default()
         };
         let encoded_combo = serde_json::to_value(&layered_combo).unwrap();
         assert_eq!(encoded_combo["layer"], 2);

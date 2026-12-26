@@ -6,8 +6,9 @@
 //! losslessly; those aliases do not extend ordinary keymap conversion or imply
 //! support in a Vial firmware codec. Unrepresentable bytes/ops are reported.
 
-use rmk_types_rynk::action::{Action, KeyAction};
+use rmk_types_rynk::action::{Action, KeyAction, KeyboardAction};
 use rmk_types_rynk::keyboard_macros::MacroOp;
+use rmk_types_rynk::keycode::{KeyCode, SpecialKey};
 
 use super::keycode::{exact_vial_keycode, vial_keycode_action};
 
@@ -80,19 +81,43 @@ pub(crate) fn vial_macro_ops(bytes: &[u8]) -> (Vec<MacroOp>, Vec<MacroLoss>) {
 }
 
 fn push_key_op(ops: &mut Vec<MacroOp>, losses: &mut Vec<MacroLoss>, kind: u8, keycode: u16) {
-    let action = if let Some(id) = crate::universal_symbols::macro_alias_user_id(keycode) {
-        Action::User(id)
-    } else {
-        match vial_keycode_action(keycode) {
-            Some(KeyAction::Single(action) | KeyAction::Tap(action)) if action != Action::No => action,
-            _ => return losses.push(MacroLoss::Keycode(keycode)),
-        }
+    let Some(action) = vial_macro_action(keycode) else {
+        return losses.push(MacroLoss::Keycode(keycode));
     };
     ops.push(match kind {
         1 => MacroOp::Tap(action),
         2 => MacroOp::Press(action),
         _ => MacroOp::Release(action),
     });
+}
+
+fn vial_macro_action(keycode: u16) -> Option<Action> {
+    if let Some(id) = crate::universal_symbols::macro_alias_user_id(keycode) {
+        return Some(Action::User(id));
+    }
+    match vial_keycode_action(keycode) {
+        Some(KeyAction::Single(action) | KeyAction::Tap(action)) if action != Action::No => Some(action),
+        _ => None,
+    }
+}
+
+/// New assignments must reach RMK's `fire_macro` / `process_key_action_normal`
+/// with the intended edges. Keep this policy out of compatibility decoding:
+/// existing bytes can encode an action that is not safe to author anew.
+pub(crate) fn rmk_macro_runtime_supports(keycode: u16, held: bool) -> bool {
+    match vial_macro_action(keycode) {
+        Some(Action::Key(KeyCode::Hid(_) | KeyCode::Consumer(_) | KeyCode::SystemControl(_))
+            | Action::KeyWithModifier(_, _) | Action::Modifier(_)) => true,
+        Some(Action::LayerOn(_) | Action::LayerOnWithModifier(_, _)) => held,
+        Some(Action::LayerToggleOnly(_) | Action::DefaultLayer(_) | Action::LayerToggle(_)
+            | Action::PersistentDefaultLayer(_) | Action::OneShotLayer(_) | Action::OneShotModifier(_)
+            | Action::Special(SpecialKey::GraveEscape | SpecialKey::Repeat)
+            | Action::KeyboardControl(KeyboardAction::ComboOn | KeyboardAction::ComboOff
+                | KeyboardAction::ComboToggle | KeyboardAction::CapsWordToggle)) => !held,
+        // Universal User aliases have a separate capability/operation gate.
+        // No general User, nested Macro, or device-control fallback.
+        _ => false,
+    }
 }
 
 /// Vial's bytes for `ops` read from a Rynk board, and the ops they cannot
@@ -204,6 +229,17 @@ mod tests {
 
     fn key(code: HidKeyCode) -> Action {
         Action::Key(KeyCode::Hid(code))
+    }
+
+    #[test]
+    fn layer_mod_macro_uses_native_press_and_release_without_rewriting_old_taps() {
+        let lm = Action::LayerOnWithModifier(1, ModifierCombination::RCTRL);
+        let steps = [MacroOp::Press(lm), MacroOp::Release(lm), MacroOp::Tap(lm)];
+        let bytes = [1, 6, 0x31, 0x50, 1, 7, 0x31, 0x50, 1, 5, 0x31, 0x50];
+        assert_eq!(vial_macro_ops(&bytes), (steps.to_vec(), vec![]));
+        assert_eq!(macro_vial_bytes(&steps), (bytes.to_vec(), vec![]));
+        assert!(rmk_macro_runtime_supports(0x5031, true));
+        assert!(!rmk_macro_runtime_supports(0x5031, false));
     }
 
     #[test]

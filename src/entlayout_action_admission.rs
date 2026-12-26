@@ -148,40 +148,48 @@ impl EntropyApp {
             .take(self.combo_entries.len())
         {
             let old = &self.combo_entries[index];
-            for (field, &code) in entry.keys.iter().enumerate() {
-                let code = if code == old.keys[field] {
-                    code
-                } else {
-                    mapped_code(code)?
-                };
+            // The portable Rynk writer retains the entire target Combo pool.
+            #[cfg(not(target_arch = "wasm32"))]
+            if target == NativeTarget::Rynk && self.portable_import_active() {
+                break;
+            }
+            // Use the writer's remapping before checking the exact proposed bindings.
+            let Some(remapped) = remap_entcombo_entry(entry, bundle, layout, limits) else {
+                // Unsupported layer scopes are deliberately skipped by the writer.
+                if entry.layer.is_some_and(|layer| usize::from(layer) >= layout.layers.len()) {
+                    continue;
+                }
+                bail!("Combo {index}: cannot map an imported trigger or output; nothing was written");
+            };
+            let proposed = remapped.model(bundle.version, target)?;
+            for (field, binding) in proposed.trigger_bindings().enumerate() {
+                let previous = old.trigger_bindings().nth(field);
                 check(
-                    code.into(),
-                    Some(old.keys[field].into()),
+                    binding,
+                    previous,
                     BindingTarget::ComboTrigger,
                     format!("Combo {index}, trigger {field}"),
                 )?;
             }
-            let native = entlayout_native_binding(
-                bundle.version,
-                entry.native_output.as_deref(),
-                entry.rynk_output,
-                target,
-            )?;
-            let raw = native.unwrap_or(KeyBinding::Vial(entry.output));
-            let binding = if raw == old.output {
-                raw
-            } else {
-                match native {
-                    Some(binding) => binding,
-                    None => mapped_code(entry.output)?.into(),
-                }
-            };
             check(
-                binding,
+                proposed.output,
                 Some(old.output),
                 BindingTarget::ComboOutput,
                 format!("Combo {index}, output"),
             )?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(device) = self.hid_device.as_ref() {
+                let changes = (old.keys != proposed.keys || old.extra_keys != proposed.extra_keys || old.output != proposed.output,
+                    old.layer != proposed.layer);
+                if (changes.0 || changes.1) && proposed.layer.is_some()
+                    && !(self.supports_rmk_combo_layers || target == NativeTarget::Rynk) {
+                    bail!("target firmware does not support layer-specific Combos");
+                }
+                if changes.0 && proposed.output.is_vial_native() && !self.keycode_picker.supports_rmk_native_combo_output {
+                    bail!("target firmware does not support native RMK Combo outputs");
+                }
+                device.preflight_combo_entry(index.try_into().context("Too many Combos")?, &proposed, changes.0, changes.1)?;
+            }
         }
         for (index, entry) in bundle.data.tap_dance.entries.iter().enumerate() {
             let old = self
@@ -273,9 +281,9 @@ impl EntropyApp {
             .take(self.alt_repeat_entries.len())
         {
             let old = &self.alt_repeat_entries[index];
-            for (code, previous) in [
-                (entry.keycode, old.keycode),
-                (entry.alt_keycode, old.alt_keycode),
+            for (code, previous, context) in [
+                (entry.keycode, old.keycode, BindingTarget::AltRepeatTrigger),
+                (entry.alt_keycode, old.alt_keycode, BindingTarget::AltRepeatOutput),
             ] {
                 let code = if code == previous {
                     code
@@ -285,19 +293,35 @@ impl EntropyApp {
                 check(
                     code.into(),
                     Some(previous.into()),
-                    BindingTarget::Key,
+                    context,
                     format!("Alt Repeat {index}"),
                 )?;
             }
         }
         for (index, bytes) in entmacro_bytecode(&bundle.data.macros)?.iter().enumerate() {
+            let previous = self.keycode_picker.macro_texts.get(index).map(Vec::as_slice);
+            if view.action_capabilities().uses_qmk_ruen_macro_slots() {
+                let codec = view.macro_capabilities();
+                let old_steps = previous.map(crate::keycode_picker::decode_macro_actions).unwrap_or_default();
+                for (step, action) in crate::keycode_picker::decode_macro_actions(bytes).into_iter().enumerate() {
+                    // A legacy numeric slot must not turn a different board's
+                    // action (or a native RMK alias) into a QMK symbol by accident.
+                    let crate::keycode_picker::MacroAction::Tap(code) = action else { continue };
+                    if old_steps.get(step) == Some(&action) || !codec.supports_qmk_direct_symbol(code) {
+                        continue;
+                    }
+                    let source = bundle.data.source_layout.as_ref().and_then(|source| {
+                        source.custom_keycodes.iter().find(|entry| entry.index == usize::from(code - 0x7E00))
+                    });
+                    let target = view.custom_keycodes.iter().find(|(_, _, _, slot)| *slot == code);
+                    anyhow::ensure!(source.zip(target).is_some_and(|(source, (name, _, _, _))| &source.name == name),
+                        "Macro {index}, step {step}: QMK Universal Symbol descriptor does not match the target; nothing was written");
+                }
+            }
             check_macro_action_assignments(
                 &view,
                 bytes,
-                self.keycode_picker
-                    .macro_texts
-                    .get(index)
-                    .map(Vec::as_slice),
+                previous,
             )
             .map_err(|reason| anyhow::anyhow!("Macro {index}: {reason}"))?;
         }

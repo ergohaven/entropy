@@ -221,9 +221,10 @@ fn batch_preflight_tap_dance_legacy_broad_both_orders() {
 
 fn combo(output: KeyBinding) -> ComboEntry {
     ComboEntry {
-        keys: [4, 5, 0, 0],
+        keys: [4, 5, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output,
         layer: None,
+        ..Default::default()
     }
 }
 
@@ -236,7 +237,7 @@ fn batch_preflight_combo_legacy_broad_both_orders() {
         app.combo_synced_entries = stored.clone();
         app.combo_entries = stored.clone();
         for entry in &mut app.combo_entries {
-            entry.keys[1] = 7;
+            entry.keys[1] = 7u16.into();
         }
         let pending = app.combo_entries.clone();
         app.keycode_picker.reset_picker_session();

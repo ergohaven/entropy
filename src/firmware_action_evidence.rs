@@ -47,6 +47,7 @@ struct QmkOptionalActionReport {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct FirmwareActionEvidence {
     qmk: Option<QmkOptionalActionReport>,
+    legacy_ruen_macro_slots: bool,
 }
 
 impl FirmwareActionEvidence {
@@ -65,7 +66,49 @@ impl FirmwareActionEvidence {
                 rgblight_preset_actions: u16::from_le_bytes([response[12], response[13]])
                     & RGBLIGHT_PRESET_MASK,
             }),
+            ..Self::default()
         }
+    }
+
+    /// Older Ergohaven Vial firmware exposes the RuEn implementation through
+    /// its QMK settings and named descriptor keys, but predates QMAF. This is
+    /// evidence for direct RuEn macro taps only, not for other QMK actions.
+    pub(crate) fn with_legacy_ruen_macro_slots(
+        mut self,
+        vial_protocol: u32,
+        definition: &serde_json::Value,
+        live_qsids: &[u16],
+    ) -> Self {
+        self.legacy_ruen_macro_slots = vial_protocol == 6
+            && [100, 101, 102].iter().all(|id| live_qsids.contains(id))
+            && definition["settings"].as_array().is_some_and(|groups| {
+                groups.iter().any(|group| {
+                    group["name"] == "RuEn"
+                        && group["fields"].as_array().is_some_and(|fields| {
+                            fields.iter().any(|field| {
+                                field["qsid"] == 100
+                                    && field["type"] == "select"
+                                    && field["title"] == "RuEn Toggle Mode"
+                                    && field["variants"].as_array().is_some_and(|modes| {
+                                        modes.iter().map(serde_json::Value::as_str)
+                                            .eq([Some("Default"), Some("M0"), Some("M1M2")])
+                                    })
+                            })
+                        })
+                })
+            })
+            && definition["customKeycodes"].as_array().is_some_and(|keys| {
+                ["LG_SET_M0", "LG_SET_M1M2", "LG_SET_DFLT"].iter().all(|name| {
+                    keys.iter()
+                        .filter(|key| key["name"].as_str() == Some(*name))
+                        .count() == 1
+                })
+            });
+        self
+    }
+
+    pub(crate) fn reports_legacy_ruen_macro_slots(self) -> bool {
+        self.legacy_ruen_macro_slots
     }
 
     /// Positive protocol identity only. A missing native extension is not QMK.

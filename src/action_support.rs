@@ -323,11 +323,49 @@ pub(crate) struct MacroCapabilities {
     pub(crate) russian_letters: bool,
     pub(crate) numero: bool,
     pub(crate) extended_russian_letters: bool,
+    /// Connection-local proof for the actual QMK descriptor slots, not RMK aliases.
+    pub(crate) qmk_direct_symbols: [u64; 4],
+}
+
+impl MacroCapabilities {
+    pub(crate) fn with_qmk_direct_symbols(mut self, slots: impl Iterator<Item = u16>) -> Self {
+        for value in slots {
+            if let Some((word, mask)) = Self::qmk_symbol_slot(value) {
+                self.qmk_direct_symbols[word] |= mask;
+            }
+        }
+        self
+    }
+
+    pub(crate) fn supports_qmk_direct_symbol(self, value: u16) -> bool {
+        Self::qmk_symbol_slot(value).is_some_and(|(word, mask)| self.qmk_direct_symbols[word] & mask != 0)
+    }
+
+    fn qmk_symbol_slot(value: u16) -> Option<(usize, u64)> {
+        if !(0x7E00..=0x7EFF).contains(&value) {
+            return None;
+        }
+        let slot = usize::from(value - 0x7E00);
+        Some((slot / 64, 1 << (slot % 64)))
+    }
+}
+
+impl Capabilities {
+    pub(crate) fn uses_qmk_ruen_macro_slots(&self) -> bool {
+        match self.firmware {
+            FirmwareFamily::Qmk => true,
+            FirmwareFamily::Unknown => self.action_evidence.reports_legacy_ruen_macro_slots(),
+            FirmwareFamily::Rmk | FirmwareFamily::Rynk => false,
+        }
+    }
 }
 
 /// The native Rynk editor bridge is lossless for every named User action.
 /// Vial firmware retains its separately advertised, narrower alias codec.
 pub(crate) fn universal_macro_alias_id(value: u16, firmware: FirmwareFamily) -> Option<u8> {
+    if firmware == FirmwareFamily::Qmk {
+        return None;
+    }
     if firmware != FirmwareFamily::Rynk
         && !matches!(value, 0x7E80..=0x7E84 | 0x7E90..=0x7EB3)
     {
@@ -348,6 +386,15 @@ pub(crate) fn macro_keycode_support(
     if value >= 0x0100 && !codec.extended {
         return Support::Unsupported("The firmware does not support extended macro keycodes");
     }
+    if caps.uses_qmk_ruen_macro_slots() && (0x7E00..=0x7EFF).contains(&value) {
+        // QMK carries the descriptor's real keyboard keycode through the
+        // extended Tap opcode. Never reinterpret it as an RMK USER alias.
+        return if held {
+            Support::Unsupported("QMK Universal Symbols support Tap only")
+        } else {
+            positive(codec.supports_qmk_direct_symbol(value), "The QMK macro cannot safely execute this descriptor action")
+        };
+    }
     if let Some(id) = universal_macro_alias_id(value, caps.firmware) {
         if held {
             return Support::Unsupported("Universal macro aliases support Tap only");
@@ -362,16 +409,72 @@ pub(crate) fn macro_keycode_support(
             "The firmware does not advertise this macro action",
         );
     }
-    let codec_action = matches!(value, 0x0004..=0x00C0 | 0x00CD..=0x00E7 | 0x0100..=0x1FFF)
-        || if held {
-            matches!(value, 0x5220..=0x523F)
-        } else {
-            matches!(value, 0x5200..=0x521F | 0x5240..=0x529F | 0x52E0..=0x52FF)
-        };
-    if !codec_action {
-        return Support::Unsupported("The macro codec does not execute this keymap action");
+    // Neither slot bytecode nor a modifier chord has a physical key to inherit.
+    if matches!(value, 0 | 1 | 0xFF00..=0xFFFF)
+        || ((0x0100..0x2000).contains(&value) && value as u8 == 1)
+    {
+        return Support::Unsupported("The macro step cannot encode this key action");
     }
-    keycode_support(value, caps)
+    let support = keycode_support(value, caps);
+    if !support.is_supported() {
+        return support;
+    }
+    match caps.firmware {
+        FirmwareFamily::Rynk | FirmwareFamily::Rmk => {
+            // Rynk sends MacroOps directly; RMK's Vial codec unwraps Single/Tap
+            // to the same MacroOps, but only with its advertised extended grant.
+            if crate::rynk::macros::rmk_macro_runtime_supports(value, held) {
+                Support::Supported
+            } else {
+                Support::Unsupported("The macro runtime does not execute this action for the selected step")
+            }
+        }
+        FirmwareFamily::Qmk | FirmwareFamily::Unknown => {
+            vial_macro_runtime_support(value, held, caps.firmware == FirmwareFamily::Qmk)
+        }
+    }
+}
+
+fn vial_macro_runtime_support(value: u16, held: bool, qmk: bool) -> Support {
+    // QMK's byte-sized ops go through send_string; Mod+Key goes through
+    // register_code16/unregister_code16. Catalog admission already checked the
+    // named usage (including media, mouse, and the chord payload).
+    if value < 0x2000 {
+        return Support::Supported;
+    }
+    // Vial's remaining 16-bit ops use action_exec at one synthetic matrix
+    // position. LM is a direct press/release (ACT_LAYER_MODS), unlike LT/TT.
+    if LAYER_OPERATIONS.iter().any(|op| {
+        op.base == value & 0xFFE0 && if held { op.held_macro } else { op.tap_macro }
+    }) {
+        return Support::Supported;
+    }
+    // For confirmed QMK, the ordinary quantum processors also run from that
+    // position. Admit feature-gated, self-contained controls as complete taps.
+    // Do not admit tapping gestures, unknown custom handlers, resets, or
+    // actions that can record/replay another action or reconfigure held keys.
+    let executes_on_qmk = if held {
+        value & 0xFE00 == 0x5000
+    } else {
+        crate::keycode::KEYCODES.iter().any(|key| {
+            key.value == value && matches!(key.requirement,
+                Requirement::Backlight | Requirement::RgbLight | Requirement::RgbMatrix
+                | Requirement::RgbLightEffect | Requirement::Combo | Requirement::AutoShift
+                | Requirement::CapsWord | Requirement::GraveEscape | Requirement::LayerLock
+                | Requirement::Debug)
+        })
+    };
+    if executes_on_qmk {
+        positive(qmk, "QMK macro execution is not reported by this firmware")
+    } else {
+        Support::Unsupported("The macro runtime does not execute this action for the selected step")
+    }
+}
+
+/// A layer index has no portable meaning on a different keyboard.
+pub(crate) fn macro_keycode_has_layer_index(value: u16) -> bool {
+    value & 0xF000 == 0x4000 || value & 0xFE00 == 0x5000
+        || LAYER_OPERATIONS.iter().any(|op| op.base == value & 0xFFE0)
 }
 
 fn positive(reported: bool, missing: &'static str) -> Support {
@@ -825,8 +928,63 @@ mod tests {
     }
 
     #[test]
+    fn macro_layer_mod_requires_reported_extended_playback_and_hold_edges() {
+        let extended = MacroCapabilities {
+            extended: true,
+            ..Default::default()
+        };
+        // LM(1, RCtrl + RShift); its layer and modifier are real wire fields.
+        let lm = 0x5033;
+        for firmware in [FirmwareFamily::Qmk, FirmwareFamily::Rmk, FirmwareFamily::Rynk] {
+            let caps = Capabilities { firmware, ..reported_caps() };
+            assert!(macro_keycode_support(lm, true, &caps, extended).is_supported(), "{firmware:?}");
+            assert!(!macro_keycode_support(lm, false, &caps, extended).is_supported());
+            assert!(!macro_keycode_support(lm, true, &caps, MacroCapabilities::default()).is_supported());
+            for bad in [0x5030, 0x5093] { // right-hand flag without modifiers; unreported layer 4
+                assert!(!macro_keycode_support(bad, true, &caps, extended).is_supported());
+            }
+        }
+        let unknown = Capabilities { firmware: FirmwareFamily::Unknown, ..reported_caps() };
+        assert!(matches!(macro_keycode_support(lm, true, &unknown, extended), Support::Unknown(_)));
+    }
+
+    #[test]
+    fn macro_extension_uses_runtime_shape_and_live_feature_support() {
+        let extended = MacroCapabilities { extended: true, ..Default::default() };
+        let qmk = reported_caps();
+        let rmk = Capabilities { firmware: FirmwareFamily::Rmk, ..qmk };
+        let rynk = Capabilities { firmware: FirmwareFamily::Rynk, ..qmk };
+        for caps in [qmk, rmk, rynk] {
+            for held in [false, true] {
+                for bad in [0x0101, 0x2104, 0x4104, 0x52C1, 0x5700, 0x7700, 0x7C00, 0x7C03, 0x7E00] {
+                    assert!(!macro_keycode_support(bad, held, &caps, extended).is_supported(), "{bad:#06x} {caps:?}");
+                }
+            }
+            assert!(macro_keycode_support(0x7C73, false, &caps, extended).is_supported()); // Caps Word Toggle
+            assert!(!macro_keycode_support(0x7C73, true, &caps, extended).is_supported());
+            let no_caps_word = Capabilities { caps_word: false, ..caps };
+            assert!(!macro_keycode_support(0x7C73, false, &no_caps_word, extended).is_supported());
+        }
+        // Native/Vial-RMK dispatch OSM as a single action; QMK uses action tapping.
+        assert!(!macro_keycode_support(0x52A2, false, &qmk, extended).is_supported());
+        for caps in [rmk, rynk] {
+            assert!(macro_keycode_support(0x52A2, false, &caps, extended).is_supported());
+            assert!(!macro_keycode_support(0x52A2, true, &caps, extended).is_supported());
+            assert!(!macro_keycode_support(0x7820, false, &caps, extended).is_supported());
+            // RMK repeats only a HID key; QMK may re-enter a quantum action.
+            assert!(macro_keycode_support(0x7C79, false, &caps, extended).is_supported());
+            assert!(!macro_keycode_support(0x7C79, true, &caps, extended).is_supported());
+        }
+        assert!(!macro_keycode_support(0x7C79, false, &qmk, extended).is_supported());
+        assert!(macro_keycode_support(0x7820, false, &qmk, extended).is_supported()); // RGBLight Toggle
+    }
+
+    #[test]
     fn macro_aliases_require_their_codec_and_tap_context() {
-        let caps = reported_caps();
+        let caps = Capabilities {
+            firmware: FirmwareFamily::Rmk,
+            ..reported_caps()
+        };
         let codec = MacroCapabilities {
             extended: true,
             universal: true,
@@ -1143,11 +1301,12 @@ mod tests {
         let codec = MacroCapabilities {
             extended: true, universal: true, symbols: true,
             russian_letters: true, numero: true, extended_russian_letters: true,
+            ..Default::default()
         };
         for family in [FirmwareFamily::Qmk, FirmwareFamily::Rmk, FirmwareFamily::Rynk] {
             caps.firmware = family;
             for code in [0x7E80, 0x7E94, 0x7EB0] {
-                assert!(macro_keycode_support(code, false, &caps, codec).is_supported());
+                assert_eq!(macro_keycode_support(code, false, &caps, codec).is_supported(), family != FirmwareFamily::Qmk);
             }
             for code in 0x7EB4..=0x7EB7 {
                 assert_eq!(macro_keycode_support(code, false, &caps, codec).is_supported(), family == FirmwareFamily::Rynk);

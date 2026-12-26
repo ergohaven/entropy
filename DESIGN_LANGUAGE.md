@@ -330,6 +330,13 @@ qualified native endpoint permission carried by the external request. Filter bot
 rendering, hide empty categories and use the same gate for search, physical input
 and final assignment. Context changes must invalidate row and search caches.
 
+All four Tap Dance fields use the same device action admission as the shared
+catalog, restricted only by the firmware output codec and execution model. Do
+not maintain separate tap/hold key lists or reuse the macro bytecode grammar.
+Apply the same principle to Macro steps, Combo triggers and outputs, Key
+Overrides and Alt Repeat. Enforce each field's storage and execution limits in
+the owning admission policy, not by narrowing the editor's visible categories.
+
 The shared named-key metadata catalog defines membership; grid layouts and
 curated captions are presentation overrides, not independent available-key lists.
 Every admitted named action must remain reachable in a visible category and
@@ -351,6 +358,10 @@ or device writes into the picker UI. Preserve native bindings and TapHold timing
 profiles without flattening them to display keycodes. Only an explicitly supported
 destination codec may project a shared catalog entry, such as a universal symbol
 to the firmware macro alias.
+QMK/Vial macro Tap uses the exact advertised descriptor binding for Universal
+Symbols that type without a nested language switch, never an RMK USER alias.
+Older QMK with the confirmed RuEn descriptor and settings contract can expose
+those same taps without advertising unrelated optional QMK actions.
 
 Feature assignments select admitted macro/Tap Dance slots from the same shared
 slot rows instead of opening a separate feature editor. Ordinary Layout resource

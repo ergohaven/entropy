@@ -3259,9 +3259,10 @@ mod tests {
         let (hid_device, recorder) = crate::hid::HidDevice::test_device();
         app.hid_device = Some(hid_device.into());
         app.combo_entries = vec![ComboEntry {
-            keys: [0x0004, 0x0005, 0, 0],
+            keys: [0x0004, 0x0005, 0, 0].map(crate::keyboard::KeyBinding::Vial),
             output: 0x0006.into(),
             layer: None,
+            ..Default::default()
         }];
         app.combo_synced_entries = vec![ComboEntry::default()];
         app.mark_combo_dirty();

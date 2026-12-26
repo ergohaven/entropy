@@ -114,6 +114,9 @@ impl KeycodePicker {
         {
             return Some(binding);
         }
+        if self.action_capabilities().uses_qmk_ruen_macro_slots() {
+            return None; // QMK rows carry their advertised Vial slot directly.
+        }
         let id = match binding {
             KeyBinding::Rmk(action) => crate::universal_symbols::user_id(action),
             KeyBinding::Rynk(rmk_types_rynk::action::KeyAction::Single(
@@ -143,11 +146,7 @@ impl KeycodePicker {
                 ..
             }) => true,
             Some(PickerDestination::External {
-                grammar:
-                    PickerGrammar::Regular {
-                        modifiers,
-                        momentary_layers,
-                    },
+                grammar: PickerGrammar::Regular { modifiers },
                 ..
             }) => {
                 let KeyBinding::Vial(value) = binding else {
@@ -159,13 +158,9 @@ impl KeycodePicker {
                         && (matches!(value, 0x00E0..=0x00E7)
                             || ((0x0100..0x2000).contains(&value)
                                 && self.is_regular_key_pick_value(value & 0x00FF))))
-                    || (momentary_layers
-                        && self.layer_action_value_allowed(value, MacroKeyPickKind::Down))
             }
-            Some(PickerDestination::MacroStep { .. } | PickerDestination::MacroAppend { .. }) => true,
-            Some(PickerDestination::TapDanceField { field, .. }) => {
-                self.tap_dance_binding_allowed(binding, field)
-            }
+            Some(PickerDestination::MacroStep { .. } | PickerDestination::MacroAppend { .. }
+                | PickerDestination::TapDanceField { .. }) => true,
             None => false,
         }
     }
@@ -175,7 +170,6 @@ impl KeycodePicker {
             Some(PickerDestination::MacroStep { .. } | PickerDestination::MacroAppend { .. }) => KEYCODES
                 .iter()
                 .any(|key| key.value == value && is_mod_key_tap_key_choice(key)),
-            Some(PickerDestination::TapDanceField { .. }) => self.is_tap_dance_regular_key(value),
             Some(PickerDestination::External {
                 grammar: PickerGrammar::Regular { modifiers, .. },
                 ..
@@ -183,7 +177,7 @@ impl KeycodePicker {
             Some(PickerDestination::External {
                 grammar: PickerGrammar::Full,
                 ..
-            }) => {
+            } | PickerDestination::TapDanceField { .. }) => {
                 matches!(value, 0x00E0..=0x00E7)
                     || KEYCODES.iter().any(|key| {
                         key.value == value && self.pending_quantum_key_supported(key, is_mt)
@@ -371,6 +365,7 @@ mod tests {
     #[test]
     fn shared_universal_catalog_projects_only_executable_macro_aliases() {
         let mut picker = qmk_picker();
+        picker.action_firmware = crate::action_support::FirmwareFamily::Rmk;
         picker.macro_actions = vec![vec![MacroAction::Tap(4)]];
         picker.open_macro_step_picker(0, 0);
         picker.supports_macro_ext_keycodes = true;
@@ -435,7 +430,44 @@ mod tests {
     }
 
     #[test]
-    fn tap_dance_field_grammar_uses_its_existing_layer_and_macro_rules() {
+    fn tap_dance_choices_follow_the_device_and_output_codec_not_a_field_allowlist() {
+        for firmware in [
+            crate::action_support::FirmwareFamily::Qmk,
+            crate::action_support::FirmwareFamily::Rmk,
+            crate::action_support::FirmwareFamily::Rynk,
+        ] {
+            let mut picker = qmk_picker();
+            picker.action_firmware = firmware;
+            picker.rynk_board = firmware == crate::action_support::FirmwareFamily::Rynk;
+            picker.supports_caps_word = firmware == crate::action_support::FirmwareFamily::Qmk;
+            for field in 0..=3 {
+                picker.open_tap_dance_field_picker(0, field);
+                let layer_mod = crate::action_support::layer_builder_value(0x5003, 2).unwrap();
+                let lm = PickerAction::PickLayer(0x5003);
+                assert!(picker.tab_rows(KeycodeTab::Modifiers).iter().any(|row| row.action == lm),
+                    "LM builder: {firmware:?}, field {field}");
+                for value in [layer_mod, 0x5222, 0x5262, 0x52A1, 0x7700] {
+                    assert!(picker.picker_binding_in_context(value.into()).is_some(), "{firmware:?}, field {field}, {value:#x}");
+                }
+                assert!(!picker.picker_value_supported(0x7702));
+                assert!(!picker.picker_value_supported(0x5083)); // Layer 4 does not exist.
+                assert!(!picker.picker_value_supported(0x5700)); // Cannot nest the gesture engine.
+                assert!(!picker.picker_value_supported(0x2104)); // Requires a separate tap/hold lifecycle.
+                assert_eq!(picker.picker_value_supported(0x7C73), firmware == crate::action_support::FirmwareFamily::Qmk);
+                assert!(picker.begin_picker_phase(PickerPhase::Layer { base: 0x5003 }));
+                assert!(picker.assign_picker_binding(layer_mod.into()));
+                assert_eq!([
+                    picker.tap_dance_entries[0].on_tap,
+                    picker.tap_dance_entries[0].on_hold,
+                    picker.tap_dance_entries[0].on_double_tap,
+                    picker.tap_dance_entries[0].on_tap_hold,
+                ][field as usize], layer_mod.into());
+            }
+        }
+    }
+
+    #[test]
+    fn tap_dance_fields_share_one_output_contract() {
         let mut picker = qmk_picker();
         for field in 0..=3 {
             picker.open_tap_dance_field_picker(0, field);
@@ -446,19 +478,10 @@ mod tests {
                     "{field}: {value:#x}"
                 );
             }
-            assert_eq!(
-                picker.picker_binding_in_context(0x5260.into()).is_some(),
-                matches!(field, 0 | 2)
-            );
-            assert_eq!(
-                picker.picker_binding_in_context(0x5220.into()).is_some(),
-                matches!(field, 1 | 3)
-            );
-            assert_eq!(
-                picker.picker_binding_in_context(0x7700.into()).is_some(),
-                matches!(field, 0 | 2)
-            );
-            for value in [0x2104, 0x4004, 0x5700] {
+            for value in [0x5260, 0x5220, 0x7700] {
+                assert!(picker.picker_binding_in_context(value.into()).is_some());
+            }
+            for value in [1, 0x2104, 0x4004, 0x52C0, 0x5700] {
                 assert!(picker.picker_binding_in_context(value.into()).is_none());
             }
             assert!(!picker.picker_action_supported(PickerAction::PickModTap(0x2100)));
@@ -499,11 +522,11 @@ mod tests {
         picker.supports_rmk_native_tap_dance_actions = false;
         assert!(!picker.native_context_actions_available());
         assert!(picker.picker_binding_in_context(symbol).is_none());
-        assert!(picker.picker_binding_in_context(0x7700.into()).is_none());
+        assert!(picker.picker_binding_in_context(0x7700.into()).is_some());
     }
 
     #[test]
-    fn native_v1_tap_dance_single_keeps_its_payload_and_field_grammar() {
+    fn native_v1_tap_dance_single_keeps_its_payload_in_all_fields() {
         let mut picker = qmk_picker();
         picker.supports_rmk_native_key_actions = true;
         picker.supports_rmk_native_tap_dance_actions = true;
@@ -517,11 +540,25 @@ mod tests {
         assert_eq!(picker.picker_binding_in_context(binding), Some(binding));
         picker.cancel_picker_selection(false);
         picker.open_tap_dance_field_picker(0, 0);
-        assert!(picker.picker_binding_in_context(binding).is_none());
+        assert_eq!(picker.picker_binding_in_context(binding), Some(binding));
     }
 
     #[test]
-    fn regular_choices_and_override_momentary_layers_keep_the_existing_grammar() {
+    fn override_replacement_follows_the_firmware_execution_path() {
+        let mut picker = qmk_picker();
+        picker.open_key_override_replacement_picker();
+        assert!(picker.picker_value_supported(0x0090), "QMK can register KC_LANG1 directly");
+        assert!(!picker.picker_value_supported(0x5042), "QMK replacement is registered, not dispatched");
+
+        picker.action_firmware = crate::action_support::FirmwareFamily::Rmk;
+        picker.open_key_override_replacement_picker();
+        assert!(picker.picker_action_supported(PickerAction::PickLayer(0x5002)), "RMK executes LM as a Single Fork output");
+        assert!(picker.picker_value_supported(0x5042));
+        assert!(!picker.picker_value_supported(0x2104), "A held Fork output swap cannot run a second gesture");
+    }
+
+    #[test]
+    fn regular_choices_keep_the_onboarding_grammar_and_override_uses_action_support() {
         let mut picker = qmk_picker();
         picker.open_regular_key_picker_with_mod_key(false);
         assert!(picker.picker_binding_in_context(4.into()).is_some());
@@ -534,10 +571,11 @@ mod tests {
         for value in [0x5220, 0x5260, 0x7700, 0x5700, 0x2104] {
             assert!(picker.picker_binding_in_context(value.into()).is_none());
         }
-        picker.open_key_override_replacement_picker(true);
+        picker.action_firmware = crate::action_support::FirmwareFamily::Rmk;
+        picker.open_key_override_replacement_picker();
         assert!(picker.picker_binding_in_context(0x5220.into()).is_some());
         assert!(picker.picker_action_supported(PickerAction::PickLayer(0x5220)));
-        assert!(picker.picker_binding_in_context(0x5260.into()).is_none());
+        assert!(picker.picker_binding_in_context(0x5260.into()).is_some());
         picker.begin_picker_phase(PickerPhase::ModifierKey { base: 0x0100 });
         assert!(picker.picker_binding_in_context(0x5220.into()).is_none());
         picker.open_key_override_trigger_picker(4);
@@ -595,7 +633,7 @@ mod tests {
             picker.picker_binding_in_context(0x0222.into()),
             Some(0x0222.into())
         );
-        assert!(picker.picker_binding_in_context(0x7700.into()).is_none());
+        assert!(picker.picker_binding_in_context(0x7700.into()).is_some());
     }
 
     #[test]
@@ -764,7 +802,7 @@ mod tests {
         assert_ne!(before, picker.row_fingerprint());
         assert_eq!(picker.picker_binding_in_context(code.into()), Some(code.into()));
         assert!(picker.tab_rows(KeycodeTab::Special).iter().any(|row| row.action == PickerAction::Assign(code.into())));
-        picker.open_key_override_replacement_picker(false);
+        picker.open_key_override_replacement_picker();
         assert!(picker.picker_binding_in_context(code.into()).is_none());
         picker.open_full_key_picker(KeycodeTab::Special);
         picker.reset_action_support();

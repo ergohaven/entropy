@@ -28,6 +28,7 @@ fn rmk_k04() -> EntropyApp {
     app.combo_term = Some(50);
     app.key_override_entries = vec![KeyOverrideEntry::default(); 2];
     app.alt_repeat_entries = vec![AltRepeatKeyEntry::default(); 2];
+    app.keycode_picker.supports_alt_repeat_key = true; // Synthetic Vial endpoint in this wire fixture.
     app.layout_options_value = Some(0);
     app
 }
@@ -46,14 +47,16 @@ fn import_into_rmk_keyboard_sends_the_same_vial_requests() {
     source.layer_names = vec!["Base".into(), "Fn".into()];
     source.keycode_picker.macro_texts = vec![b"ab".to_vec(), Vec::new()];
     source.combo_entries[0] = ComboEntry {
-        keys: [0x04, 0x05, 0, 0],
+        keys: [0x04, 0x05, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: 0x06.into(),
         layer: None,
+        ..Default::default()
     };
     source.combo_entries[1] = ComboEntry {
-        keys: [0x07, 0x08, 0, 0],
+        keys: [0x07, 0x08, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: symbol,
         layer: Some(1),
+        ..Default::default()
     };
     source.combo_term = Some(80);
     source.keycode_picker.tap_dance_entries[0] = TapDanceEntry {

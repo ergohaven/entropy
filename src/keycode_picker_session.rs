@@ -5,10 +5,7 @@ use crate::keyboard::KeyBinding;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PickerGrammar {
     Full,
-    Regular {
-        modifiers: bool,
-        momentary_layers: bool,
-    },
+    Regular { modifiers: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -137,11 +134,14 @@ impl KeycodePicker {
     }
     pub(crate) fn set_assignment_target(&mut self, requested: BindingTarget) {
         if let Some(PickerSession {
-            destination: PickerDestination::External { target, .. },
+            destination: PickerDestination::External { target, native_endpoint, .. },
             ..
         }) = self.session.as_mut()
         {
-            *target = requested;
+            if *target != requested {
+                *target = requested;
+                *native_endpoint = false;
+            }
         }
     }
     pub(crate) fn set_native_endpoint_permission(&mut self, allowed: bool) {
@@ -162,16 +162,12 @@ impl KeycodePicker {
             _ => None,
         }
     }
-    pub(crate) fn regular_grammar(&self) -> Option<(bool, bool)> {
+    pub(crate) fn regular_grammar(&self) -> Option<bool> {
         match self.picker_destination() {
             Some(PickerDestination::External {
-                grammar:
-                    PickerGrammar::Regular {
-                        modifiers,
-                        momentary_layers,
-                    },
+                grammar: PickerGrammar::Regular { modifiers },
                 ..
-            }) => Some((modifiers, momentary_layers)),
+            }) => Some(modifiers),
             _ => None,
         }
     }
@@ -318,20 +314,11 @@ impl KeycodePicker {
     pub(crate) fn open_regular_key_picker_with_mod_key(&mut self, modifiers: bool) {
         self.open_external_session(
             BindingTarget::Key,
-            PickerGrammar::Regular {
-                modifiers,
-                momentary_layers: false,
-            },
+            PickerGrammar::Regular { modifiers },
         );
     }
-    pub(crate) fn open_key_override_replacement_picker(&mut self, momentary_layers: bool) {
-        self.open_external_session(
-            BindingTarget::OverrideReplacement,
-            PickerGrammar::Regular {
-                modifiers: true,
-                momentary_layers,
-            },
-        );
+    pub(crate) fn open_key_override_replacement_picker(&mut self) {
+        self.open_external_session(BindingTarget::OverrideReplacement, PickerGrammar::Full);
     }
     pub(crate) fn open_key_override_trigger_picker(&mut self, current_value: u16) {
         self.open_full_key_picker(KeycodeTab::Basic);
@@ -340,7 +327,8 @@ impl KeycodePicker {
             self.select_tab_for_keycode(current_value);
         }
     }
-    /// Fork endpoints carry full native actions; legacy Vial fields retain their grammar.
+    /// Fork endpoints carry full native actions; shared admission owns the
+    /// execution and representation limits of legacy Vial fields.
     fn open_native_key_override_picker(&mut self, target: BindingTarget, current: KeyBinding) {
         self.open_external_session(target, PickerGrammar::Full);
         self.set_native_endpoint_permission(self.rynk_board && self.supports_rmk_native_key_actions);

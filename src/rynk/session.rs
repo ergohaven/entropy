@@ -154,15 +154,31 @@ impl RynkSession {
         Ok(())
     }
 
-    /// Keys, output and layer of a combo in one write.
-    pub(crate) fn set_combo(&self, idx: u8, entry: &ComboEntry) -> Result<()> {
+    fn checked_combo(&self, idx: u8, entry: &ComboEntry) -> Result<Combo> {
+        anyhow::ensure!(idx < self.capabilities().max_combos, "Combo index {idx} is out of range");
+        anyhow::ensure!(entry.layer.is_none_or(|layer| layer < self.capabilities().num_layers), "Combo layer is out of range");
         let config = dynamic::combo(entry, self.capabilities().max_combo_keys as usize)?;
         let magic_keycodes = self.magic_keycodes();
         for action in config.actions.iter().copied().chain([config.output]) {
             keycode::check_magic_action(action, magic_keycodes)?;
         }
-        self.link
-            .request::<command::SetCombo>(SetComboRequest { index: idx, config })?;
+        Ok(config)
+    }
+
+    pub(crate) fn preflight_combo(&self, idx: u8, entry: &ComboEntry) -> Result<()> {
+        self.checked_combo(idx, entry).map(|_| ())
+    }
+
+    /// Keys, output and layer of a combo in one write.
+    pub(crate) fn set_combo(&self, idx: u8, entry: &ComboEntry) -> Result<()> {
+        let config = self.checked_combo(idx, entry)?;
+        let matches = self.link.run(move |client| {
+            let request = SetComboRequest { index: idx, config };
+            client.request::<command::SetCombo>(&request)?;
+            let readback = client.request::<command::GetCombo>(&idx)?;
+            Ok(dynamic::identical_combo(&request.config, &readback))
+        })?;
+        anyhow::ensure!(matches, "Combo {idx} readback mismatch");
         Ok(())
     }
 
@@ -705,6 +721,7 @@ pub(crate) mod testing {
                     },
                 )
             }
+            Cmd::GetCombo => ok(header, stored.combos[request::<u8>(payload) as usize].clone()),
             Cmd::SetCombo => {
                 let set: SetComboRequest = request(payload);
                 stored.combos[set.index as usize] = set.config;
@@ -905,11 +922,15 @@ mod tests {
     fn a_combo_goes_to_the_board_whole_in_one_write() {
         let mut stored = Stored::new(1, 2, 1);
         stored.combos = vec![Combo::empty(); 2];
+        stored.capabilities.max_combos = 2;
+        stored.capabilities.num_layers = 2;
         let (session, state) = session("combo", stored);
+        let native = KeyAction::TapHold(Action::User(90), Action::User(91), 3);
         let entry = ComboEntry {
-            keys: [KC_A, KC_B, 0, 0],
+            keys: [KC_A.into(), KeyBinding::Rynk(native), 0u16.into(), 0u16.into()],
             output: KeyBinding::Vial(KC_C),
             layer: Some(1),
+            ..ComboEntry::default()
         };
         let device = DeviceSession::from(session);
 
@@ -919,10 +940,9 @@ mod tests {
         let state = state.lock().unwrap();
         assert_eq!(state.writes(), [Cmd::SetCombo]);
         let combo = &state.combos[1];
-        assert_eq!(
-            combo.actions.as_slice(),
-            [key(HidKeyCode::A), key(HidKeyCode::B)]
-        );
+        assert_eq!(combo.actions[0], key(HidKeyCode::A));
+        assert!(keycode::identical(combo.actions[1], native));
+        assert_eq!(dynamic::combo_entry(combo).0, entry);
         assert_eq!(combo.output, key(HidKeyCode::C));
         assert_eq!(combo.layer, Some(1));
     }

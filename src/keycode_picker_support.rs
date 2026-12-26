@@ -14,8 +14,30 @@ pub(crate) enum BindingTarget {
     TapDance,
     OverrideTrigger,
     OverrideReplacement,
+    AltRepeatTrigger,
+    AltRepeatOutput,
     Macro,
     MacroHold,
+}
+
+/// Mirror QMK/Vial's Last Key recording and its alternate event dispatch.
+/// KC_NO clears a field; KC_TRNS is an internal fallback, not an assignment.
+fn alt_repeat_keycode_runs(value: u16, target: BindingTarget) -> bool {
+    if matches!(value, 1 | 0x7C79 | crate::keycode::QK_ALT_REPEAT_KEY) {
+        return false;
+    }
+    match target {
+        BindingTarget::AltRepeatTrigger => !matches!(value,
+            // process_last_key skips bare modifiers, Meh/Hyper and these layer keys.
+            0x00E0..=0x00E7 | 0x0700 | 0x0F00 | 0x5200..=0x523F | 0x5260..=0x52DF
+            | 0x7C77..=0x7C78 | 0x7C7B),
+        BindingTarget::AltRepeatOutput => !matches!(value,
+            // Alternate replay emits one press and release, not a second gesture.
+            // Vial expands a packed right-hand chord to an 8-bit report mask
+            // and ORs it into the keycode, which cannot replay it correctly.
+            0x1000..=0x4FFF | 0x52C0..=0x52DF | 0x5600..=0x57FF),
+        _ => false,
+    }
 }
 
 impl KeycodePicker {
@@ -50,14 +72,22 @@ impl KeycodePicker {
     }
 
     pub(crate) fn macro_capabilities(&self) -> crate::action_support::MacroCapabilities {
-        crate::action_support::MacroCapabilities {
+        let codec = crate::action_support::MacroCapabilities {
             extended: self.supports_macro_ext_keycodes,
             universal: self.supports_universal_macros,
             symbols: self.supports_universal_symbols,
             russian_letters: self.supports_universal_russian_letters,
             numero: self.supports_universal_numero,
             extended_russian_letters: self.supports_extended_russian_letters,
+            ..Default::default()
+        };
+        if !codec.extended || !self.action_capabilities().uses_qmk_ruen_macro_slots() {
+            return codec;
         }
+        codec.with_qmk_direct_symbols(self.custom_keycodes.iter().filter_map(|(name, label, _, value)| {
+            (!label.trim().is_empty() && crate::universal_symbols::qmk_direct_macro_symbol_id(name).is_some())
+                .then_some(*value)
+        }))
     }
 
     pub(crate) fn action_feature_support(&self, requirement: Requirement) -> Support {
@@ -132,6 +162,50 @@ impl KeycodePicker {
                 ),
                 _ => Support::Unsupported("The macro codec does not accept native bindings"),
             };
+        }
+        if matches!(target, BindingTarget::AltRepeatTrigger | BindingTarget::AltRepeatOutput) {
+            let KeyBinding::Vial(value) = binding else {
+                return Support::Unsupported("Alt Repeat requires a Vial keycode");
+            };
+            if !self.supports_alt_repeat_key {
+                return Support::Unsupported("The device does not advertise Alt Repeat");
+            }
+            if !alt_repeat_keycode_runs(value, target) {
+                return Support::Unsupported("The Alt Repeat field cannot use this action");
+            }
+        }
+        if target == BindingTarget::OverrideReplacement && !self.rynk_board {
+            let KeyBinding::Vial(value) = binding else {
+                return Support::Unsupported("Vial Key Override requires a Vial keycode");
+            };
+            let executable = if self.action_capabilities().firmware == FirmwareFamily::Rmk {
+                // RMK's Vial adapter creates a Fork. Its mid-hold swap can
+                // release/press Single actions, including LM, but not gestures.
+                matches!(crate::rynk::keycode::vial_keycode_action(value), Some(
+                    rmk_types_rynk::action::KeyAction::No | rmk_types_rynk::action::KeyAction::Single(_)))
+            } else {
+                // QMK strips packed modifiers and calls register_code(uint8_t),
+                // not action_exec. Intersect these usages with the catalog below.
+                value == 0 || (value < 0x2000 && matches!(value as u8, 0x04..=0xC2 | 0xCD..=0xE7))
+            };
+            if !executable {
+                return Support::Unsupported("The firmware cannot register this Key Override replacement");
+            }
+        }
+        if target == BindingTarget::TapDance {
+            match binding {
+                // There is no underlying matrix key to inherit at this output.
+                KeyBinding::Vial(1) => return Support::Unsupported("Tap Dance output cannot inherit a key"),
+                // QMK/Vial dispatches through one synthetic key position, not a
+                // separate gesture lifecycle. RMK's Morse codec also rejects nesting.
+                KeyBinding::Vial(0x2000..=0x4FFF | 0x52C0..=0x52DF | 0x5700..=0x57FF) => {
+                    return Support::Unsupported("Tap Dance output cannot run another tap/hold gesture");
+                }
+                KeyBinding::Rynk(_) if !self.rynk_board => {
+                    return Support::Unsupported("Vial Tap Dance cannot write a Rynk action directly");
+                }
+                _ => {}
+            }
         }
         if target == BindingTarget::TapDance
             && matches!(
@@ -211,7 +285,8 @@ impl KeycodePicker {
             BindingTarget::TapDance => self.supports_rmk_native_tap_dance_actions,
             BindingTarget::OverrideTrigger | BindingTarget::OverrideReplacement =>
                 self.rynk_board && self.supports_rmk_native_key_actions,
-            BindingTarget::ComboTrigger
+            BindingTarget::ComboTrigger => self.rynk_board && self.supports_rmk_native_key_actions,
+            BindingTarget::AltRepeatTrigger | BindingTarget::AltRepeatOutput
             | BindingTarget::Macro
             | BindingTarget::MacroHold => false,
         }

@@ -280,6 +280,24 @@ impl DeviceSession {
 
     /// Writes what changed of a combo: Vial takes keys and output apart from
     /// the layer, a Rynk board the whole combo in one write.
+    pub(crate) fn preflight_combo_entry(&self, idx: u8, entry: &crate::app::ComboEntry, binding_changed: bool, layer_changed: bool) -> Result<()> {
+        match self {
+            Self::Vial(hid) if binding_changed => {
+                for code in crate::rynk::dynamic::vial_combo_keys(entry)? {
+                    hid.validate_vial_magic_keycode(code)?;
+                }
+                match entry.output {
+                    KeyBinding::Vial(code) => hid.validate_vial_magic_keycode(code)?,
+                    KeyBinding::Rynk(_) => anyhow::bail!("Rynk Combo output has no Vial encoding"),
+                    binding => { hid.preflight_vial_dynamic(binding, false)?; }
+                }
+                Ok(())
+            }
+            Self::Rynk(session) if binding_changed || layer_changed => session.preflight_combo(idx, entry),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn set_combo_entry(
         &self,
         idx: u8,
@@ -290,7 +308,8 @@ impl DeviceSession {
         match self {
             Self::Vial(hid) => {
                 if binding_changed {
-                    hid.set_combo_binding(idx, entry.keys, entry.output)?;
+                    self.preflight_combo_entry(idx, entry, binding_changed, layer_changed)?;
+                    hid.set_combo_binding(idx, crate::rynk::dynamic::vial_combo_keys(entry)?, entry.output)?;
                 }
                 if layer_changed {
                     hid.set_rmk_combo_layer(idx, entry.layer)?;

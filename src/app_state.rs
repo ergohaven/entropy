@@ -1615,9 +1615,21 @@ pub(crate) fn vial_layer_retarget_base(kc: u16) -> Option<u16> {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ComboEntry {
-    pub(crate) keys: [u16; 4],
+    pub(crate) keys: [crate::keyboard::KeyBinding; 4],
+    /// Ordered firmware triggers beyond the four editable positions.
+    pub(crate) extra_keys: Vec<crate::keyboard::KeyBinding>,
     pub(crate) output: crate::keyboard::KeyBinding,
     pub(crate) layer: Option<u8>,
+}
+
+impl ComboEntry {
+    pub(crate) fn from_vial(keys: [u16; 4], output: u16, layer: Option<u8>) -> Self {
+        Self { keys: keys.map(Into::into), output: output.into(), layer, ..Self::default() }
+    }
+
+    pub(crate) fn trigger_bindings(&self) -> impl Iterator<Item = crate::keyboard::KeyBinding> + '_ {
+        self.keys.into_iter().chain(self.extra_keys.iter().copied())
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -6204,6 +6216,8 @@ pub struct EntropyApp {
     pub(crate) selected_combo: usize,
     pub(crate) combo_dirty: bool,
     pub(crate) combo_edit_revision: u64,
+    /// Exact fields restored by explicit Undo, valid only for this queued revision.
+    pub(crate) combo_undo_recovery: Option<(u64, Vec<(usize, ComboPickField, crate::keyboard::KeyBinding)>)>,
     pub(crate) combo_attempted_revision: Option<u64>,
     pub(crate) combo_names_dirty: bool,
     pub(crate) combo_colors_dirty: bool,

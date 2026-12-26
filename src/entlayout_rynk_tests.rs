@@ -196,6 +196,28 @@ fn qmk_micro_home_row_actions_import_as_native_tap_hold() {
 }
 
 #[test]
+fn combo_trigger_backup_preserves_profile_and_rejects_vial_downgrade() {
+    let mut source = app_with(vec![KeyBinding::Vial(4); 3]);
+    let tap_hold = KeyAction::TapHold(Action::User(180), Action::LayerOn(1), 5);
+    let model = ComboEntry {
+        keys: [KeyBinding::Rynk(tap_hold), KeyBinding::Vial(5), KeyBinding::Vial(0), KeyBinding::Vial(0)],
+        output: KeyBinding::Vial(6),
+        ..ComboEntry::default()
+    };
+    source.combo_entries = vec![model.clone()];
+    let bundle = exported(&source);
+    assert_eq!(bundle.version, crate::rynk::entlayout::RYNK_ENTLAYOUT_VERSION);
+    let combo = &bundle.data.combos.entries[0];
+    assert_eq!(combo.keys, [0, 5, 0, 0]);
+    assert_eq!(combo.model(bundle.version, NativeTarget::Rynk).unwrap(), model);
+    let (vial, recorder) = crate::hid::HidDevice::test_device();
+    assert!(preflight_vial_entlayout(&vial.into(), &bundle).unwrap_err().to_string().contains("lossless Vial keycode"));
+    assert!(recorder.requests().is_empty());
+    let legacy = ComboEntry::from_vial([4, 5, 0, 0], 6, None);
+    assert_eq!(serde_json::to_value(EntComboEntry::from_model(&legacy)).unwrap(), serde_json::json!({"keys":[4,5,0,0], "output":6}));
+}
+
+#[test]
 fn rynk_actions_export_as_version_11_and_read_back() {
     let user = KeyAction::Single(Action::User(90));
     // A profile index no keycode spells: the JSON keeps it.
@@ -210,9 +232,10 @@ fn rynk_actions_export_as_version_11_and_read_back() {
         KeyBinding::Rynk(tap_hold),
     ]);
     app.combo_entries = vec![ComboEntry {
-        keys: [0x04, 0x05, 0, 0],
+        keys: [0x04, 0x05, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: KeyBinding::Rynk(user),
         layer: Some(1),
+        ..Default::default()
     }];
     app.keycode_picker.tap_dance_entries = vec![crate::keycode_picker::TapDanceEntry {
         on_hold: KeyBinding::Rynk(user),
@@ -512,20 +535,23 @@ fn rynk_losses_wait_for_consent_and_then_go_as_over_vial() {
         4,
     );
     source.combo_entries[0] = ComboEntry {
-        keys: [0x04, 0xFFFF, 0, 0],
+        keys: [0x04, 0xFFFF, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: KeyBinding::Vial(0xFFFF),
         layer: None,
+        ..Default::default()
     };
     // The import skips a combo for a layer the target lacks: it stays.
     source.combo_entries[1] = ComboEntry {
-        keys: [0xFFFF, 0x04, 0, 0],
+        keys: [0xFFFF, 0x04, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: KeyBinding::Vial(0x05),
         layer: Some(9),
+        ..Default::default()
     };
     source.combo_entries[2] = ComboEntry {
-        keys: [0x04, 0x05, 0x06, 0],
+        keys: [0x04, 0x05, 0x06, 0].map(crate::keyboard::KeyBinding::Vial),
         output: KeyBinding::Vial(0x07),
         layer: None,
+        ..Default::default()
     };
     source.keycode_picker.tap_dance_entries[0] = crate::keycode_picker::TapDanceEntry {
         on_tap: KeyBinding::Vial(0x04),

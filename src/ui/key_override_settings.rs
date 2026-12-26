@@ -567,18 +567,7 @@ impl EntropyApp {
             KeyOverridePickField::Trigger => self
                 .keycode_picker
                 .open_key_override_trigger_picker(current_value.vial_keycode()),
-            KeyOverridePickField::Replacement => {
-                self.keycode_picker.open_key_override_replacement_picker(
-                    self.hid_device.as_ref().is_some_and(|device| {
-                        device.is_rynk()
-                            || self.device_about_info.as_ref().is_some_and(|info| {
-                                info.firmware_update_target.as_ref().is_some_and(|target| {
-                                    target.family == FirmwareReleaseFamily::Rmk
-                                })
-                            })
-                    }),
-                )
-            }
+            KeyOverridePickField::Replacement => self.keycode_picker.open_key_override_replacement_picker(),
         }
     }
 
@@ -1877,7 +1866,7 @@ mod tests {
         app.layer_names = vec!["Base".into(), "Function".into(), "Navigation".into()];
         app.open_key_override_picker(KeyOverridePickField::Replacement);
         app.keycode_picker.selected_tab = crate::keycode_picker::KeycodeTab::Modifiers;
-        assert_eq!(app.keycode_picker.regular_grammar(), Some((true, true)));
+        assert!(app.keycode_picker.regular_grammar().is_none());
         let mut harness = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
             .with_size(egui::vec2(1400.0, 1000.0))
@@ -1945,7 +1934,7 @@ mod tests {
             );
         harness.run();
         assert!(harness.query_by_label("MO(2)").is_none());
-        assert!(harness.state().keycode_picker.regular_grammar().is_some());
+        assert!(harness.state().keycode_picker.regular_grammar().is_none());
     }
 
     #[test]

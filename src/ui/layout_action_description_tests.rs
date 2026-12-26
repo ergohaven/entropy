@@ -10,12 +10,13 @@ fn example() -> EntropyApp {
     app.keycode_picker.tap_dance_descriptions = vec!["Tap twice".into()];
     app.combo_entries = vec![
         ComboEntry {
-            keys: [4, 5, 0, 0],
+            keys: [4, 5, 0, 0].map(crate::keyboard::KeyBinding::Vial),
             layer: Some(0),
             output: 6.into(),
+            ..Default::default()
         },
         ComboEntry {
-            keys: [4, 0, 0, 0],
+            keys: [4, 0, 0, 0].map(crate::keyboard::KeyBinding::Vial),
             ..Default::default()
         },
     ];
@@ -123,7 +124,7 @@ fn alternate_repeat_fallback_is_a_rule_note_on_the_activation_binding_only() {
 fn layer_preview_keeps_related_notes_without_emitting_a_second_binding_tooltip() {
     let mut app = example();
     let momentary_layer = 0x5221u16;
-    app.combo_entries[0].keys[0] = momentary_layer;
+    app.combo_entries[0].keys[0] = momentary_layer.into();
     let notes = app.layout_binding_hover_text(momentary_layer.into(), &[], true, false);
     assert_eq!(
         notes,

@@ -8,9 +8,9 @@ pub(super) enum ComboWritePlan {
 }
 
 fn combo_entry_is_writable(entry: &ComboEntry) -> bool {
-    let trigger_count = entry.keys.iter().filter(|&&keycode| keycode != 0).count();
+    let trigger_count = entry.trigger_bindings().filter(|&key| key != 0u16.into()).count();
     let is_empty = trigger_count == 0 && entry.output.is_no();
-    is_empty || ((2..=4).contains(&trigger_count) && !entry.output.is_no())
+    is_empty || (trigger_count >= 2 && !entry.output.is_no())
 }
 
 pub(super) fn next_combo_write(
@@ -70,6 +70,7 @@ impl EntropyApp {
         self.combo_dirty = true;
         self.combo_edit_revision = self.combo_edit_revision.wrapping_add(1);
         self.combo_attempted_revision = None;
+        self.combo_undo_recovery = None;
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -123,6 +124,7 @@ impl EntropyApp {
             ComboWritePlan::Clean => {
                 self.combo_dirty = false;
                 self.combo_attempted_revision = None;
+                self.combo_undo_recovery = None;
             }
             ComboWritePlan::Incomplete { index } => {
                 self.combo_attempted_revision = Some(revision);
@@ -159,8 +161,8 @@ impl EntropyApp {
                 // slot. Every worker revalidates its own snapshot, so a newer
                 // edit while the handle is borrowed cannot reuse stale approval.
                 let pending_entries: Vec<_> = self.combo_entries.iter().enumerate()
-                    .filter(|(i, entry)| self.combo_synced_entries.get(*i) != Some(*entry))
-                    .map(|(_, entry)| entry.clone())
+                    .filter(|(i, entry)| self.combo_synced_entries.get(*i) != Some(*entry) && combo_entry_is_writable(entry))
+                    .map(|(index, entry)| (index, entry.clone()))
                     .collect();
                 let supports_rmk_combo_layers = self.supports_rmk_combo_layers;
                 let (sender, receiver) = std::sync::mpsc::channel();
@@ -171,12 +173,8 @@ impl EntropyApp {
                     let _hid_lock = hid_device.macos_hid_operation_lock();
 
                     let write_result = (|| -> anyhow::Result<()> {
-                        if let Some(vial) = hid_device.as_vial() {
-                            for entry in &pending_entries {
-                                if entry.output.is_vial_native() {
-                                    vial.preflight_vial_dynamic(entry.output, false)?;
-                                }
-                            }
+                        for (index, entry) in &pending_entries {
+                            hid_device.preflight_combo_entry((*index).try_into()?, entry, true, supports_rmk_combo_layers)?;
                         }
                         hid_device.set_combo_entry(
                             index as u8,
@@ -267,6 +265,7 @@ impl EntropyApp {
                 );
                 self.combo_attempted_revision = None;
                 if !self.combo_dirty {
+                    self.combo_undo_recovery = None;
                     self.status_msg = crate::i18n::tr_catalog(
                         self.app_settings.language,
                         "status_messages.combos_saved",
@@ -294,9 +293,10 @@ mod tests {
 
     fn combo(keys: [u16; 4], output: u16) -> ComboEntry {
         ComboEntry {
-            keys,
+            keys: keys.map(crate::keyboard::KeyBinding::Vial),
             output: output.into(),
             layer: None,
+            ..Default::default()
         }
     }
 

@@ -12,7 +12,7 @@ fn imperial_qube_global_encoder_waits_for_actual_rynk_combo_owner() {
     app.module_settings=EntropyApp::module_settings_from_definition(&imperial_global_definition(false),&[352]);
     app.module_settings.set_value(352,0);let group=app.global_encoder_settings_group().unwrap();let field=app.module_settings.groups[group].fields[0].clone();
     app.hid_device=Some(crate::rynk::session::RynkSession::new(link("imperial-global-busy",&board)).into());
-    app.combo_entries=vec![ComboEntry {keys:[4,5,0,0],output:6u16.into(),layer:None}];app.combo_synced_entries=vec![ComboEntry::default()];app.mark_combo_dirty();
+    app.combo_entries=vec![ComboEntry {keys:[4,5,0,0].map(crate::keyboard::KeyBinding::Vial),output:6u16.into(),layer:None, ..Default::default()}];app.combo_synced_entries=vec![ComboEntry::default()];app.mark_combo_dirty();
     let ctx=egui::Context::default();app.maybe_start_combo_write(&ctx);assert!(app.combo_write_task.is_some());assert!(app.hid_device.is_none());
     app.write_module_setting_value(group,&field,6);assert!(app.settings_write_task.is_none());assert_eq!(app.pending_settings_write_value(352),Some(6));
     drain_hid_writes(&mut app,&ctx);assert_eq!(app.module_settings.value(352),6);assert!(app.hid_device.is_some());

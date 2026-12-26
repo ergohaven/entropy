@@ -930,6 +930,8 @@ fn exercise_failed_resource_export(kind: usize) {
         app.keycode_picker.tap_dance_entries = vec![Default::default()];
         app.key_override_entries = vec![Default::default()];
         app.alt_repeat_entries = vec![Default::default()];
+        // The simulated dynamic-entry report below advertises Alt Repeat only for kind 3.
+        app.keycode_picker.supports_alt_repeat_key = kind == 3;
         let section=match kind {0=>DeferredLoadSection::Combos,1=>DeferredLoadSection::TapDance,2=>DeferredLoadSection::KeyOverrides,_=>DeferredLoadSection::AltRepeat};
         let mut context=app.deferred_device_load.context.as_ref().map(|c|(**c).clone());
         if context.is_none() {
@@ -1647,10 +1649,10 @@ fn sm62_old_td0_rejects_legacy_raw_td_references_before_backup_or_hid() {
         bundle.application_categories.clear();
         match place {
             0 => bundle.data.keymap[15][61] = 0x5700,
-            1 => bundle.data.combos.entries.push(EntComboEntry {keys:[4,5,0,0],output:0x5700,native_output:None,rynk_output:None,layer:None}),
+            1 => bundle.data.combos.entries.push(EntComboEntry {keys:[4,5,0,0],output:0x5700,native_output:None,rynk_output:None,layer:None, ..Default::default()}),
             2 => bundle.data.key_overrides.entries.push(EntKeyOverrideEntry {trigger:4,replacement:0x5700,layers:0xffff,trigger_mods:0,negative_mod_mask:0,suppressed_mods:0,options:0, ..Default::default() }),
             3 => bundle.data.alt_repeat.entries.push(EntAltRepeatEntry {keycode:4,alt_keycode:0x5700,allowed_mods:0,options:0}),
-            4 => bundle.data.combos.entries.push(EntComboEntry {keys:[0x5700,5,0,0],output:4,native_output:None,rynk_output:None,layer:None}),
+            4 => bundle.data.combos.entries.push(EntComboEntry {keys:[0x5700,5,0,0],output:4,native_output:None,rynk_output:None,layer:None, ..Default::default()}),
             _ => unreachable!(),
         }
         let path=storage.path().join(format!("td-{place}.entlayout"));
@@ -1780,7 +1782,7 @@ fn sm62_legacy_import_rejects_all_slot_overflows_before_mutation() {
         bundle.data.keymap[0][0]=44;
         match kind {
             0=>bundle.data.macros.bytecode_base64=vec![BASE64_STANDARD.encode(b"a");2],
-            1=>bundle.data.combos.entries=vec![EntComboEntry{keys:[4,5,0,0],output:6,native_output:None,rynk_output:None,layer:None};2],
+            1=>bundle.data.combos.entries=vec![EntComboEntry{keys:[4,5,0,0],output:6,native_output:None,rynk_output:None,layer:None, ..Default::default()};2],
             2=>bundle.data.key_overrides.entries=vec![EntKeyOverrideEntry{trigger:4,replacement:5,layers:65535,trigger_mods:0,negative_mod_mask:0,suppressed_mods:0,options:0, ..Default::default() };2],
             3=>bundle.data.alt_repeat.entries=vec![EntAltRepeatEntry{keycode:4,alt_keycode:5,allowed_mods:0,options:0};2],
             _=>unreachable!(),
@@ -1850,7 +1852,7 @@ fn sm62_legacy_layout_preserves_global_text_expander() {
 fn sm62_layer_specific_combo_refusal_precedes_changed_keymap_write() {
     let storage=crate::app::app_storage::ScopedTempConfig::new();
     let (mut app,recorder,_)=fixture_for(true);
-    app.combo_entries=vec![ComboEntry{keys:[4,5,0,0],output:6.into(),layer:Some(0)}];
+    app.combo_entries=vec![ComboEntry{keys:[4,5,0,0].map(crate::keyboard::KeyBinding::Vial),output:6.into(),layer:Some(0), ..Default::default()}];
     app.layout.as_mut().unwrap().layers[0][0]=44.into();
     let bundle=app.entlayout_snapshot_with_profiles(None).unwrap();
     app.layout.as_mut().unwrap().layers[0][0]=4.into();
@@ -3677,9 +3679,10 @@ fn macropad_application_picker_dispatch_keeps_captured_target_when_selection_cha
     app.keycode_picker.macro_texts = vec![b"shared macro".to_vec()];
     app.keycode_picker.macro_names = vec!["Shared macro".into()];
     app.combo_entries = vec![ComboEntry {
-        keys: [4, 5, 0, 0],
+        keys: [4, 5, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: 6.into(),
         layer: None,
+        ..Default::default()
     }];
     app.app_settings.saved_pictograms.push(SavedPictogram {
         origin: PictogramOrigin::Legacy,
@@ -3745,7 +3748,7 @@ fn macropad_application_picker_dispatch_keeps_captured_target_when_selection_cha
         vec![b"shared macro".to_vec()]
     );
     assert_eq!(app.keycode_picker.macro_names, vec!["Shared macro"]);
-    assert_eq!(app.combo_entries[0].keys, [4, 5, 0, 0]);
+    assert_eq!(app.combo_entries[0].keys, [4, 5, 0, 0].map(crate::keyboard::KeyBinding::Vial));
     assert_eq!(
         persisted.application_layouts,
         app.app_settings.application_layouts
@@ -4032,9 +4035,10 @@ fn macropad_import_while_application_active_preserves_profiles_and_unmapped_defa
     app.keycode_picker.macro_texts = vec![b"macro body".to_vec()];
     app.keycode_picker.macro_names = vec!["Macro name".into()];
     app.combo_entries = vec![ComboEntry {
-        keys: [4, 5, 0, 0],
+        keys: [4, 5, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: 6.into(),
         layer: None,
+        ..Default::default()
     }];
     app.combo_names = vec!["Combo name".into()];
     app.app_settings.saved_pictograms.push(SavedPictogram {
@@ -4081,7 +4085,7 @@ fn macropad_import_while_application_active_preserves_profiles_and_unmapped_defa
     );
     assert_eq!(app.keycode_picker.macro_texts, vec![b"macro body".to_vec()]);
     assert_eq!(app.keycode_picker.macro_names, vec!["Macro name"]);
-    assert_eq!(app.combo_entries[0].keys, [4, 5, 0, 0]);
+    assert_eq!(app.combo_entries[0].keys, [4, 5, 0, 0].map(crate::keyboard::KeyBinding::Vial));
     assert_eq!(
         serde_json::to_value(&app.app_settings.saved_pictograms).unwrap(),
         icons_before

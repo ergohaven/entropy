@@ -1666,17 +1666,17 @@ impl KeycodePicker {
     }
 
     fn portable_macro_supported(&self, snapshot: &MacroSnapshot) -> bool {
-        // Do not reinterpret a source layer index on another keyboard, or
-        // copy opaque/malformed bytes from the old editor into a new owner.
+        // Do not reinterpret source-local layers or QMK descriptor slots on
+        // another keyboard, or copy opaque bytes from the old editor.
+        let qmk_slots = self.action_capabilities().uses_qmk_ruen_macro_slots();
         if snapshot.bytecode.contains(&0)
             || snapshot.actions.iter().any(|action| match action {
                 MacroAction::Text(text) => !text
                     .bytes()
                     .all(|b| matches!(b, b' '..=b'~' | b'\n' | b'\t')),
                 MacroAction::Tap(code) | MacroAction::Down(code) | MacroAction::Up(code) => {
-                    crate::action_support::LAYER_OPERATIONS.iter().any(|op| {
-                        (op.tap_macro || op.held_macro) && (*code & !0x1F) == op.base
-                    })
+                    crate::action_support::macro_keycode_has_layer_index(*code)
+                        || (qmk_slots && (0x7E00..=0x7EFF).contains(code))
                 }
                 MacroAction::Raw(_) => true,
                 MacroAction::Delay(_) => false,
@@ -2080,6 +2080,7 @@ mod tests {
     fn native_universal_macro_choices_select_and_round_trip_from_shared_search() {
         let ctx = egui::Context::default();
         let mut picker = shared_macro_picker(MacroAction::Tap(4), true);
+        picker.action_firmware = crate::action_support::FirmwareFamily::Rmk;
         picker.supports_universal_macros = true;
         picker.supports_universal_symbols = true;
         picker.supports_universal_russian_letters = true;
@@ -2100,6 +2101,7 @@ mod tests {
         for action in [MacroAction::Down(4), MacroAction::Up(4)] {
             let ctx = egui::Context::default();
             let mut picker = shared_macro_picker(action.clone(), true);
+            picker.action_firmware = crate::action_support::FirmwareFamily::Rmk;
             picker.supports_universal_macros = true;
             picker.supports_universal_symbols = true;
             let before = picker.macro_snapshot(0);
@@ -2121,6 +2123,7 @@ mod tests {
     #[test]
     fn native_universal_macro_choices_require_firmware_capability() {
         let mut picker = KeycodePicker {
+            action_firmware: crate::action_support::FirmwareFamily::Rmk,
             supports_universal_symbols: true,
             supports_macro: true,
             supports_macro_ext_keycodes: true,
@@ -2145,6 +2148,7 @@ mod tests {
     fn numero_is_not_a_supported_macro_choice_even_with_keymap_capability() {
         for numero in [false, true] {
             let mut picker = KeycodePicker {
+                action_firmware: crate::action_support::FirmwareFamily::Rmk,
                 supports_universal_numero: numero,
                 supports_universal_macros: true,
                 supports_universal_symbols: true,
@@ -2389,6 +2393,45 @@ mod tests {
                     assert!(!picker.macros_dirty);
                     assert!(picker.macro_undo_stack.is_empty());
                     assert!(picker.result.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_macro_lm_builder_writes_down_and_up_without_admitting_tap() {
+        use crate::action_support::FirmwareFamily;
+
+        for firmware in [FirmwareFamily::Qmk, FirmwareFamily::Rmk, FirmwareFamily::Rynk] {
+            for (original, opcode) in [
+                (MacroAction::Tap(4), 5),
+                (MacroAction::Down(4), 6),
+                (MacroAction::Up(4), 7),
+            ] {
+                let mut picker = shared_macro_picker(original, true);
+                picker.action_firmware = firmware;
+                picker.rynk_board = firmware == FirmwareFamily::Rynk;
+                let before = picker.macro_snapshot(0);
+                let base = 0x5003;
+                let choice = PickerAction::PickLayer(base);
+                let expected = opcode != 5;
+                assert_eq!(picker.picker_action_in_context(choice).is_some(), expected);
+                assert_eq!(
+                    picker.tab_rows(KeycodeTab::Modifiers).iter().any(|row| row.action == choice),
+                    expected,
+                );
+                assert_eq!(picker.macro_snapshot(0), before);
+                if expected {
+                    picker.perform_picker_action(choice);
+                    assert_eq!(picker.picker_phase(), Some(PickerPhase::Layer { base }));
+                    assert!(!picker.assign_picker_binding(0x5043u16.into())); // only layers 0 and 1
+                    assert!(picker.assign_picker_binding(0x5023u16.into()));
+                    assert_eq!(picker.macro_texts[0], [1, opcode, 0x23, 0x50]);
+                    assert!(!picker.portable_macro_supported(&picker.macro_snapshot(0)));
+                } else {
+                    assert!(!picker.assign_picker_binding(0x5023u16.into()));
+                    assert_eq!(picker.macro_snapshot(0), before);
+                    assert!(!picker.macros_dirty);
                 }
             }
         }
@@ -3720,5 +3763,105 @@ mod tests {
             "Typographic characters replaced with ASCII: 3"
         )
         .is_some());
+    }
+    #[test]
+    fn qmk_vial_macro_uses_the_advertised_universal_symbol_slot() {
+        use crate::action_support::FirmwareFamily;
+        let mut picker = KeycodePicker {
+            action_firmware: FirmwareFamily::Qmk,
+            supports_macro: true,
+            supports_macro_ext_keycodes: true,
+            macro_count: 1,
+            macro_actions: vec![Vec::new()],
+            custom_keycodes: vec![
+                ("LG_COMMA".into(), "Universal\n,".into(), "Send comma".into(), 0x7E21),
+                ("LG_UNDS".into(), "Universal\n_".into(), "Send underscore".into(), 0x7E7A),
+                ("LG_OTHER".into(), "Universal\n,".into(), "Unverified action".into(), 0x7E22),
+                ("LG_RU_YO".into(), "Universal\nё".into(), "Type ё".into(), 0x7E82),
+            ],
+            ..Default::default()
+        };
+        picker.open_macro_append_picker(0, MacroKeyPickKind::Tap);
+        let wanted = PickerAction::Assign(0x7E21.into());
+        assert!(picker.tab_rows(KeycodeTab::UniversalSymbols).iter().any(|row| row.action == wanted),
+            "QMK's advertised direct comma must appear under Universal Symbols");
+        assert!(shared_picker_search(&mut picker, "LG_COMMA").iter().any(|row| row.action == wanted));
+        assert!(picker.picker_value_supported(0x7E82)); // QMK's slot, not the RMK alias for Set English.
+        assert!(picker.picker_binding_in_context(crate::universal_symbols::binding(0x82)).is_none());
+        assert!(!picker.picker_value_supported(0x7E22));
+        assert!(!picker.picker_value_supported(0x7E7A));
+        picker.supports_macro_ext_keycodes = false;
+        assert!(!picker.picker_value_supported(0x7E21));
+        picker.supports_macro_ext_keycodes = true;
+        assert!(picker.assign_picker_binding(0x7E21.into()));
+        assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x7E21)]);
+        let wire = [SS_QMK_PREFIX, VIAL_MACRO_EXT_TAP, 0x21, 0x7E];
+        assert_eq!(picker.macro_texts[0], wire);
+        assert_eq!(decode_macro_actions(&wire), picker.macro_actions[0]);
+        assert!(crate::app::action_admission::check_macro_action_assignments(&picker, &wire, None).is_ok());
+        assert!(!picker.portable_macro_supported(&picker.macro_snapshot(0)));
+        picker.open_macro_append_picker(0, MacroKeyPickKind::Down);
+        assert!(!picker.picker_value_supported(0x7E21));
+    }
+
+    #[test]
+    fn legacy_qmk_ruen_macro_choices_use_confirmed_vial_contract_without_qmaf() {
+        use crate::action_support::FirmwareFamily;
+        use crate::firmware_action_evidence::FirmwareActionEvidence;
+
+        // Reduced projection of the shipped 4.2.0 K:03 v3/v4 definition.
+        let definition = serde_json::json!({
+            "settings": [{"name": "RuEn", "fields": [{"qsid": 100, "type": "select",
+                "title": "RuEn Toggle Mode", "variants": ["Default", "M0", "M1M2"]}]}],
+            "customKeycodes": [
+                {"name": "LG_SET_M0"}, {"name": "LG_SET_M1M2"}, {"name": "LG_SET_DFLT"},
+                {"name": "LG_COMMA"}, {"name": "LG_LBR"}
+            ]
+        });
+        let mut picker = KeycodePicker {
+            action_firmware: FirmwareFamily::Unknown,
+            supports_macro: true,
+            supports_macro_ext_keycodes: true,
+            macro_count: 1,
+            macro_actions: vec![Vec::new()],
+            custom_keycodes: vec![
+                ("LG_COMMA".into(), "Universal\n,".into(), "Send ,".into(), 0x7E10),
+                ("LG_LBR".into(), "Universal\n[".into(), "Send [".into(), 0x7E16),
+            ],
+            ..Default::default()
+        };
+        let legacy = FirmwareActionEvidence::from_vial_dynamic_entries(&[0; 32]);
+        let live_qsids = [100, 101, 102];
+        picker.open_macro_append_picker(0, MacroKeyPickKind::Tap);
+        let comma = PickerAction::Assign(0x7E10.into());
+        assert!(shared_picker_search(&mut picker, "LG_COMMA").iter().all(|row| row.action != comma));
+        picker.action_evidence = legacy.with_legacy_ruen_macro_slots(6, &definition, &[100, 101]);
+        assert!(!picker.picker_value_supported(0x7E10));
+        let mut wrong = definition.clone();
+        wrong["settings"][0]["fields"][0]["variants"][1] = "Other".into();
+        assert!(!legacy.with_legacy_ruen_macro_slots(6, &wrong, &live_qsids).reports_legacy_ruen_macro_slots());
+        assert!(!legacy.with_legacy_ruen_macro_slots(5, &definition, &live_qsids).reports_legacy_ruen_macro_slots());
+
+        picker.action_evidence = legacy.with_legacy_ruen_macro_slots(6, &definition, &live_qsids);
+        assert!(!picker.action_evidence.reports_qmk());
+        assert_eq!(picker.action_evidence.optional_action(crate::firmware_action_evidence::QmkOptionalAction::GraveEscape), None);
+        assert_eq!(picker.action_capabilities().firmware, FirmwareFamily::Unknown);
+        assert!(picker.tab_rows(KeycodeTab::UniversalSymbols).iter().any(|row| row.action == comma));
+        assert!(shared_picker_search(&mut picker, "LG_COMMA").iter().any(|row| row.action == comma));
+        assert!(!picker.picker_value_supported(0x7E16)); // Can switch layout via another macro.
+        assert!(picker.assign_picker_binding(0x7E10.into()));
+        let wire = [SS_QMK_PREFIX, VIAL_MACRO_EXT_TAP, 0x10, 0x7E];
+        assert_eq!(picker.macro_texts[0], wire);
+        assert_eq!(decode_macro_actions(&wire), [MacroAction::Tap(0x7E10)]);
+        assert!(crate::app::action_admission::check_macro_action_assignments(&picker, &wire, None).is_ok());
+        assert!(!picker.portable_macro_supported(&picker.macro_snapshot(0)));
+        picker.open_macro_append_picker(0, MacroKeyPickKind::Down);
+        assert!(!picker.picker_value_supported(0x7E10));
+        picker.open_macro_append_picker(0, MacroKeyPickKind::Tap);
+        picker.action_firmware = FirmwareFamily::Rmk;
+        assert!(!picker.picker_value_supported(0x7E10));
+        picker.action_firmware = FirmwareFamily::Unknown;
+        picker.action_evidence = legacy;
+        assert!(shared_picker_search(&mut picker, "LG_COMMA").iter().all(|row| row.action != comma));
     }
 }

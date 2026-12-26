@@ -17,9 +17,10 @@ fn phenom_auto_layer_timeout_busy_owner_coalesces_and_preserves_unknown_loaded_v
     let (hid, recorder) = crate::hid::HidDevice::test_device();
     app.hid_device = Some(hid.into());
     app.combo_entries = vec![ComboEntry {
-        keys: [4, 5, 0, 0],
+        keys: [4, 5, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: 6.into(),
         layer: None,
+        ..Default::default()
     }];
     app.combo_synced_entries = vec![ComboEntry::default()];
     app.mark_combo_dirty();

@@ -645,13 +645,10 @@ mod tests {
         assert_eq!(result.layout.layers[1][0], KeyBinding::Vial(0x05));
         assert_eq!(result.layout.layer_names[0], "Base");
         assert_eq!(result.layer_names_from_firmware, [true, true]);
-        assert_eq!(result.combo_entries[0].keys, [0x04, 0x05, 0, 0]);
+        assert_eq!(result.combo_entries[0].keys, [0x04, 0x05, 0, 0].map(crate::keyboard::KeyBinding::Vial));
         assert_eq!(result.combo_entries[0].output, KeyBinding::Vial(0x06));
-        assert_eq!(
-            result.rynk_read_losses,
-            [(DynamicSlot::Combo, 1, DynamicLoss::Key(tap_a()))],
-            "what the editor cannot show is reported"
-        );
+        assert_eq!(result.combo_entries[1].keys[0], KeyBinding::Rynk(tap_a()));
+        assert!(result.rynk_read_losses.is_empty());
         assert_eq!(result.tap_dance_entries[0].on_tap, KeyBinding::Vial(0x04));
         assert_eq!(result.key_override_entries.len(), 1);
         assert_eq!(result.macro_texts[0], b"hi");

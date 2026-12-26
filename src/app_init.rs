@@ -379,6 +379,7 @@ impl EntropyApp {
             selected_combo: 0,
             combo_dirty: false,
             combo_edit_revision: 0,
+            combo_undo_recovery: None,
             combo_attempted_revision: None,
             combo_names_dirty: false,
             combo_colors_dirty: false,

@@ -756,6 +756,7 @@ impl EntropyApp {
             self.combo_pick_target = None;
             self.combo_dirty = false;
             self.combo_synced_entries.clear();
+            self.combo_undo_recovery = None;
             self.combo_edit_revision = self.combo_edit_revision.wrapping_add(1);
             self.combo_attempted_revision = None;
             self.combo_names_dirty = false;
@@ -1358,6 +1359,18 @@ impl EntropyApp {
                 } else {
                     ((0, 0, 0, 0, 0), Default::default())
                 };
+                let action_evidence = if live_host_capabilities.settings_confirmed
+                    && rmk_native_capabilities.version == 0
+                    && !is_rmk_vial_definition(&json)
+                {
+                    action_evidence.with_legacy_ruen_macro_slots(
+                        vial_protocol,
+                        &json,
+                        &supported_qmk_settings,
+                    )
+                } else {
+                    action_evidence
+                };
                 let vial_features = VialFeatureSupport {
                     action_firmware: if rmk_native_capabilities.version != 0 {
                         crate::action_support::FirmwareFamily::Rmk
@@ -1392,11 +1405,7 @@ impl EntropyApp {
                                 } else {
                                     None
                                 };
-                                entries.push(ComboEntry {
-                                    keys,
-                                    output: output.into(),
-                                    layer,
-                                });
+                                entries.push(ComboEntry::from_vial(keys, output, layer));
                             }
                             Err(e) => {
                                 log::warn!("get_combo({i}): {e}");
