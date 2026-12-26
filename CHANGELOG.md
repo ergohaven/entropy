@@ -5,6 +5,12 @@ All notable public changes to Entropy are tracked here.
 Entropy uses public release versions for GitHub releases and internal build versions
 for development history. The first public beta is `v0.1.0-beta.1`.
 
+## v0.10
+
+- Added release information and pinned screenshot links for the Linux software catalog. Keyboard configuration and Flatpak device access are unchanged from 0.9.
+
+[Full changelog](https://github.com/ergohaven/entropy/compare/v0.9...v0.10)
+
 ## v0.9
 
 ### What's new
