@@ -1,4 +1,4 @@
-//! `entropy --export-layout PATH`: connect to one keyboard, write its
+//! `--export-layout PATH`: connect to one keyboard, write its
 //! `.entlayout`, exit. Meant for backups and scripts; no window is opened.
 //!
 //! The export goes through the same connect worker and deferred-load
@@ -42,9 +42,12 @@ pub(super) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const DISCOVERY_INTERVAL: Duration = Duration::from_millis(500);
 
-pub(crate) const USAGE: &str = "\
-Usage: entropy [--minimized] [--device <FILTER>]
-       entropy --export-layout <PATH> [--device <FILTER>] [--timeout <SECONDS>]
+fn usage() -> String {
+    let command = crate::APP_ID;
+    format!(
+        "\
+Usage: {command} [--minimized] [--device <FILTER>]
+       {command} --export-layout <PATH> [--device <FILTER>] [--timeout <SECONDS>]
 
   --export-layout <PATH>  write the connected keyboard's .entlayout to PATH
                           (\"-\" writes it to standard output)
@@ -58,7 +61,9 @@ Exit status: 0 exported, 1 export failed, 2 no (or ambiguous) keyboard,
 3 another Entropy instance is running and did not answer, 4 incomplete
 (the missing sections are listed), 64 usage error. A file is replaced only
 by a complete export. A running Entropy exports for this command on Linux
-and macOS.";
+and macOS."
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExportDestination {
@@ -110,7 +115,7 @@ impl LaunchRequest {
                 *index += 1;
                 args.get(*index)
                     .cloned()
-                    .ok_or_else(|| format!("{name} needs a value\n\n{USAGE}"))
+                    .ok_or_else(|| format!("{name} needs a value\n\n{}", usage()))
             };
             match name {
                 EXPORT_LAYOUT_ARG => {
@@ -125,7 +130,8 @@ impl LaunchRequest {
                     let value = take_value(&mut index)?;
                     if device.is_some() || value.trim().is_empty() || value.starts_with("--") {
                         return Err(format!(
-                            "{DEVICE_ARG} needs one non-empty filter\n\n{USAGE}"
+                            "{DEVICE_ARG} needs one non-empty filter\n\n{}",
+                            usage()
                         ));
                     }
                     device = Some(value);
@@ -137,7 +143,7 @@ impl LaunchRequest {
                         .ok()
                         .filter(|seconds| *seconds > 0)
                         .ok_or_else(|| {
-                            format!("{TIMEOUT_ARG} takes a positive number of seconds, not {value:?}\n\n{USAGE}")
+                            format!("{TIMEOUT_ARG} takes a positive number of seconds, not {value:?}\n\n{}", usage())
                         })?;
                     timeout = Some(Duration::from_secs(seconds));
                 }
@@ -149,7 +155,8 @@ impl LaunchRequest {
         let Some(destination) = destination else {
             if timeout.is_some() {
                 return Err(format!(
-                    "{TIMEOUT_ARG} only applies together with {EXPORT_LAYOUT_ARG}\n\n{USAGE}"
+                    "{TIMEOUT_ARG} only applies together with {EXPORT_LAYOUT_ARG}\n\n{}",
+                    usage()
                 ));
             }
             return Ok(Self {
@@ -159,7 +166,8 @@ impl LaunchRequest {
         };
         if let Some(unexpected) = rest.first() {
             return Err(format!(
-                "unexpected argument {unexpected:?} with {EXPORT_LAYOUT_ARG}\n\n{USAGE}"
+                "unexpected argument {unexpected:?} with {EXPORT_LAYOUT_ARG}\n\n{}",
+                usage()
             ));
         }
         Ok(Self {

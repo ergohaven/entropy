@@ -33,8 +33,8 @@ def verify_extracted(image, version, output, extraction, *, arch, timeout):
         subprocess.run([str(image), '--appimage-extract'], cwd=extraction,
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=90)
     appdir = extraction / 'squashfs-root'
-    app, binary = appdir / 'AppRun', appdir / 'usr/bin/entropy'
-    desktop = appdir / 'entropy.desktop'
+    app, binary = appdir / 'AppRun', appdir / 'usr/bin/entropy-eh'
+    desktop = appdir / 'entropy-eh.desktop'
     if not os.access(app, os.X_OK) or not os.access(binary, os.X_OK):
         raise ValueError('AppRun or executable is not executable')
     header = binary.read_bytes()[:64]

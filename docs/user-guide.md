@@ -34,11 +34,13 @@ The startup screen is the default for multiple devices. The same rules apply
 when Entropy starts at login. A one-device fallback does not replace the saved
 preference for future launches with multiple devices.
 
-A launch argument overrides the saved preference for that launch:
+A launch argument overrides the saved preference for that launch. Examples use
+the installed Linux command `entropy-eh`; for an AppImage, macOS, or Windows,
+substitute the path to the executable:
 
 ```sh
-entropy --device "Phenom Mini"
-entropy --minimized --device e126:0071
+entropy-eh --device "Phenom Mini"
+entropy-eh --minimized --device e126:0071
 ```
 
 The filter accepts a case-insensitive part of the reported product name, a hex
@@ -59,8 +61,8 @@ Scripts and backup jobs can save a keyboard's `.entlayout` without opening a
 window:
 
 ```sh
-entropy --export-layout k04.entlayout
-entropy --export-layout - --device "K:04 (Qube)" > k04.entlayout
+entropy-eh --export-layout k04.entlayout
+entropy-eh --export-layout - --device "K:04 (Qube)" > k04.entlayout
 ```
 
 The file is the same one **Layout → Export layout** writes. `--device` picks

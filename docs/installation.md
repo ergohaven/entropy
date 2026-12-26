@@ -26,6 +26,15 @@ Older releases may not include all Linux formats or architectures. Install nativ
 packages with your system package manager. On Linux, the in-app updater selects
 the AppImage for your architecture.
 
+Linux packages install **Entropy**, launched as `entropy-eh` from a terminal.
+It can be installed alongside the unrelated `entropy` command-line tool. When
+upgrading from `ergohaven-entropy`, install the new package file rather than
+looking for an update under the old name. If your package manager asks to remove
+`ergohaven-entropy`, confirm the replacement; do not remove `entropy`. Your settings
+and layouts stay in place. Open Entropy once to migrate an app-created login
+launcher. Re-pin the new launcher if needed and update any scripts that used the
+old `entropy` command. AppImage download filenames are unchanged.
+
 ## Windows
 
 Run the portable `entropy-vVERSION-windows-x86_64.exe`. Windows SmartScreen may

@@ -21,7 +21,7 @@
     </p>
   </description>
 
-  <launchable type="desktop-id">entropy.desktop</launchable>
+  <launchable type="desktop-id">entropy-eh.desktop</launchable>
   <developer id="com.ergohaven">
     <name>Ergohaven</name>
   </developer>

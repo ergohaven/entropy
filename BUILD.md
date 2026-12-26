@@ -336,12 +336,12 @@ pipeline building from a tag should do.
 
 | Path | Source |
 | --- | --- |
-| `/usr/bin/entropy` | `cargo build --release` |
-| `/usr/share/applications/entropy.desktop` | `packaging/linux/entropy.desktop` |
+| `/usr/bin/entropy-eh` | `cargo build --release` |
+| `/usr/share/applications/entropy-eh.desktop` | `packaging/linux/entropy-eh.desktop` |
 | `/usr/share/metainfo/com.ergohaven.entropy.metainfo.xml` | `packaging/linux/` |
 | `/usr/lib/udev/rules.d/59-vial.rules` | `packaging/linux/59-vial.rules` |
-| `/usr/share/icons/hicolor/*/apps/entropy.png` | `assets/icons/` |
-| `/usr/share/doc/ergohaven-entropy/LICENSE` | `LICENSE` |
+| `/usr/share/icons/hicolor/*/apps/entropy-eh.png` | `assets/icons/` |
+| `/usr/share/doc/entropy-eh/LICENSE` | `LICENSE` |
 
 The AppImage ships the same desktop entry, metainfo and icons, so an app
 installed from a package and one launched from the AppImage describe themselves

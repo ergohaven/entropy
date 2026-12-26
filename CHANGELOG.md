@@ -18,6 +18,7 @@ Set up advanced features step by step, transfer layouts between keyboards, and u
 - Phenom, Phenom Mini, and Phenom Micro expose Universal Symbols settings on compatible QMK firmware. Qube display settings and Velvet's automatic mouse layer are easier to configure.
 - Entropy shows when a keyboard is reconnecting and displays saved layer names as they load. Battery updates have also been refined.
 - Linux packages are available for x86_64 and ARM64. Entropy has a new app icon.
+- **Linux package rename.** Entropy now installs as `entropy-eh`, avoiding a conflict with the unrelated `entropy` command. Existing settings and layouts are kept. Update custom scripts or pinned launchers that used the old command.
 
 ### Download
 If you're upgrading from Entropy 0.6.0 or earlier, download and replace the app manually: those versions don't recognize two-component release tags.

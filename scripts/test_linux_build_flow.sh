@@ -36,9 +36,9 @@ if [[ "$1" == --appimage-extract ]]; then
   exit
 fi
 [[ "$*" == *' -processors 1' ]] && exit 0
-cmp "$ELF_FIXTURE" "$3/usr/bin/entropy"
+cmp "$ELF_FIXTURE" "$3/usr/bin/entropy-eh"
 [[ "${FAIL_PACKAGING:-0}" != 1 ]] || exit 7
-cp "$3/usr/bin/entropy" "$4"
+cp "$3/usr/bin/entropy-eh" "$4"
 EOF
 chmod +x "$WORK/bin/"{cargo,nfpm} "$WORK/appimagetool"
 

@@ -67,7 +67,14 @@ impl EntropyApp {
             parse_text_expander_blacklist(&app_settings.text_expander_app_blacklist),
         );
         #[cfg(target_os = "linux")]
-        crate::smart_input::refresh_installed_ibus_backend();
+        {
+            window_lifecycle::update_linux_autostart(
+                app_settings.launch_at_startup,
+                app_settings.launch_minimized,
+                true,
+            );
+            crate::smart_input::refresh_installed_ibus_backend();
+        }
         crate::smart_input::start();
 
         let text_expander_rules_signature =

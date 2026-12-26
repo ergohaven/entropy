@@ -81,11 +81,11 @@ mkdir -p \
   "$APPDIR/usr/share/metainfo" \
   "$APPDIR/usr/share/icons"
 
-install -m 0755 -- "$BINARY" "$APPDIR/usr/bin/entropy"
+install -m 0755 -- "$BINARY" "$APPDIR/usr/bin/entropy-eh"
 if (( $# == 5 )); then
   # Verify the staged bytes too, in case the source binary changed during copy.
-  "$ROOT/scripts/verify_sha256.sh" "$APPDIR/usr/bin/entropy" "$5"
-  MACHINE="$(LC_ALL=C readelf -h "$APPDIR/usr/bin/entropy" | sed -n 's/^ *Machine: *//p')"
+  "$ROOT/scripts/verify_sha256.sh" "$APPDIR/usr/bin/entropy-eh" "$5"
+  MACHINE="$(LC_ALL=C readelf -h "$APPDIR/usr/bin/entropy-eh" | sed -n 's/^ *Machine: *//p')"
   case "$APPIMAGE_ARCH:$MACHINE" in
     'x86_64:Advanced Micro Devices X86-64' | 'aarch64:AArch64') ;;
     *) echo "Cannot package executable marked '$MACHINE' as $APPIMAGE_ARCH" >&2; exit 1 ;;
@@ -101,24 +101,27 @@ fi
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-exec "$HERE/usr/bin/entropy" "$@"
+exec "$HERE/usr/bin/entropy-eh" "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"
 
 # Те же .desktop, metainfo и иконки, что уходят в deb/rpm/arch: описание
 # приложения должно быть одним во всех форматах.
-install -m 0644 "$ROOT/packaging/linux/entropy.desktop" "$APPDIR/usr/share/applications/entropy.desktop"
+install -m 0644 "$ROOT/packaging/linux/entropy-eh.desktop" "$APPDIR/usr/share/applications/entropy-eh.desktop"
 install -m 0644 "$ROOT/packaging/linux/com.ergohaven.entropy.metainfo.xml" \
   "$APPDIR/usr/share/metainfo/com.ergohaven.entropy.metainfo.xml"
-cp -r "$ROOT/assets/icons/hicolor" "$APPDIR/usr/share/icons/hicolor"
+for icon in "$ROOT"/assets/icons/hicolor/*/apps/entropy.png; do
+  relative="${icon#"$ROOT/assets/icons/hicolor/"}"
+  install -Dm0644 "$icon" "$APPDIR/usr/share/icons/hicolor/${relative%/*}/entropy-eh.png"
+done
 
 # appimagetool ищет .desktop и иконку с именем из Icon= в корне AppDir.
-install -m 0644 "$ROOT/packaging/linux/entropy.desktop" "$APPDIR/entropy.desktop"
-printf 'X-AppImage-Version=%s\n' "${VERSION#v}" >> "$APPDIR/entropy.desktop"
-install -m 0644 "$ROOT/assets/icons/hicolor/256x256/apps/entropy.png" "$APPDIR/entropy.png"
+install -m 0644 "$ROOT/packaging/linux/entropy-eh.desktop" "$APPDIR/entropy-eh.desktop"
+printf 'X-AppImage-Version=%s\n' "${VERSION#v}" >> "$APPDIR/entropy-eh.desktop"
+install -m 0644 "$ROOT/assets/icons/hicolor/256x256/apps/entropy.png" "$APPDIR/entropy-eh.png"
 # .DirIcon создаём сами: appimagetool делает это уже после нормализации времён,
 # и его симлинк со временем «сейчас» ломает воспроизводимость образа.
-ln -s entropy.png "$APPDIR/.DirIcon"
+ln -s entropy-eh.png "$APPDIR/.DirIcon"
 
 find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 

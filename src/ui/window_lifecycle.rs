@@ -746,46 +746,7 @@ impl EntropyApp {
         }
         #[cfg(target_os = "linux")]
         {
-            let Some(autostart_dir) = dirs::config_dir().map(|dir| dir.join("autostart")) else {
-                return false;
-            };
-            let desktop_path = autostart_dir.join("entropy.desktop");
-            if !enabled {
-                return match std::fs::remove_file(&desktop_path) {
-                    Ok(()) => true,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-                    Err(e) => {
-                        log::warn!("failed to remove autostart entry: {e}");
-                        false
-                    }
-                };
-            }
-
-            let exe = std::env::var_os("APPIMAGE")
-                .filter(|path| !path.is_empty())
-                .map(std::path::PathBuf::from)
-                .or_else(|| std::env::current_exe().ok());
-            let Some(exe) = exe else {
-                return false;
-            };
-
-            if let Err(e) = std::fs::create_dir_all(&autostart_dir) {
-                log::warn!("failed to create autostart directory: {e}");
-                return false;
-            }
-
-            let exec = with_launch_minimized_arg(
-                desktop_exec_arg(&exe.to_string_lossy()),
-                launch_minimized,
-            );
-            let desktop_entry = format!(
-                "[Desktop Entry]\nType=Application\nName=Entropy\nComment=Modern app for programmable keyboards and input devices\nExec={exec}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
-            );
-            if let Err(e) = std::fs::write(&desktop_path, desktop_entry) {
-                log::warn!("failed to write autostart entry: {e}");
-                return false;
-            }
-            true
+            update_linux_autostart(enabled, launch_minimized, false)
         }
         #[cfg(target_os = "macos")]
         {
@@ -1071,6 +1032,65 @@ fn macos_app_is_hidden() -> bool {
         let hidden: objc::runtime::BOOL = msg_send![app, isHidden];
         hidden == objc::runtime::YES
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn update_linux_autostart(enabled: bool, minimized: bool, migrate_only: bool) -> bool {
+    let update = || -> std::io::Result<()> {
+        use std::{fs, io::ErrorKind, path::PathBuf};
+
+        let dir = dirs::config_dir()
+            .ok_or(ErrorKind::NotFound)?
+            .join("autostart");
+        let desktop = dir.join(crate::APP_ID).with_extension("desktop");
+        let legacy = dir.join("entropy.desktop");
+        // This was a shared name. Migrate only entries written by Entropy,
+        // not an unrelated or user-maintained launcher using the same name.
+        let legacy_owned = fs::symlink_metadata(&legacy).is_ok_and(|m| m.is_file())
+            && fs::read_to_string(&legacy).is_ok_and(|entry| {
+                entry.lines().any(|line| {
+                    line.strip_prefix("Exec=\"").is_some_and(|exec| {
+                        linux_autostart_entry("Entropy", &format!("\"{exec}")) == entry
+                    })
+                })
+            });
+        if migrate_only && !legacy_owned {
+            return Ok(());
+        }
+
+        if enabled && (!migrate_only || !desktop.try_exists()?) {
+            let exe = std::env::var_os("APPIMAGE")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .map_or_else(std::env::current_exe, Ok)?;
+            let exec =
+                with_launch_minimized_arg(desktop_exec_arg(&exe.to_string_lossy()), minimized);
+            fs::create_dir_all(&dir)?;
+            fs::write(&desktop, linux_autostart_entry(crate::APP_TITLE, &exec))?;
+        } else if !enabled && !migrate_only {
+            match fs::remove_file(&desktop) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+
+        if legacy_owned {
+            fs::remove_file(legacy)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = update() {
+        log::warn!("failed to update Entropy autostart entry: {e}");
+        return false;
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn linux_autostart_entry(name: &str, exec: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName={name}\nComment=Modern app for programmable keyboards and input devices\nExec={exec}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
+    )
 }
 
 #[cfg(target_os = "linux")]
