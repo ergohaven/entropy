@@ -93,6 +93,8 @@ impl EntropyApp {
             ctx,
             app_settings_path().with_file_name("update-notifications.json"),
         );
+        #[cfg(target_os = "linux")]
+        portal_theme::watch(ctx.clone());
         app
     }
 
@@ -174,7 +176,7 @@ impl EntropyApp {
             layer_names,
             update_check,
         } = bootstrap;
-        let dark_mode = app_settings.dark_mode;
+        let dark_mode = app_settings.theme_preference == egui::ThemePreference::Dark;
 
         Self {
             #[cfg(not(target_arch = "wasm32"))]

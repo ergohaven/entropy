@@ -132,8 +132,12 @@ pub(crate) struct AppSettings {
     pub(crate) sticky_layout_window_size: Option<[f32; 2]>,
     #[serde(default)]
     pub(crate) window_size: Option<[f32; 2]>,
-    #[serde(default)]
-    pub(crate) dark_mode: bool,
+    #[serde(
+        default,
+        alias = "dark_mode",
+        deserialize_with = "deserialize_theme_preference"
+    )]
+    pub(crate) theme_preference: egui::ThemePreference,
     #[serde(default = "crate::i18n::default_language")]
     pub(crate) language: crate::i18n::Language,
     #[serde(default = "default_encoder_hover_enlarge")]
@@ -309,7 +313,7 @@ impl Default for AppSettings {
             sticky_layout_dark_mode: false,
             sticky_layout_window_size: None,
             window_size: None,
-            dark_mode: false,
+            theme_preference: egui::ThemePreference::System,
             language: crate::i18n::default_language(),
             encoder_hover_enlarge: default_encoder_hover_enlarge(),
             show_made_by_signature: default_show_made_by_signature(),
@@ -368,22 +372,31 @@ mod app_settings_tests {
     }
 
     #[test]
-    fn app_settings_default_dark_mode_is_light() {
-        assert!(!AppSettings::default().dark_mode);
+    fn app_settings_default_theme_follows_system() {
+        assert_eq!(AppSettings::default().theme_preference, egui::ThemePreference::System);
     }
 
     #[test]
-    fn app_settings_deserializes_saved_dark_mode() {
-        let settings: AppSettings = serde_json::from_str(r#"{"dark_mode":true}"#).unwrap();
-
-        assert!(settings.dark_mode);
+    fn app_settings_preserves_legacy_theme_choices() {
+        for (old_value, preference) in [
+            (true, egui::ThemePreference::Dark),
+            (false, egui::ThemePreference::Light),
+        ] {
+            let settings: AppSettings =
+                serde_json::from_value(serde_json::json!({"dark_mode": old_value})).unwrap();
+            assert_eq!(settings.theme_preference, preference);
+            let saved = serde_json::to_value(settings).unwrap();
+            assert!(saved.get("dark_mode").is_none());
+            let restored: AppSettings = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored.theme_preference, preference);
+        }
     }
 
     #[test]
     fn app_settings_deserializes_legacy_settings_without_dark_mode() {
         let settings: AppSettings = serde_json::from_str(r#"{"language":"english"}"#).unwrap();
 
-        assert!(!settings.dark_mode);
+        assert_eq!(settings.theme_preference, egui::ThemePreference::System);
         assert!(!settings.launch_minimized);
         assert!(!settings.middle_click_assigns_transparent);
         assert_eq!(

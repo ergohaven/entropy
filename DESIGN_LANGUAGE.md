@@ -414,6 +414,8 @@ SM62's Half, Default mode, standby delay, Layout, layout duration and display ti
 
 Use the shared palette functions in `src/ui_style.rs`, including `surface_fill`, `hover_fill`, `border_color`, `muted_text` and `modal_outline_stroke`. Preserve both light and dark themes. Do not replace these owners with copied RGB values in a page.
 
+The main window footer offers Auto, Light and Dark in that order, each with a matching theme icon. Auto is the default and follows system appearance as it changes, falling back to Light when no preference is reported. Manual selections and legacy saved choices stay fixed. On Linux, pass the resolved palette to the main window's native decorations; an X11 window manager can ignore the theme hint. Do not replace native window controls. Store only the preference, not the current system appearance. The separate Layout Indicator keeps its own theme setting.
+
 Bluetooth profile LEDs and Layer LEDs share the compact swatch and palette grid. Keep color names in tooltips and accessible labels. For Bluetooth, use the device's exact option list and order; fall back to the text selector if an option has no known color sample.
 
 ## Hover explanations and copy

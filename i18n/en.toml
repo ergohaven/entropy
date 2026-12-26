@@ -680,6 +680,7 @@ failed_to_write = "failed to write {path}"
 failed_to_restore = "failed to fully restore settings after the import error ({error}): {errors}"
 
 [app_chrome]
+auto_theme = "◐ Auto"
 light = "Light"
 dark = "Dark"
 light_light = "☀ Light"

@@ -115,6 +115,34 @@ fn connection_replaces_layout_canvas(connect_state: &ConnectState, layout_loaded
 }
 
 impl EntropyApp {
+    fn sync_main_theme(&mut self, root_ui: &mut egui::Ui) {
+        let ctx = root_ui.ctx();
+        ctx.options_mut(|options| {
+            options.theme_preference = self.app_settings.theme_preference;
+            options.fallback_theme = egui::Theme::Light;
+            // egui's SystemDefault command does not forward live portal colors
+            // to winit. Sync the resolved theme to the Linux title bar below.
+            // Leave other platforms' native appearance alone.
+            options.sync_window_theme = false;
+        });
+        self.dark_mode = ctx.theme() == egui::Theme::Dark;
+        #[cfg(target_os = "linux")]
+        if self.last_applied_theme.map(|(dark, _)| dark) != Some(self.dark_mode) {
+            let theme = if self.dark_mode {
+                egui::SystemTheme::Dark
+            } else {
+                egui::SystemTheme::Light
+            };
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::SetTheme(theme));
+        }
+        let accent = self.app_settings.accent_color;
+        if theme_application_required(self.last_applied_theme, self.dark_mode, accent) {
+            ctx.set_visuals(app_visuals(self.dark_mode));
+            self.last_applied_theme = Some((self.dark_mode, accent));
+        }
+        root_ui.set_style(ctx.global_style());
+    }
+
     fn flush_tap_dance_metadata(&mut self) {
         if !self.keycode_picker.tap_dance_metadata_dirty || self.current_device_name.is_empty() {
             return;
@@ -2440,7 +2468,6 @@ impl eframe::App for EntropyApp {
         self.flush_pending_tap_hold_numeric_writes();
         self.flush_pending_text_expander_settings();
         self.flush_typing_trainer_symbol_stats();
-        self.app_settings.dark_mode = self.dark_mode;
         save_app_settings(&self.app_settings);
         #[cfg(target_os = "linux")]
         crate::app_discovery::unload_kwin_foreground_script();
@@ -2448,6 +2475,10 @@ impl eframe::App for EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(target_os = "linux")]
+        if raw_input.system_theme.is_none() {
+            raw_input.system_theme = portal_theme::preference(ctx);
+        }
         // Keep the window clock continuous with windowless tray startup first.
         if let Some(time) = raw_input.time.as_mut() {
             *time += self.native_time_offset;
@@ -2491,6 +2522,7 @@ impl eframe::App for EntropyApp {
     }
 
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.sync_main_theme(root_ui);
         let ctx_owned = root_ui.ctx().clone();
         let ctx = &ctx_owned;
         self.apply_ui_scale(ctx);
@@ -2527,12 +2559,6 @@ impl eframe::App for EntropyApp {
 
         #[cfg(not(target_arch = "wasm32"))]
         self.flush_pending_middle_click_assignments(ctx);
-
-        let accent_color = self.app_settings.accent_color;
-        if theme_application_required(self.last_applied_theme, self.dark_mode, accent_color) {
-            ctx.set_visuals(app_visuals(self.dark_mode));
-            self.last_applied_theme = Some((self.dark_mode, accent_color));
-        }
 
         // Deliver results from any background file dialog (import/export pickers
         // run off the UI thread so the portal round-trip never freezes egui).
@@ -2859,16 +2885,17 @@ impl eframe::App for EntropyApp {
                     if chrome_opacity <= 0.96 {
                         ui.disable();
                     }
-                    let previous_dark_mode = self.dark_mode;
-                    draw_theme_selector_labels(
+                    use egui::ThemePreference::{Dark, Light, System};
+                    if let Some(preference) = draw_theme_selector_labels(
                         ui,
                         self.app_settings.language,
-                        &mut self.dark_mode,
-                        false,
-                    );
-                    if self.dark_mode != previous_dark_mode {
-                        self.app_settings.dark_mode = self.dark_mode;
+                        self.app_settings.theme_preference,
+                        self.dark_mode,
+                        &[System, Light, Dark],
+                    ) {
+                        self.app_settings.theme_preference = preference;
                         save_app_settings(&self.app_settings);
+                        ctx.request_repaint();
                     }
                 });
         }

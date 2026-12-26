@@ -680,6 +680,7 @@ failed_to_write = "не удалось записать {path}"
 failed_to_restore = "не удалось полностью восстановить настройки после ошибки импорта ({error}): {errors}"
 
 [app_chrome]
+auto_theme = "◐ Авто"
 light = "Светлая"
 dark = "Тёмная"
 light_light = "☀ Светлая"
