@@ -423,9 +423,41 @@ impl EntropyApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{toggle_handed_modifier, LayoutBottomHintKind};
+    use super::{
+        toggle_handed_modifier, vial_layer_retarget_base, vial_layer_target, LayoutBottomHintKind,
+    };
 
     const CLEAR_KEY: &str = "key_hints.clear_key";
+
+    #[test]
+    fn lm_uses_layer_hints_and_retargets_without_changing_modifier_side() {
+        let lm = 0x507D; // Layer 3 and right Ctrl+Alt+GUI.
+        assert_eq!(vial_layer_target(lm), Some(3));
+        let base = vial_layer_retarget_base(lm).expect("LM must open the layer picker");
+        assert_eq!(crate::action_support::layer_builder_value(base, 15), Some(0x51FD));
+        assert_eq!(crate::action_support::layer_builder_value(base, 16), None);
+        assert_eq!(vial_layer_target(0x52B1), None); // One-Shot Right Ctrl is not a layer action.
+        assert_eq!(vial_layer_retarget_base(0x52B1), None);
+        assert_eq!(
+            LayoutBottomHintKind::Layer { is_layer_tap: false }.keys(false),
+            &[
+                "key_hints.change_key",
+                "key_hints.go_to_that_layer",
+                "key_hints.change_layer_target",
+                CLEAR_KEY,
+            ],
+        );
+    }
+
+    #[test]
+    fn lm_hover_explanation_uses_actual_layer_and_modifier_side() {
+        let names = ["Base".into(), "One".into(), "Two".into(), "Nav".into()];
+        assert_eq!(crate::keycode::keycode_label_with_names(0x507D, &[], &names), "LM/Nav(3)");
+        let tooltip = crate::keycode::keycode_tooltip(0x507D, &[], &names);
+        let chord = format!("Right Ctrl+Alt+{}", crate::keycode::gui_mod_name());
+        assert!(tooltip.contains("\"Nav\" (3)"), "{tooltip}");
+        assert!(tooltip.contains(&chord), "{tooltip}");
+    }
 
     #[test]
     fn clear_hint_is_last_for_every_clearable_specialized_binding() {

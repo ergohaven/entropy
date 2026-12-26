@@ -1581,7 +1581,9 @@ pub(crate) fn toggle_handed_modifier(value: u16) -> Option<u16> {
 }
 
 pub(crate) fn vial_layer_target(kc: u16) -> Option<usize> {
-    if (0x5200..0x5300).contains(&kc) {
+    if let Some((layer, _)) = crate::action_support::layer_mod_parts(kc) {
+        Some(usize::from(layer))
+    } else if (0x5200..0x5300).contains(&kc) {
         let op = (kc >> 5) & 0x7;
         // QK_ONE_SHOT_MOD also lives in the 0x52xx range (op=5), but it is a
         // modifier keycode, not a layer key. Do not preview/jump layers for OSM.
@@ -1603,14 +1605,7 @@ pub(crate) fn vial_layer_op_target(kc: u16) -> Option<(u16, usize)> {
 }
 
 pub(crate) fn vial_layer_retarget_base(kc: u16) -> Option<u16> {
-    if (0x5200..0x5300).contains(&kc) {
-        let op = (kc >> 5) & 0x7;
-        (op != 5).then_some(kc & 0xFFE0)
-    } else if kc & 0xF000 == 0x4000 {
-        Some(kc & 0xF0FF)
-    } else {
-        None
-    }
+    crate::action_support::layer_builder_value(kc, 0)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

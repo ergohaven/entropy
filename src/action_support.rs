@@ -270,15 +270,20 @@ pub(crate) const LAYER_OPERATIONS: &[LayerOperation] = &[
     LayerOperation { base: 0x4000, name: "LT", hint: "key_picker_text.hold_activate_layer_tap_keycode_set_key_via_right_click_afterwards", tap_macro: false, held_macro: false },
 ];
 
+/// QMK/Vial LM packs the layer in bits 5..8 and the sided modifier in bits 0..4.
+pub(crate) fn layer_mod_parts(value: u16) -> Option<(u16, u16)> {
+    (value & 0xFE00 == 0x5000).then_some(((value >> 5) & 0xF, value & 0x1F))
+}
+
 /// Encode only the protocol's layer field, retaining modifier/tap payloads.
 /// Invalid masks, unknown operations and out-of-range layers are not choices.
 pub(crate) fn layer_builder_value(base: u16, layer: usize) -> Option<u16> {
     if base & 0xF000 == 0x4000 {
         return (layer < 16).then(|| (base & 0xF0FF) | ((layer as u16) << 8));
     }
-    if base & 0xFE00 == 0x5000 {
-        return (layer < 16 && base & 0xF != 0)
-            .then(|| (base & 0xFE1F) | ((layer as u16) << 5));
+    if let Some((_, mods)) = layer_mod_parts(base) {
+        return (layer < 16 && mods & 0xF != 0)
+            .then(|| 0x5000 | ((layer as u16) << 5) | mods);
     }
     LAYER_OPERATIONS.iter().any(|op| op.base == base & 0xFFE0 && op.base != 0x4000)
         .then_some(())

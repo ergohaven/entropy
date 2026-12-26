@@ -62,7 +62,7 @@ undo_requires_connection = "Reconnect keyboard before retrying layer undo"
 
 [key_picker]
 layer_pdf_tooltip = "Choose the default layer to retain after restarting the keyboard"
-layer_mod_tooltip = "Choose a layer to activate together with these modifiers while held"
+layer_mod_tooltip = "While held, activates the selected layer together with {modifier}\nLeft click: use left modifiers\nRight click: use right modifiers\nThen choose the layer"
 title = "Key Picker"
 pick_key_title = "Pick key"
 press_key_or_pick = "Press a key on your keyboard, or pick below"

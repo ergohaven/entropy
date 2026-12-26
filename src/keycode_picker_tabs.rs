@@ -267,10 +267,10 @@ impl KeycodePicker {
         }).collect();
         for (left, right) in keycode_picker_constructors::modifier_mask_pairs() {
             let name = keycode_picker_constructors::modifier_caption(left, gui_label(false));
+            let modifier = keycode_picker_constructors::modifier_name(left, gui_label(false));
             let row = PickerRow::new(
                 tab, section, format!("LM\n{name}"),
-                format!("{}\n{}", tr_picker(self.language, "key_picker.layer_mod_tooltip"),
-                    keycode_picker_constructors::modifier_name(left, gui_label(false))),
+                crate::i18n::tr_catalog_format(self.language, "key_picker.layer_mod_tooltip", &[("modifier", &modifier)]),
                 PickerAction::PickLayer(0x5000 | left),
             ).with_secondary(PickerAction::PickLayer(0x5000 | right))
                 .with_aliases(format!("LM Layer Mod {}", keycode_picker_constructors::modifier_aliases(left, gui_label(false))));

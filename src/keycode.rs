@@ -2646,9 +2646,8 @@ pub fn keycode_label_with_names(
         };
     }
 
-    // QK_LAYER_MOD: 0x5000 | (layer << 4) | mods
-    if (0x5000..0x5200).contains(&value) {
-        let layer = (value >> 4) & 0xF;
+    // QK_LAYER_MOD: 0x5000 | (layer << 5) | mods
+    if let Some((layer, _)) = crate::action_support::layer_mod_parts(value) {
         return format!("LM/{}", layer_name(layer));
     }
 
@@ -2995,10 +2994,8 @@ pub fn keycode_tooltip(value: u16, custom: &[CustomKeycode], layer_names: &[Stri
     }
 
     // ── QK_LAYER_MOD 0x5000..0x51FF ─────────────────────────────────────────
-    if (0x5000..0x5200).contains(&value) {
-        let layer = (value >> 4) & 0xF;
-        let mods = value & 0xF;
-        let m = mod_name(mods, false);
+    if let Some((layer, mods)) = crate::action_support::layer_mod_parts(value) {
+        let m = modifier_full_name_from_bits(mods);
         return format!(
             "LM({}, {}) — activate {} with {} held while key is pressed",
             layer,
