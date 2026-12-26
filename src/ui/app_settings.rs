@@ -36,7 +36,7 @@ enum AppSettingsRow {
 }
 
 /// One presentation inventory for both viewport allocation and visible rows.
-fn app_settings_rows(show_update_notifications: bool) -> Vec<AppSettingsRow> {
+fn app_settings_rows(show_update_notifications: bool, show_app_updates: bool) -> Vec<AppSettingsRow> {
     use AppSettingsRow::*;
     let mut rows = vec![
         Group("app_sections.interface"),
@@ -62,14 +62,16 @@ fn app_settings_rows(show_update_notifications: bool) -> Vec<AppSettingsRow> {
         ReduceGuidedMotion,
         InterfaceTour,
     ];
+    #[cfg(not(target_arch = "wasm32"))]
     if show_update_notifications {
-        #[cfg(not(target_arch = "wasm32"))]
-        rows.extend([
-            Group("app_sections.update_notifications"),
-            AppUpdateNotification,
-            FirmwareUpdateNotification,
-        ]);
+        rows.push(Group("app_sections.update_notifications"));
+        if show_app_updates {
+            rows.push(AppUpdateNotification);
+        }
+        rows.push(FirmwareUpdateNotification);
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (show_update_notifications, show_app_updates);
     rows.extend([
         Group("app_sections.troubleshooting"),
         #[cfg(target_os = "linux")]
@@ -111,7 +113,7 @@ mod notification_row_tests {
                                 let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
                                 // Exercise the real row owner on unsupported hosts too,
                                 // without enabling or calling a native notification backend.
-                                let rows = app_settings_rows(true);
+                                let rows = app_settings_rows(true, true);
                                 let list = allocate_adaptive_settings_list_viewport(
                                     ui,
                                     "notification_rows_regression",
@@ -388,7 +390,10 @@ impl EntropyApp {
         let show_update_notifications = super::update_notifications::SUPPORTED;
         #[cfg(target_arch = "wasm32")]
         let show_update_notifications = false;
-        let rows = app_settings_rows(show_update_notifications);
+        let rows = app_settings_rows(
+            show_update_notifications,
+            !crate::app::app_updates_managed_by_flatpak(),
+        );
         settings_page(
             ui,
             content_rect,
@@ -1086,7 +1091,14 @@ impl EntropyApp {
             tooltip,
             metrics.settings_control_width(),
             |ui| {
-                if super::device_scan::udev_rule_covers(
+                if crate::linux_setup::flatpak_app_id().is_some() {
+                    draw_app_settings_value(
+                        ui,
+                        metrics,
+                        crate::i18n::tr_catalog(lang, "ui.device_udev_rules_host"),
+                        app_muted_text(dark),
+                    );
+                } else if super::device_scan::udev_rule_covers(
                     self.device_manager.devices(),
                     linux_udev_access(),
                 ) {
@@ -1112,6 +1124,9 @@ impl EntropyApp {
 
     #[cfg(target_os = "linux")]
     pub(super) fn run_linux_device_udev_rules_install(&mut self) {
+        if crate::linux_setup::flatpak_app_id().is_some() {
+            return;
+        }
         let script = "linux/udev/install-vial-rules.sh";
         let Some(script_path) = crate::linux_setup::setup_script_path(script) else {
             self.status_msg = format!("Could not find {script}; run it from the Entropy folder");

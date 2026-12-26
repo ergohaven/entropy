@@ -166,7 +166,7 @@ fn activation_token() -> Option<String> {
 
 impl ksni::Tray for EntropyTray {
     fn id(&self) -> String {
-        crate::APP_ID.into()
+        crate::desktop_app_id().into()
     }
 
     fn title(&self) -> String {

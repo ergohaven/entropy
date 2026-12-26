@@ -41,6 +41,11 @@ pub(super) fn udev_rule_missing(
     devices: &[Device],
     access: super::app_settings_ui::UdevAccess,
 ) -> bool {
+    // The host rules aren't visible at the native paths inside a sandbox.
+    // On Flatpak the actual device open, not a local rule file, gates access.
+    if crate::linux_setup::flatpak_app_id().is_some() {
+        return false;
+    }
     !udev_rule_covers(devices, access)
         && (devices.iter().any(needs_rynk_udev_rule)
             || !devices.iter().any(reachable_without_udev_rule))

@@ -5,6 +5,17 @@ All notable public changes to Entropy are tracked here.
 Entropy uses public release versions for GitHub releases and internal build versions
 for development history. The first public beta is `v0.1.0-beta.1`.
 
+## v0.9
+
+### What's new
+- Entropy can be packaged as a Flatpak. The Flatpak build relies on its package manager for app updates and keeps firmware update notifications.
+- Host features such as layout sync and automatic layer switching can run on multiple connected devices without switching the device being edited.
+- The Auto theme follows the system appearance. Layer Mod keys in the layout editor now show their modifiers and support separate mouse actions.
+- The editor limits available actions to those supported by the firmware. Compatible Phenom devices share display settings, and Entropy remembers the last module view.
+- The Linux package and command are `entropy-eh` to avoid a name collision. The app still appears as Entropy, and existing settings and layouts are kept.
+
+[Full changelog](https://github.com/ergohaven/entropy/compare/v0.8...v0.9)
+
 ## v0.8
 
 Set up advanced features step by step, transfer layouts between keyboards, and use app-specific layouts on compatible RMK firmware.

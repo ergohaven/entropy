@@ -59,6 +59,14 @@ const APP_CONFIG_DIR: &str = "entropy";
 const APP_ID: &str = "entropy-eh";
 #[cfg(not(target_os = "linux"))]
 const APP_ID: &str = APP_CONFIG_DIR;
+fn desktop_app_id() -> &'static str {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = linux_setup::flatpak_app_id() {
+        return id;
+    }
+    APP_ID
+}
+
 const SINGLE_INSTANCE_ENV: &str = "ENTROPY_SINGLE_INSTANCE";
 const LAUNCH_MINIMIZED_ARG: &str = "--minimized";
 
@@ -406,7 +414,7 @@ fn main() -> eframe::Result<()> {
 
     let viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
-        .with_app_id(APP_ID)
+        .with_app_id(desktop_app_id())
         .with_icon(app_icon::egui_icon(64))
         .with_inner_size(initial_window_size())
         .with_min_inner_size([800.0, 500.0]);

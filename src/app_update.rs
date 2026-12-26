@@ -209,7 +209,20 @@ impl ReleaseCheck {
     }
 }
 
+/// Firmware update checking remains independent of the app's package channel.
+pub(crate) fn app_updates_managed_by_flatpak() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_setup::flatpak_app_id().is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 pub(crate) fn start_update_check() -> UpdateCheckState {
+    if app_updates_managed_by_flatpak() {
+        return UpdateCheckState::Idle;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         static CHECK: std::sync::OnceLock<std::sync::Mutex<ReleaseCheck>> =
