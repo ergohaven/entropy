@@ -23,7 +23,7 @@ impl EntropyApp {
     fn complete_onboarding_tour(&mut self, ctx: &egui::Context) {
         self.tour_state = TourState::default();
         if self.app_settings.onboarding_tour_seen_version < ONBOARDING_TOUR_VERSION {
-            self.app_settings.onboarding_tour_seen_version = ONBOARDING_TOUR_VERSION;
+            self.app_settings.onboarding_tour_seen_version = ONBOARDING_TOUR_AUTO_SHIFT_VERSION;
             save_app_settings(&self.app_settings);
         }
         ctx.request_repaint();

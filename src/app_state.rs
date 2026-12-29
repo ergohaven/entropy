@@ -16,6 +16,8 @@ pub(crate) const UI_SCALE_MAX: f32 = 2.0;
 pub(crate) const UI_SCALE_STEP: f32 = 0.1;
 pub(crate) const TEXT_EXPANDER_SAVE_DEBOUNCE_SECS: f64 = 0.45;
 pub(crate) const ONBOARDING_TOUR_VERSION: u16 = 1;
+// First-run lessons can opt into this newer cohort without rerunning the tour.
+pub(crate) const ONBOARDING_TOUR_AUTO_SHIFT_VERSION: u16 = 2;
 pub(crate) const COMBO_NO_COLOR: u32 = 0x000000;
 pub(crate) const COMBO_COLOR_SEED_PALETTE: [u32; 16] = [
     0xC48490, 0x9280B8, 0x749AD4, 0xD29C5C, 0xC07458, 0x589E94, 0xB28A6A, 0x8A9A66, 0xB070A8,

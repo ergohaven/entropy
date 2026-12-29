@@ -7,6 +7,7 @@ impl EntropyApp {
             (MainMenuTab::Advanced, SettingsTab::Combo) => TutorialFeature::Combo,
             (MainMenuTab::Advanced, SettingsTab::Macros) => TutorialFeature::Macro,
             (MainMenuTab::Advanced, SettingsTab::TapDance) => TutorialFeature::TapDance,
+            (MainMenuTab::Advanced, SettingsTab::AutoShift) => TutorialFeature::AutoShift,
             (MainMenuTab::Settings, SettingsTab::AltRepeat) => TutorialFeature::AltRepeat,
             (MainMenuTab::Advanced, SettingsTab::ApplicationLayouts) => TutorialFeature::Autolayer,
             (MainMenuTab::Advanced, SettingsTab::TextExpander) => TutorialFeature::TextExpander,
@@ -24,6 +25,7 @@ impl EntropyApp {
             TutorialFeature::AltRepeat => !self.alt_repeat_entries.is_empty(),
             TutorialFeature::Autolayer => self.application_layouts_supported(),
             TutorialFeature::TextExpander => true,
+            TutorialFeature::AutoShift => self.auto_shift_editor_available(),
         }
     }
 
@@ -56,17 +58,14 @@ impl EntropyApp {
         {
             return false;
         }
-        if self.tour_state.feature.is_none()
-            && self
-                .app_settings
-                .feature_tutorials_seen
-                .is_none_or(|seen| seen & feature as u8 != 0)
-        {
-            return false;
-        }
+        let required_tour_version = match feature {
+            TutorialFeature::AutoShift => ONBOARDING_TOUR_AUTO_SHIFT_VERSION,
+            _ => ONBOARDING_TOUR_VERSION,
+        };
         if self.tour_state.feature.is_none()
             && (!self.app_settings.guided_settings_enabled
-                || self.app_settings.onboarding_tour_seen_version < ONBOARDING_TOUR_VERSION)
+                || self.app_settings.onboarding_tour_seen_version < required_tour_version
+                || self.app_settings.feature_tutorials_seen.is_none_or(|seen| seen & feature as u8 != 0))
         {
             return false;
         }

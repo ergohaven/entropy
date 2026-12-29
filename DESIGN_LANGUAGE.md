@@ -139,9 +139,11 @@ below the replacement key only when both bindings are present. Do not add a
 duplicate interactive key or a decorative preview on the original-key step.
 The guided editor and feature tutorial use the same borderless two-row footer,
 anchored before content layout. Steps with up to two control rows and tutorials
-use the compact composition. Steps with three or more rows or a variable-length
-sequence extend to the shell's lower footer inset without moving the header,
-so more controls fit above the buttons. Center the Back and Forward pair as a group, with
+use the compact composition. A longer fixed list with a known row stride
+extends the compact body only as far as those rows need, clamped to the shell.
+Variable-length sequences and lists without a measured stride can extend to
+the shell's lower footer inset. Keep the header in place and scroll the body
+when its content does not fit. Center the Back and Forward pair as a group, with
 equal-sized buttons and a small gap. Keep Back neutral and reserve the accent
 for Forward. On the first step, keep Back visible but disabled. Next, Done and
 Start setup use the same size. Explain what can stay blank or unchanged in the
@@ -166,7 +168,7 @@ responsive. After assigning a key, show its new legend with the normal keycap
 border. Next updates its enabled state without a pulse or outline. A slot change
 can still use a short local halo (static with reduced motion); it does not indicate
 a confirmed firmware write. Reduced motion skips the step transition.
-Macro, Tap Dance, Combo, Key Overrides, Alt Repeat, Autolayer and Text Expander
+Macro, Tap Dance, Combo, Key Overrides, Alt Repeat, Auto Shift, Autolayer and Text Expander
 share the guided editor system. A guide selects the visible controls of the
 normal editor; it does not own a second draft, assign sample bindings, or save
 just because a step was opened. In full lists of named keyboard actions, put
@@ -177,6 +179,10 @@ on related Combo inputs, enabled Override triggers on the displayed layer, and
 Alt Repeat activation bindings, never on a rule’s output key. In the Macro sequence guide, place the same Add step row
 below the sequence, outside its scrollable list. A new Tap, Press or Release
 opens the key picker; no default binding is assigned just by opening it.
+
+Auto Shift pairs activation with the hold threshold, then exposes key scope and
+optional repeat behavior. The tutorial shows tap versus hold, an excluded key
+group and repeat using example settings; it never enables the feature on the keyboard.
 
 ## Interface tour
 
