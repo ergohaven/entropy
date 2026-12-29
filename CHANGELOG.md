@@ -9,11 +9,12 @@ for development history. The first public beta is `v0.1.0-beta.1`.
 
 - Added release information and pinned screenshot links for the Linux software catalog. Keyboard configuration and Flatpak device access are unchanged from 0.9.
 
-[Full changelog](https://github.com/ergohaven/entropy/compare/v0.9...v0.10)
+[Full changelog](https://github.com/ergohaven/entropy/compare/82b90ed4545de3c12d9c8a98f558f05570d3d020...v0.10)
 
 ## v0.9
 
 ### What's new
+- **Auto Shift in Advanced.** Set it up step by step or use the full editor on supported firmware. Try holding a key to produce its shifted character in the interactive tutorial. The Advanced pages now keep their main controls in a consistent footer.
 - Entropy can be packaged as a Flatpak. The Flatpak build relies on its package manager for app updates and keeps firmware update notifications.
 - Host features such as layout sync and automatic layer switching can run on multiple connected devices without switching the device being edited.
 - The Auto theme follows the system appearance. Layer Mod keys in the layout editor now show their modifiers and support separate mouse actions.

@@ -50,9 +50,10 @@
         <p>Added release information and stable screenshot links for Linux software centers.</p>
       </description>
     </release>
-    <release version="0.9" date="2026-12-26">
+    <release version="0.9" date="2026-12-29">
       <url type="details">https://github.com/ergohaven/entropy/blob/v0.9/CHANGELOG.md#v09</url>
       <description>
+        <p>Set up Auto Shift with a guided editor and try it in an interactive tutorial.</p>
         <p>Layout sync and automatic layer switching work across multiple connected devices. The Auto theme follows the system appearance.</p>
       </description>
     </release>
