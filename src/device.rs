@@ -696,18 +696,22 @@ pub(crate) fn test_usb_device(port: &str, hidraw: u8, product_id: u16) -> Device
 /// Scans for connected Vial HID keyboard devices.
 pub struct DeviceManager {
     devices: Vec<Device>,
+    last_summary: Option<String>,
 }
 
 impl DeviceManager {
     /// No devices and no scan: the caller supplies them.
     pub(crate) fn empty() -> Self {
-        Self { devices: vec![] }
+        Self {
+            devices: vec![],
+            last_summary: None,
+        }
     }
 
     pub fn new() -> Self {
         #[cfg(not(target_os = "macos"))]
         {
-            let mut manager = Self { devices: vec![] };
+            let mut manager = Self::empty();
             manager.scan();
             manager
         }
@@ -716,7 +720,7 @@ impl DeviceManager {
         // which can re-enter winit while its event handler is still active.
         #[cfg(target_os = "macos")]
         {
-            Self { devices: vec![] }
+            Self::empty()
         }
     }
 
@@ -810,12 +814,10 @@ impl DeviceManager {
         #[cfg(not(target_arch = "wasm32"))]
         {
             match Self::scan_devices() {
-                Ok(devices) => self.devices = devices,
+                Ok(devices) => self.replace_devices(devices),
                 Err(error) => log::warn!("{error}"),
             }
         }
-
-        log::info!("{}", describe_devices(&self.devices));
     }
 
     #[cfg(all(test, not(target_os = "macos")))]
@@ -824,8 +826,19 @@ impl DeviceManager {
     }
 
     pub fn replace_devices(&mut self, devices: Vec<Device>) {
+        if let Some(summary) = self.update_devices(devices) {
+            log::info!("{summary}");
+        }
+    }
+
+    fn update_devices(&mut self, devices: Vec<Device>) -> Option<&str> {
         self.devices = devices;
-        log::info!("{}", describe_devices(&self.devices));
+        let summary = describe_devices(&self.devices);
+        if self.last_summary.as_ref() == Some(&summary) {
+            return None;
+        }
+        self.last_summary = Some(summary);
+        self.last_summary.as_deref()
     }
 
     pub fn devices(&self) -> &[Device] {
@@ -927,6 +940,29 @@ mod tests {
             instance_token: path.to_owned(),
             firmware: FirmwareProtocol::Vial,
         }
+    }
+
+    #[test]
+    fn scan_summary_only_repeats_after_a_change() {
+        let mut manager = DeviceManager::empty();
+        assert_eq!(manager.update_devices(vec![]), Some("Found 0 device(s)"));
+        assert_eq!(manager.update_devices(vec![]), None);
+
+        let a = test_device("Usb", "a");
+        let mut b = test_device("Usb", "b");
+        assert_eq!(
+            manager.update_devices(vec![a]),
+            Some("Found 1 Vial device(s)")
+        );
+        assert_eq!(manager.update_devices(vec![b.clone()]), None);
+        assert_eq!(manager.devices()[0].path, "b");
+
+        b.firmware = FirmwareProtocol::Rynk;
+        assert_eq!(
+            manager.update_devices(vec![b]),
+            Some("Found 1 Rynk device(s)")
+        );
+        assert_eq!(manager.update_devices(vec![]), Some("Found 0 device(s)"));
     }
 
     #[test]
