@@ -909,6 +909,9 @@ impl EntropyApp {
                     if diagnostics_enabled != self.app_settings.diagnostics_enabled {
                         self.app_settings.diagnostics_enabled = diagnostics_enabled;
                         crate::diagnostics::set_enabled(diagnostics_enabled);
+                        if diagnostics_enabled {
+                            self.device_manager.reset_scan_summary();
+                        }
                         self.status_msg = if diagnostics_enabled {
                             crate::i18n::tr_catalog(lang, "ui.diagnostics_enabled_status").into()
                         } else {
