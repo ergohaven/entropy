@@ -59,34 +59,29 @@ pub(super) fn imported_encoder_binding(
     }
 }
 
+struct ImportedBinding {
+    source: (usize, usize),
+    destination: (usize, usize),
+    binding: KeyBinding,
+    previous: Option<KeyBinding>,
+    target: BindingTarget,
+}
+
 impl EntropyApp {
-    pub(super) fn preflight_entlayout_action_assignments(
+    fn visit_import_bindings(
         &self,
         bundle: &EntLayoutFile,
         mapping: &EntLayoutImportMapping,
+        mut visit: impl FnMut(ImportedBinding) -> Result<()>,
     ) -> Result<()> {
         let layout = self
             .layout
             .as_ref()
             .context("No connected layout for action admission")?;
+        let limits = self.entlayout_keycode_import_limits();
         let target = self.entlayout_native_target();
         let native_actions =
             self.keycode_picker.supports_rmk_native_key_actions || self.entlayout_target_is_rynk();
-        // Reported counts are capacities, not occupied entries. Filling empty
-        // slots never authorizes growing beyond the current firmware's pools.
-        let limits = self.entlayout_keycode_import_limits();
-        let macros = limits.macro_count;
-        let dances = limits.tap_dance_count;
-        let view = self.action_admission_view(limits.layer_count, macros, dances);
-        let check = |binding, previous, context, place: String| {
-            check_assignment_with_picker(&view, binding, previous, context)
-                .map_err(|reason| anyhow::anyhow!("{place}: {reason}"))
-        };
-        let mapped_code = |code| {
-            try_map_entlayout_keycode(code, bundle, layout, limits)
-            .with_context(|| format!("Action assignment refused: cannot map imported keycode {code:#06x}; nothing was written"))
-        };
-
         for (layer, codes) in bundle.data.keymap.iter().enumerate() {
             let Some(target_layer) = map_layer_index(layer, self.layer_count) else {
                 continue;
@@ -99,22 +94,15 @@ impl EntropyApp {
                     .keys
                     .get(destination)
                     .map(|_| layout.get_key_binding(target_layer, destination));
-                let binding = imported_key_binding(
-                    bundle,
-                    layer,
-                    index,
-                    layout,
-                    limits,
-                    target,
-                    native_actions,
-                    old,
-                )?;
-                check(
+                let binding =
+                    imported_key_binding(bundle, layer, index, layout, limits, target, native_actions, old)?;
+                visit(ImportedBinding {
+                    source: (layer, index),
+                    destination: (target_layer, destination),
                     binding,
-                    old,
-                    BindingTarget::Key,
-                    format!("Layer {target_layer}, key {destination}"),
-                )?;
+                    previous: old,
+                    target: BindingTarget::Key,
+                })?;
             }
         }
         for (layer, codes) in bundle.data.encoder_keymap.iter().enumerate() {
@@ -122,8 +110,7 @@ impl EntropyApp {
                 continue;
             };
             for (index, &_code) in codes.iter().enumerate() {
-                let Some(destination) = mapping.encoder_mapping.get(index).copied().flatten()
-                else {
+                let Some(destination) = mapping.encoder_mapping.get(index).copied().flatten() else {
                     continue;
                 };
                 let old = layout
@@ -131,14 +118,90 @@ impl EntropyApp {
                     .get(destination)
                     .map(|_| layout.get_encoder_binding(target_layer, destination));
                 let binding = imported_encoder_binding(bundle, layer, index, layout, limits, old)?;
-                check(
+                visit(ImportedBinding {
+                    source: (layer, index),
+                    destination: (target_layer, destination),
                     binding,
-                    old,
-                    BindingTarget::Encoder,
-                    format!("Layer {target_layer}, encoder {destination}"),
-                )?;
+                    previous: old,
+                    target: BindingTarget::Encoder,
+                })?;
             }
         }
+        Ok(())
+    }
+
+    // Match snapshot semantics. Only Default inherits the current physical
+    // layout when its host profile is absent or a control is still unset.
+    fn previous_import_profile(&self, id: &str, layout: &KeyboardLayout)
+        -> Option<std::borrow::Cow<'_, crate::application_layouts::ApplicationLayout>>
+    {
+        use crate::application_layouts::{DEFAULT_APPLICATION_LAYOUT_ID, DeviceApplicationLayouts};
+        use std::borrow::Cow;
+        let previous = self.application_layout_settings().and_then(|s| s.layouts.get(id));
+        if id != DEFAULT_APPLICATION_LAYOUT_ID || self.entlayout_target_is_rynk() {
+            return previous.map(Cow::Borrowed);
+        }
+        let layers = Self::base_application_layers(layout);
+        let mut profile = match previous {
+            Some(profile) => profile.clone(),
+            None => {
+                let mut default = DeviceApplicationLayouts::default().layouts.remove(id)?;
+                default.layers = layers.to_vec();
+                return Some(Cow::Owned(default));
+            }
+        };
+        for (row, base) in profile.layers.iter_mut().zip(layers) {
+            for (cell, inherited) in row.iter_mut().zip(base) {
+                if *cell == crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE {
+                    *cell = inherited;
+                }
+            }
+        }
+        Some(Cow::Owned(profile))
+    }
+
+    pub(super) fn preflight_entlayout_action_assignments(
+        &self,
+        bundle: &EntLayoutFile,
+        mapping: &EntLayoutImportMapping,
+    ) -> Result<()> {
+        let layout = self
+            .layout
+            .as_ref()
+            .context("No connected layout for action admission")?;
+        let target = self.entlayout_native_target();
+        // Reported counts are capacities, not occupied entries. Filling empty
+        // slots never authorizes growing beyond the current firmware's pools.
+        let limits = self.entlayout_keycode_import_limits();
+        let macros = limits.macro_count;
+        let dances = limits.tap_dance_count;
+        let view = self.action_admission_view(limits.layer_count, macros, dances);
+        let check = |binding, previous, context, place: String| {
+            check_assignment_with_picker(&view, binding, previous, context)
+                .map_err(|reason| anyhow::anyhow!("{place}: {reason}"))
+        };
+        let mapped_code = |code| {
+            try_map_entlayout_keycode(code, bundle, layout, limits).with_context(|| {
+                format!(
+                    "Action assignment refused: cannot map imported keycode {code:#06x}; nothing was written"
+                )
+            })
+        };
+
+        self.visit_import_bindings(bundle, mapping, |entry| {
+            let (layer, destination) = entry.destination;
+            let kind = if matches!(entry.target, BindingTarget::Encoder) {
+                "encoder"
+            } else {
+                "key"
+            };
+            check(
+                entry.binding,
+                entry.previous,
+                entry.target,
+                format!("Layer {layer}, {kind} {destination}"),
+            )
+        })?;
         for (index, entry) in bundle
             .data
             .combos
@@ -331,11 +394,212 @@ impl EntropyApp {
                 macros,
                 dances,
             );
-            let settings = self.application_layout_settings();
             for (id, source) in profiles {
-                let previous = settings.and_then(|settings| settings.layouts.get(id));
-                self.check_application_profile_assignments(source, previous, &profile_view)
+                let previous = self.previous_import_profile(id, layout);
+                self.check_application_profile_assignments(source, previous.as_deref(), &profile_view)
                     .map_err(|reason| anyhow::anyhow!("Application profile {id}: {reason}"))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EntropyApp {
+    // Work only on the owned import document. A declined preview drops it,
+    // and a retry recomputes the list against the live destination.
+    pub(super) fn review_transparent_replacements(
+        &self,
+        bundle: &mut EntLayoutFile,
+        accepted: Option<&str>,
+    ) -> Result<()> {
+        use crate::application_layouts::{APPLICATION_LAYOUT_LAYER_COUNT, APPLICATION_LAYOUT_UNSET_KEYCODE};
+        let mapping = self.entlayout_import_mapping(bundle)?;
+        let limits = self.entlayout_keycode_import_limits();
+        let view = self.action_admission_view(limits.layer_count, limits.macro_count, limits.tap_dance_count);
+        let lang = self.app_settings.language;
+        let tr = |key| crate::i18n::tr_catalog(lang, key);
+        let direction = |d| {
+            if d == 0 {
+                tr("entlayout.turn_left")
+            } else {
+                tr("entlayout.turn_right")
+            }
+        };
+        let mut rows = Vec::new();
+        let mut cleared = Vec::new();
+        let replacement = |picker: &KeycodePicker, binding, old, target| {
+            let KeyBinding::Vial(code) = binding else {
+                return None;
+            };
+            if code <= 1 || old == Some(binding) || picker.binding_support(binding, target).is_supported() {
+                return None;
+            }
+            // Unknown codes and native actions remain subject to strict admission.
+            let action = crate::keycode::find_keycode(code)?;
+            Some(format!("{} ({code})", action.name))
+        };
+        // Only mirror a repair when both source representations carried the
+        // same action. An independently authored Default is allowed to differ.
+        let mut repaired_controls = std::collections::BTreeSet::new();
+        let mut edits = Vec::new();
+        let layout = self.layout.as_ref().context("No connected layout")?;
+        self.visit_import_bindings(bundle, &mapping, |entry| {
+            let Some(action) = replacement(&view, entry.binding, entry.previous, entry.target) else {
+                return Ok(());
+            };
+            let (mapped, dest) = entry.destination;
+            let encoder = matches!(entry.target, BindingTarget::Encoder);
+            let place = if encoder {
+                let e = layout.encoders.get(dest).context("Missing target encoder")?;
+                format!(
+                    "{} {} {}",
+                    tr("entlayout.encoder_slot"),
+                    e.encoder_idx,
+                    direction(e.direction)
+                )
+            } else {
+                format!("{} {dest}", tr("entlayout.key_slot"))
+            };
+            rows.push(format!(
+                "{} {mapped}, {place} — {action}",
+                tr("entlayout.layer_slot")
+            ));
+            if bundle.application_layouts.is_some() {
+                let control = if encoder {
+                    Self::application_control_for_encoder(layout, dest)
+                } else {
+                    Self::application_control_for_key(layout, dest)
+                };
+                if let Some(control) = control {
+                    repaired_controls.insert((mapped, control, entry.binding.vial_keycode()));
+                }
+            }
+            edits.push((encoder, entry.source));
+            Ok(())
+        })?;
+        for (encoder, (layer, index)) in edits {
+            let layers = if encoder {
+                &mut bundle.data.encoder_keymap
+            } else {
+                &mut bundle.data.keymap
+            };
+            layers[layer][index] = 1;
+        }
+
+        if let Some(profiles) = &mut bundle.application_layouts {
+            let view = self.action_admission_view(
+                APPLICATION_LAYOUT_LAYER_COUNT,
+                limits.macro_count,
+                limits.tap_dance_count,
+            );
+            let geometry = self.application_layout_target_geometry();
+            for (id, profile) in profiles {
+                let baseline = self.previous_import_profile(id, layout);
+                let previous = baseline.as_deref();
+                // The report parser gives newlines and tabs structural meaning.
+                let title = format!("{} [{id}]", profile.name).replace(char::is_control, " ");
+                for layer in 0..profile.layers.len() {
+                    for control in 0..profile.layers[layer].len() {
+                        let binding = profile
+                            .binding(layer, control)
+                            .context("Incomplete application profile")?;
+                        if binding == KeyBinding::Vial(APPLICATION_LAYOUT_UNSET_KEYCODE) {
+                            continue;
+                        }
+                        let old = if id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID
+                            && repaired_controls.contains(&(layer, control, binding.vial_keycode()))
+                        {
+                            None
+                        } else {
+                            previous.and_then(|p| p.binding(layer, control))
+                        };
+                        let target = self.application_control_binding_target(control);
+                        let Some(action) = replacement(&view, binding, old, target) else {
+                            continue;
+                        };
+                        let encoder = geometry.and_then(|g| {
+                            (0..g.encoders()).find_map(|i| {
+                                (0..2).find(|&d| g.encoder(i, d) == Some(control)).map(|d| (i, d))
+                            })
+                        });
+                        let place = match encoder {
+                            Some((i, d)) => format!("{} {i} {}", tr("entlayout.encoder_slot"), direction(d)),
+                            None => match geometry.and_then(|g| {
+                                // Layout alternatives can share a control. Only
+                                // name a physical key when it is unambiguous.
+                                let mut indices = layout.keys.iter().enumerate().filter_map(|(i, key)| {
+                                    (g.key(key.row, key.col) == Some(control)).then_some(i)
+                                });
+                                let index = indices.next()?;
+                                indices.next().is_none().then_some(index)
+                            }) {
+                                Some(index) => format!("{} {index}", tr("entlayout.key_slot")),
+                                None => format!("{} {control}", tr("entlayout.control_slot")),
+                            },
+                        };
+                        rows.push(format!(
+                            "{title} · {} {layer}, {place} — {action}",
+                            tr("entlayout.layer_slot")
+                        ));
+                        anyhow::ensure!(
+                            profile.set_keycode(layer, control, 1),
+                            "Cannot replace profile binding"
+                        );
+                    }
+                }
+                let mut changed = false;
+                for (layer, stack) in profile.encoder_stacks.iter_mut().enumerate() {
+                    for (slot, action) in stack.iter_mut().enumerate() {
+                        let old = previous
+                            .and_then(|p| p.encoder_stacks.get(layer))
+                            .and_then(|s| s.get(slot));
+                        for (d, code, before) in [
+                            (0, &mut action.counter_clockwise, old.map(|a| a.counter_clockwise)),
+                            (1, &mut action.clockwise, old.map(|a| a.clockwise)),
+                        ] {
+                            if *code == APPLICATION_LAYOUT_UNSET_KEYCODE {
+                                continue;
+                            }
+                            if let Some(name) = replacement(
+                                &view,
+                                (*code).into(),
+                                before.map(Into::into),
+                                BindingTarget::Encoder,
+                            ) {
+                                cleared.push(format!(
+                                    "{title} · {} {layer}, {} {slot} {} — {name}",
+                                    tr("entlayout.layer_slot"),
+                                    tr("entlayout.stack_slot"),
+                                    direction(d)
+                                ));
+                                // Stack slots have no fall-through. Match set_encoder_stack.
+                                *code = 0;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    profile.bump_revision();
+                }
+            }
+        }
+        if !rows.is_empty() || !cleared.is_empty() {
+            self.validate_entlayout_file(bundle)?;
+            self.preflight_entlayout_action_assignments(bundle, &mapping)?;
+            let mut message = tr("entlayout.transparent_hint").to_owned();
+            if !rows.is_empty() {
+                message.push('\n');
+                message.push_str(tr("entlayout.transparent_detail"));
+            }
+            for (heading, items) in [("entlayout.transparent_list", rows), ("entlayout.clear_stack_list", cleared)] {
+                if !items.is_empty() {
+                    message.push_str(&format!("\n\n{}:\n{}", tr(heading), items.join("\n")));
+                }
+            }
+            if accepted != Some(message.as_str()) {
+                return Err(crate::rynk::entlayout::EntLayoutLossesNeedConsent { message }.into());
             }
         }
         Ok(())

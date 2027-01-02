@@ -5919,13 +5919,12 @@ pub struct EntropyApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) cross_keyboard_import: Option<super::entlayout::CrossKeyboardImport>,
     #[cfg(not(target_arch = "wasm32"))]
-    /// An `.entlayout` import a Rynk board would lose part of, waiting for the
+    /// An `.entlayout` import with losses, waiting for the
     /// user: the path and connection generation as pending, and what goes.
     pub(crate) entlayout_losses_prompt: Option<(std::path::PathBuf, u64, String)>,
     #[cfg(not(target_arch = "wasm32"))]
-    /// The file whose losses the user accepted: its next import goes on
-    /// without them.
-    pub(crate) entlayout_losses_accepted: Option<std::path::PathBuf>,
+    /// One retry of the same path and exact reviewed loss list.
+    pub(crate) entlayout_losses_accepted: Option<(std::path::PathBuf, String)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_entsettings_import_path: Option<std::path::PathBuf>,
     /// Cached result of scanning the IBus component directories, which the Text

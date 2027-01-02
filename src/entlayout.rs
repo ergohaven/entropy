@@ -1766,7 +1766,7 @@ impl EntropyApp {
         if import {
             self.pending_entlayout_import_path = None;
             self.import_progress_started_at = None;
-            self.report_import_failure("status_messages.layout_import_failed_title",
+            self.report_layout_import_failure(
                 format!("Layout import backup incomplete: {error}"),
             );
         } else {
@@ -1940,12 +1940,17 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn begin_entlayout_import(&mut self, path: std::path::PathBuf) {
-        if !self.cross_keyboard_import_accepted(&path) {
-            self.cross_keyboard_import = None;
-        }
+        // Only the explicit retry path may carry forward an accepted preview.
+        self.entlayout_losses_accepted = None;
+        self.cross_keyboard_import = None;
+        self.resume_entlayout_import(path, self.connection_generation);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn resume_entlayout_import(&mut self, path: PathBuf, generation: u64) {
         // Remember which connection this import belongs to; the deferred write
         // in handle_pending_imports re-checks it before touching the device.
-        self.pending_entlayout_import_path = Some((path, self.connection_generation));
+        self.pending_entlayout_import_path = Some((path, generation));
         if self.is_vial_locked() {
             self.unlock_open = true;
             self.status_msg = crate::i18n::tr_catalog(
@@ -2002,7 +2007,7 @@ impl EntropyApp {
         let losses_accepted = self
             .entlayout_losses_accepted
             .take()
-            .is_some_and(|accepted| accepted == path);
+            .and_then(|(accepted, message)| (accepted == path).then_some(message));
         let bundle = if self.cross_keyboard_import_accepted(path) {
             self.confirmed_cross_keyboard_document(path)?
         } else {
@@ -2046,7 +2051,7 @@ impl EntropyApp {
         &mut self,
         path: &Path,
         mut bundle: EntLayoutFile,
-        losses_accepted: bool,
+        losses_accepted: Option<String>,
     ) -> Result<String> {
         let lang = self.app_settings.language;
         self.confirm_import_macro_cache()?;
@@ -2054,7 +2059,18 @@ impl EntropyApp {
             self.prepare_entlayout_pictograms()?;
         }
         self.validate_entlayout_file(&bundle)?;
-        self.consent_to_rynk_losses(&mut bundle, losses_accepted)?;
+        if self.entlayout_target_is_rynk() {
+            if let Err(error) = self.consent_to_rynk_losses(&mut bundle, false) {
+                let losses = error.downcast::<crate::rynk::entlayout::EntLayoutLossesNeedConsent>()?;
+                let message = format!("{}\n{}", crate::i18n::tr_catalog(lang, "entlayout.rynk_losses_hint"), losses.message);
+                if losses_accepted.as_ref() != Some(&message) {
+                    return Err(crate::rynk::entlayout::EntLayoutLossesNeedConsent { message }.into());
+                }
+                self.consent_to_rynk_losses(&mut bundle, true)?;
+            }
+        } else {
+            self.review_transparent_replacements(&mut bundle, losses_accepted.as_deref())?;
+        }
         // The GUI resumes this operation after physical unlock. Keep direct
         // callers from partially applying a layout while macro writes are gated.
         if self.firmware == FirmwareProtocol::Vial && self.vial_unlocked != Some(true) {

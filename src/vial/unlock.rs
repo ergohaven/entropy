@@ -20,8 +20,7 @@ impl EntropyApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if self.pending_entlayout_import_path.take().is_some() {
-                self.report_import_failure(
-                    "status_messages.layout_import_failed_title",
+                self.report_layout_import_failure(
                     self.status_msg.clone(),
                 );
             }
