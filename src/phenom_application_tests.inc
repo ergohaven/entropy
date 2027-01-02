@@ -150,6 +150,29 @@ fn matrix_v9_all_official_descriptors_roundtrip_without_presets_or_truncation() 
         let reloaded: EntLayoutFile =
             serde_json::from_str(&serde_json::to_string(&document).unwrap()).unwrap();
         app.validate_entlayout_file(&reloaded).unwrap();
+
+        // Vial geometry orders visual turns independently of profile controls.
+        let mut source = reloaded.clone();
+        let turn = layout.encoders.iter()
+            .position(|e| e.encoder_idx == 1 && e.direction == 1).unwrap();
+        source.data.encoder_keymap[4][turn] = 30759;
+        source.application_layouts.as_mut().unwrap().get_mut(&id).unwrap()
+            .set_keycode(6, 83, 30760);
+        let (key_index, control) = layout.keys.iter().enumerate().find_map(|(i, key)| {
+            let control = geometry.key(key.row, key.col)?;
+            (control != i).then_some((i, control))
+        }).unwrap();
+        source.application_layouts.as_mut().unwrap().get_mut(&id).unwrap()
+            .set_keycode(5, control, 30759);
+        let mut proposed = source.clone();
+        let review = app.review_transparent_replacements(&mut proposed, None).unwrap_err()
+            .downcast::<crate::rynk::entlayout::EntLayoutLossesNeedConsent>().unwrap();
+        assert!(review.message.contains("Layer 4, encoder 1 clockwise — RGB_VAI (30759)"), "{}", review.message);
+        assert!(review.message.contains("Layer 6, encoder 1 clockwise — RGB_VAD (30760)"));
+        assert!(review.message.contains(&format!("Layer 5, key {key_index} — RGB_VAI (30759)")));
+        app.review_transparent_replacements(&mut source, Some(&review.message)).unwrap();
+        assert_eq!(source.data.encoder_keymap[4][turn], 1);
+        assert_eq!(source.application_layouts.unwrap()[&id].layers[6][83], 1);
         assert_eq!(
             reloaded.application_layouts.unwrap()[&id].layers[15][83],
             0x1d

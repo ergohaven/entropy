@@ -218,8 +218,7 @@ impl EntropyApp {
             return;
         };
         if !self.transfer_owner_matches(&draft) {
-            self.report_import_failure(
-                "status_messages.layout_import_failed_title",
+            self.report_layout_import_failure(
                 text(
                     self.app_settings.language,
                     "Клавиатура изменилась — перенос отменён",
@@ -334,10 +333,71 @@ impl EntropyApp {
                 // Reacquire the normal target backup after explicit confirmation.
                 self.gui_entlayout_preparation = None;
                 self.cross_keyboard_import = Some(draft);
-                self.begin_entlayout_import(path);
+                self.resume_entlayout_import(path, self.connection_generation);
                 return;
             }
         }
         self.cross_keyboard_import = Some(draft);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn loss_retry_uses_the_confirmed_transfer_without_reopening_the_file() {
+    exercise_transfer_retry(false);
+}
+
+#[cfg(test)]
+#[test]
+fn dismissing_unlock_discards_the_confirmed_transfer_and_loss_consent() {
+    exercise_transfer_retry(true);
+}
+
+#[cfg(test)]
+fn exercise_transfer_retry(cancel_unlock: bool) {
+    let storage = crate::app::app_storage::ScopedTempConfig::new();
+    let (mut app, _, id) = super::macropad_tests::fixture();
+    let layout = app.layout.as_mut().unwrap();
+    layout.layers.resize(16, layout.layers[0].clone());
+    layout.encoder_layers.resize(16, layout.encoder_layers[0].clone());
+    app.layer_count = 16;
+    app.layer_names.resize(16, String::new());
+    let path = storage.path().join("transfer.entlayout");
+    let mut source = app.entlayout_snapshot().unwrap();
+    app.application_layout_settings_mut().unwrap().layouts.remove(&id);
+    source.keyboard.name = "Other Macropad".into();
+    source.application_layouts.as_mut().unwrap().get_mut(&id).unwrap()
+        .encoder_stacks[0][1].clockwise = 30759;
+    std::fs::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
+    assert!(app.maybe_open_cross_keyboard_import(&path).unwrap());
+    app.cross_keyboard_import.as_mut().unwrap().accepted = true;
+    app.resume_entlayout_import(path.clone(), app.connection_generation);
+    let ctx = egui::Context::default();
+    app.handle_pending_imports(&ctx, 1.0);
+    app.handle_pending_imports(&ctx, 1.1);
+    assert!(app.entlayout_losses_prompt.is_some(), "{}", app.import_report_body);
+    let message = &app.entlayout_losses_prompt.as_ref().unwrap().2;
+    assert!(message.contains("KC_NO"));
+    assert!(!message.contains("Transparent"));
+    assert!(app.cross_keyboard_import_accepted(&path));
+    std::fs::write(&path, "replacement file").unwrap();
+    if cancel_unlock {
+        app.vial_unlocked = Some(false);
+        app.accept_entlayout_losses();
+        assert!(app.unlock_open);
+        app.dismiss_vial_unlock_preflight();
+        assert!(app.cross_keyboard_import.is_none());
+        assert!(app.entlayout_losses_accepted.is_none());
+        assert!(app.pending_entlayout_import_path.is_none());
+        app.import_report_open = false;
+        assert!(!app.modal_or_popup_open(&ctx));
+        return;
+    }
+    app.accept_entlayout_losses();
+    app.handle_pending_imports(&ctx, 2.0);
+    app.handle_pending_imports(&ctx, 2.1);
+    assert!(app.cross_keyboard_import.is_none());
+    assert!(app.entlayout_losses_prompt.is_none());
+    assert_eq!(app.application_layout_settings().unwrap().layouts[&id].encoder_stacks[0][1].clockwise,
+        0, "{}", app.import_report_body);
 }

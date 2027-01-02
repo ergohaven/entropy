@@ -1766,7 +1766,7 @@ impl EntropyApp {
         if import {
             self.pending_entlayout_import_path = None;
             self.import_progress_started_at = None;
-            self.report_import_failure("status_messages.layout_import_failed_title",
+            self.report_layout_import_failure(
                 format!("Layout import backup incomplete: {error}"),
             );
         } else {
@@ -1940,12 +1940,17 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn begin_entlayout_import(&mut self, path: std::path::PathBuf) {
-        if !self.cross_keyboard_import_accepted(&path) {
-            self.cross_keyboard_import = None;
-        }
+        // Only the explicit retry path may carry forward an accepted preview.
+        self.entlayout_losses_accepted = None;
+        self.cross_keyboard_import = None;
+        self.resume_entlayout_import(path, self.connection_generation);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn resume_entlayout_import(&mut self, path: PathBuf, generation: u64) {
         // Remember which connection this import belongs to; the deferred write
         // in handle_pending_imports re-checks it before touching the device.
-        self.pending_entlayout_import_path = Some((path, self.connection_generation));
+        self.pending_entlayout_import_path = Some((path, generation));
         if self.is_vial_locked() {
             self.unlock_open = true;
             self.status_msg = crate::i18n::tr_catalog(

@@ -130,6 +130,36 @@ impl EntropyApp {
         Ok(())
     }
 
+    // Match snapshot semantics. Only Default inherits the current physical
+    // layout when its host profile is absent or a control is still unset.
+    fn previous_import_profile(&self, id: &str, layout: &KeyboardLayout)
+        -> Option<std::borrow::Cow<'_, crate::application_layouts::ApplicationLayout>>
+    {
+        use crate::application_layouts::{DEFAULT_APPLICATION_LAYOUT_ID, DeviceApplicationLayouts};
+        use std::borrow::Cow;
+        let previous = self.application_layout_settings().and_then(|s| s.layouts.get(id));
+        if id != DEFAULT_APPLICATION_LAYOUT_ID || self.entlayout_target_is_rynk() {
+            return previous.map(Cow::Borrowed);
+        }
+        let layers = Self::base_application_layers(layout);
+        let mut profile = match previous {
+            Some(profile) => profile.clone(),
+            None => {
+                let mut default = DeviceApplicationLayouts::default().layouts.remove(id)?;
+                default.layers = layers.to_vec();
+                return Some(Cow::Owned(default));
+            }
+        };
+        for (row, base) in profile.layers.iter_mut().zip(layers) {
+            for (cell, inherited) in row.iter_mut().zip(base) {
+                if *cell == crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE {
+                    *cell = inherited;
+                }
+            }
+        }
+        Some(Cow::Owned(profile))
+    }
+
     pub(super) fn preflight_entlayout_action_assignments(
         &self,
         bundle: &EntLayoutFile,
@@ -364,10 +394,9 @@ impl EntropyApp {
                 macros,
                 dances,
             );
-            let settings = self.application_layout_settings();
             for (id, source) in profiles {
-                let previous = settings.and_then(|settings| settings.layouts.get(id));
-                self.check_application_profile_assignments(source, previous, &profile_view)
+                let previous = self.previous_import_profile(id, layout);
+                self.check_application_profile_assignments(source, previous.as_deref(), &profile_view)
                     .map_err(|reason| anyhow::anyhow!("Application profile {id}: {reason}"))?;
             }
         }
@@ -398,6 +427,7 @@ impl EntropyApp {
             }
         };
         let mut rows = Vec::new();
+        let mut cleared = Vec::new();
         let replacement = |picker: &KeycodePicker, binding, old, target| {
             let KeyBinding::Vial(code) = binding else {
                 return None;
@@ -409,6 +439,9 @@ impl EntropyApp {
             let action = crate::keycode::find_keycode(code)?;
             Some(format!("{} ({code})", action.name))
         };
+        // Only mirror a repair when both source representations carried the
+        // same action. An independently authored Default is allowed to differ.
+        let mut repaired_controls = std::collections::BTreeSet::new();
         let mut edits = Vec::new();
         let layout = self.layout.as_ref().context("No connected layout")?;
         self.visit_import_bindings(bundle, &mapping, |entry| {
@@ -432,6 +465,16 @@ impl EntropyApp {
                 "{} {mapped}, {place} — {action}",
                 tr("entlayout.layer_slot")
             ));
+            if bundle.application_layouts.is_some() {
+                let control = if encoder {
+                    Self::application_control_for_encoder(layout, dest)
+                } else {
+                    Self::application_control_for_key(layout, dest)
+                };
+                if let Some(control) = control {
+                    repaired_controls.insert((mapped, control, entry.binding.vial_keycode()));
+                }
+            }
             edits.push((encoder, entry.source));
             Ok(())
         })?;
@@ -450,11 +493,12 @@ impl EntropyApp {
                 limits.macro_count,
                 limits.tap_dance_count,
             );
-            let settings = self.application_layout_settings();
             let geometry = self.application_layout_target_geometry();
             for (id, profile) in profiles {
-                let previous = settings.and_then(|s| s.layouts.get(id));
-                let title = format!("{} [{id}]", profile.name);
+                let baseline = self.previous_import_profile(id, layout);
+                let previous = baseline.as_deref();
+                // The report parser gives newlines and tabs structural meaning.
+                let title = format!("{} [{id}]", profile.name).replace(char::is_control, " ");
                 for layer in 0..profile.layers.len() {
                     for control in 0..profile.layers[layer].len() {
                         let binding = profile
@@ -463,7 +507,13 @@ impl EntropyApp {
                         if binding == KeyBinding::Vial(APPLICATION_LAYOUT_UNSET_KEYCODE) {
                             continue;
                         }
-                        let old = previous.and_then(|p| p.binding(layer, control));
+                        let old = if id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID
+                            && repaired_controls.contains(&(layer, control, binding.vial_keycode()))
+                        {
+                            None
+                        } else {
+                            previous.and_then(|p| p.binding(layer, control))
+                        };
                         let target = self.application_control_binding_target(control);
                         let Some(action) = replacement(&view, binding, old, target) else {
                             continue;
@@ -475,7 +525,18 @@ impl EntropyApp {
                         });
                         let place = match encoder {
                             Some((i, d)) => format!("{} {i} {}", tr("entlayout.encoder_slot"), direction(d)),
-                            None => format!("{} {control}", tr("entlayout.key_slot")),
+                            None => match geometry.and_then(|g| {
+                                // Layout alternatives can share a control. Only
+                                // name a physical key when it is unambiguous.
+                                let mut indices = layout.keys.iter().enumerate().filter_map(|(i, key)| {
+                                    (g.key(key.row, key.col) == Some(control)).then_some(i)
+                                });
+                                let index = indices.next()?;
+                                indices.next().is_none().then_some(index)
+                            }) {
+                                Some(index) => format!("{} {index}", tr("entlayout.key_slot")),
+                                None => format!("{} {control}", tr("entlayout.control_slot")),
+                            },
                         };
                         rows.push(format!(
                             "{title} · {} {layer}, {place} — {action}",
@@ -506,13 +567,14 @@ impl EntropyApp {
                                 before.map(Into::into),
                                 BindingTarget::Encoder,
                             ) {
-                                rows.push(format!(
+                                cleared.push(format!(
                                     "{title} · {} {layer}, {} {slot} {} — {name}",
                                     tr("entlayout.layer_slot"),
                                     tr("entlayout.stack_slot"),
                                     direction(d)
                                 ));
-                                *code = 1;
+                                // Stack slots have no fall-through. Match set_encoder_stack.
+                                *code = 0;
                                 changed = true;
                             }
                         }
@@ -523,16 +585,19 @@ impl EntropyApp {
                 }
             }
         }
-        if !rows.is_empty() {
+        if !rows.is_empty() || !cleared.is_empty() {
             self.validate_entlayout_file(bundle)?;
             self.preflight_entlayout_action_assignments(bundle, &mapping)?;
-            let message = format!(
-                "{}\n{}\n\n{}:\n{}",
-                tr("entlayout.transparent_title"),
-                tr("entlayout.transparent_hint"),
-                tr("entlayout.transparent_list"),
-                rows.join("\n")
-            );
+            let mut message = tr("entlayout.transparent_hint").to_owned();
+            if !rows.is_empty() {
+                message.push('\n');
+                message.push_str(tr("entlayout.transparent_detail"));
+            }
+            for (heading, items) in [("entlayout.transparent_list", rows), ("entlayout.clear_stack_list", cleared)] {
+                if !items.is_empty() {
+                    message.push_str(&format!("\n\n{}:\n{}", tr(heading), items.join("\n")));
+                }
+            }
             if accepted != Some(message.as_str()) {
                 return Err(crate::rynk::entlayout::EntLayoutLossesNeedConsent { message }.into());
             }

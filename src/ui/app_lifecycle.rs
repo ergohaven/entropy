@@ -645,7 +645,7 @@ impl EntropyApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn handle_pending_imports(&mut self, ctx: &egui::Context, now: f64) {
+    pub(super) fn handle_pending_imports(&mut self, ctx: &egui::Context, now: f64) {
         if !self.import_pending() {
             self.import_progress_started_at = None;
             return;
@@ -677,8 +677,7 @@ impl EntropyApp {
                 // write; do not program the new device with the old one's import.
                 self.pending_entlayout_import_path = None;
                 self.fail_gui_entlayout_preparation("Keyboard changed before import dispatch".into());
-                self.report_import_failure(
-                    "status_messages.layout_import_failed_title",
+                self.report_layout_import_failure(
                     crate::i18n::tr_catalog(
                         self.app_settings.language,
                         "status_messages.file_dialog_device_changed",
@@ -694,7 +693,7 @@ impl EntropyApp {
                 Err(error) => {
                     self.pending_entlayout_import_path = None;
                     self.fail_gui_entlayout_preparation(format!("{error:#}"));
-                    self.report_import_failure("status_messages.layout_import_failed_title",
+                    self.report_layout_import_failure(
                         format!("Layout import backup incomplete: {error:#}"));
                     self.import_progress_started_at = None;
                     return;
@@ -710,18 +709,16 @@ impl EntropyApp {
                 Err(error) => {
                     self.pending_entlayout_import_path = None;
                     self.gui_entlayout_preparation = None;
-                    self.cross_keyboard_import = None;
-                    self.report_import_failure("status_messages.layout_import_failed_title", format!("{error:#}"));
+                    self.report_layout_import_failure(format!("{error:#}"));
                     self.import_progress_started_at = None;
                     return;
                 }
             }
             self.pending_entlayout_import_path = None;
             let result = self.import_entlayout_from_path(&path);
-            // A consented transfer is one attempt, never a reusable write token.
-            self.cross_keyboard_import = None;
             match result {
                 Ok(report) => {
+                    self.cross_keyboard_import = None;
                     self.status_msg = crate::i18n::tr_catalog(
                         self.app_settings.language,
                         "status_messages.imported_entlayout",
@@ -737,13 +734,12 @@ impl EntropyApp {
                 }
                 Err(e) => {
                     match e.downcast::<crate::rynk::entlayout::EntLayoutLossesNeedConsent>() {
-                        // Nothing is written yet: the user decides on the list.
+                        // Keep any frozen transfer for this retry only.
                         Ok(losses) => {
                             self.entlayout_losses_prompt =
                                 Some((path, opened_generation, losses.message));
                         }
-                        Err(e) => self.report_import_failure(
-                            "status_messages.layout_import_failed_title",
+                        Err(e) => self.report_layout_import_failure(
                             crate::i18n::tr_catalog_format(
                                 self.app_settings.language,
                                 "status_messages.import_failed",
@@ -781,6 +777,15 @@ impl EntropyApp {
             }
         }
         self.import_progress_started_at = None;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn report_layout_import_failure(&mut self, message: String) {
+        self.cross_keyboard_import = None;
+        self.entlayout_losses_prompt = None;
+        self.entlayout_losses_accepted = None;
+        self.pending_entlayout_import_path = None;
+        self.report_import_failure("status_messages.layout_import_failed_title", message);
     }
 
     /// A failed import says why in the report window and the log: with a
@@ -847,6 +852,14 @@ impl EntropyApp {
         });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn accept_entlayout_losses(&mut self) {
+        if let Some((path, generation, message)) = self.entlayout_losses_prompt.take() {
+            self.resume_entlayout_import(path.clone(), generation);
+            self.entlayout_losses_accepted = Some((path, message));
+        }
+    }
+
     /// Review proposed import changes before backing up or writing.
     #[cfg(not(target_arch = "wasm32"))]
     fn draw_entlayout_losses_prompt(&mut self, ctx: &egui::Context) {
@@ -879,7 +892,11 @@ impl EntropyApp {
         let mut cancel_clicked = false;
         crate::ui_style::centered_modal_window(
             ctx,
-            crate::i18n::tr_catalog(lang, "entlayout.rynk_losses_title"),
+            crate::i18n::tr_catalog(lang, if self.firmware == FirmwareProtocol::Rynk {
+                "entlayout.rynk_losses_title"
+            } else {
+                "entlayout.transparent_title"
+            }),
             egui::Id::unique("entlayout_losses_window"),
             &mut open,
             Vec2::new(680.0, 620.0),
@@ -940,14 +957,10 @@ impl EntropyApp {
         });
 
         if import_clicked {
-            if let Some((path, generation, message)) = self.entlayout_losses_prompt.take() {
-                self.begin_entlayout_import(path.clone());
-                // The retry belongs to the connection the file was chosen for.
-                self.pending_entlayout_import_path = Some((path.clone(), generation));
-                self.entlayout_losses_accepted = Some((path, message));
-            }
+            self.accept_entlayout_losses();
         } else if cancel_clicked || !open {
             self.entlayout_losses_prompt = None;
+            self.cross_keyboard_import = None;
             self.status_msg =
                 crate::i18n::tr_catalog(lang, "status_messages.import_cancelled").into();
         }
@@ -1482,8 +1495,19 @@ mod tests {
         assert!(app.cross_keyboard_import.is_none());
         assert_eq!(state.lock().unwrap().writes(), []);
 
+        let (_, _, message) = app.entlayout_losses_prompt.take().unwrap();
+        app.entlayout_losses_accepted = Some((file.clone(), "outdated".into()));
+        let error = app.import_entlayout_from_path(&file).unwrap_err();
+        let review = error.downcast::<crate::rynk::entlayout::EntLayoutLossesNeedConsent>().unwrap();
+        assert_eq!(review.message, message);
+        assert_eq!(state.lock().unwrap().writes(), []);
+        app.entlayout_losses_accepted = Some((file.clone(), message));
+        app.import_entlayout_from_path(&file).unwrap();
+        assert!(app.entlayout_losses_accepted.is_none());
+        let writes = state.lock().unwrap().writes().to_vec();
+        assert!(!writes.is_empty());
+
         // Any other failure says why in the report window.
-        app.entlayout_losses_prompt = None;
         app.begin_entlayout_import(storage.path().join("missing.entlayout"));
         app.handle_pending_imports(&ctx, 2.0);
         app.handle_pending_imports(&ctx, 2.1);
@@ -1497,7 +1521,7 @@ mod tests {
             )
         );
         assert!(app.import_report_body.contains("missing.entlayout"));
-        assert_eq!(state.lock().unwrap().writes(), []);
+        assert_eq!(state.lock().unwrap().writes(), writes);
     }
 
     #[test]
