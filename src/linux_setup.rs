@@ -1,6 +1,18 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// A Flatpak has its own desktop ID, independent of the launcher filename.
+pub(crate) fn flatpak_app_id() -> Option<&'static str> {
+    static ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        if !Path::new("/.flatpak-info").is_file() {
+            return None;
+        }
+        std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty())
+    })
+    .as_deref()
+}
+
 struct BundledLinuxFile {
     path: &'static str,
     bytes: &'static [u8],

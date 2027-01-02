@@ -236,7 +236,7 @@ pub(crate) fn rynk_import_losses(
 
     for (index, entry) in import.combos.iter().enumerate() {
         if index >= capabilities.max_combos as usize {
-            if entry.keys.iter().any(|&key| key != 0) || !entry.output.is_no() {
+            if *entry != ComboEntry::default() {
                 losses.push(ImportLoss::Slot {
                     kind: SlotKind::Combo,
                     index,
@@ -741,9 +741,10 @@ mod tests {
             control(V1Control::DebugToggle),
         ]];
         let mut combos = vec![ComboEntry {
-            keys: [0x04, 0x05, 0, 0],
+            keys: [0x04, 0x05, 0, 0].map(crate::keyboard::KeyBinding::Vial),
             output: control(V1Control::OutputBluetooth),
             layer: None,
+            ..Default::default()
         }];
         let mut tap_dances = vec![TapDanceEntry {
             on_hold: control(V1Control::OutputAuto),
@@ -784,9 +785,10 @@ mod tests {
             KeyBinding::Rynk(KeyAction::Single(Action::User(90))),
         ]];
         let combos = vec![ComboEntry {
-            keys: [0x04, 0x05, 0, 0],
+            keys: [0x04, 0x05, 0, 0].map(crate::keyboard::KeyBinding::Vial),
             output: KeyBinding::Vial(0x29),
             layer: Some(1),
+            ..Default::default()
         }];
         let tap_dances = vec![TapDanceEntry {
             on_tap: KeyBinding::Vial(0x04),
@@ -817,14 +819,16 @@ mod tests {
         let macros = vec![b"\xd0\x9f".to_vec(), b"x".to_vec(), b"x".to_vec()];
         let combos = vec![
             ComboEntry {
-                keys: [0x04, 0x05, 0x06, 0],
+                keys: [0x04, 0x05, 0x06, 0].map(crate::keyboard::KeyBinding::Vial),
                 output: KeyBinding::Vial(0x29),
                 layer: None,
+                ..Default::default()
             },
             ComboEntry {
-                keys: [0x04, 0, 0, 0],
+                keys: [0x04, 0, 0, 0].map(crate::keyboard::KeyBinding::Vial),
                 output: KeyBinding::Vial(0),
                 layer: None,
+                ..Default::default()
             },
         ];
         let tap_dances = vec![TapDanceEntry {

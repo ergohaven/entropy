@@ -50,6 +50,7 @@ impl EntropyApp {
         }
         let session = RynkSession::new(link);
         let info = session.info().clone();
+        let takes = |cap| info.caps & cap != 0;
         let capabilities = *session.capabilities();
         let magic_keycodes = session.magic_keycodes();
 
@@ -74,18 +75,7 @@ impl EntropyApp {
         let mut layout = KeyboardLayout::from_vial_json(&json)
             .map_err(|error| format!("Layout parse failed: {error}"))?;
         layout.firmware = FirmwareProtocol::Rynk;
-        // The definition names the host data the screen shows; the firmware
-        // says which of it SetHostData takes. The volume it shows nowhere.
-        // Universal Symbols follow the host layout whether a screen shows it
-        // or not, as over Vial.
-        let takes = |cap| info.caps & cap != 0;
-        let live = &mut layout.live_features;
-        live.extended_host_protocol = false;
-        live.time &= takes(caps::HOST_TIME);
-        live.volume = false;
-        live.layout =
-            (live.layout || takes(caps::UNIVERSAL_SYMBOLS)) && takes(caps::HOST_KEYBOARD_LAYOUT);
-        live.media &= takes(caps::HOST_MEDIA);
+        apply_rynk_live_features(&mut layout, info.caps);
         use_device_name_for_unnamed_layout(&mut layout, &dev.name);
         if (layout.rows, layout.cols)
             != (
@@ -447,6 +437,41 @@ impl EntropyApp {
 
 const QK_REPEAT_KEY: u16 = 0x7C79;
 
+fn apply_rynk_live_features(layout: &mut KeyboardLayout, capabilities: u32) {
+    // The definition names what the screen shows; the handshake says which
+    // data the firmware accepts. Universal Symbols need the host layout too.
+    let takes = |cap| capabilities & cap != 0;
+    let live = &mut layout.live_features;
+    live.extended_host_protocol = false;
+    live.time &= takes(caps::HOST_TIME);
+    live.volume = false;
+    live.layout = (live.layout || takes(caps::UNIVERSAL_SYMBOLS)) && takes(caps::HOST_KEYBOARD_LAYOUT);
+    live.media &= takes(caps::HOST_MEDIA);
+}
+
+/// Same negotiated metadata as the editor, without reading the keymap or
+/// changing any setting on this background connection.
+pub(crate) fn read_rynk_host_mode(link: &std::sync::Arc<RynkLink>) -> anyhow::Result<crate::qmk_hid_host::HostDataMode> {
+    let session = RynkSession::new(link.clone());
+    let caps = session.info().caps;
+    if caps & (caps::HOST_TIME | caps::HOST_KEYBOARD_LAYOUT | caps::HOST_MEDIA) == 0 {
+        return Ok(Default::default());
+    }
+    let definition = board_definition(&session, rynk_cache_dir().as_deref())?;
+    let json = crate::hid::decode_vial_definition(&definition)?;
+    let mut layout = KeyboardLayout::from_vial_json(&json)?;
+    apply_rynk_live_features(&mut layout, caps);
+    let packed = if !layout.layout_options.is_empty() && caps & caps::LAYOUT_OPTIONS != 0 {
+        Some(session.layout_options()?)
+    } else {
+        None
+    };
+    Ok(packed.map_or_else(
+        || EntropyApp::qmk_hid_host_metadata_mode(&layout),
+        |packed| EntropyApp::qmk_hid_host_mode_for(&layout, Some(packed)),
+    ))
+}
+
 /// Where board definitions are kept by hash, beside the Vial cache. Tests
 /// read their boards' definitions every time.
 fn rynk_cache_dir() -> Option<std::path::PathBuf> {
@@ -651,13 +676,10 @@ mod tests {
         assert_eq!(result.layout.layers[1][0], KeyBinding::Vial(0x05));
         assert_eq!(result.layout.layer_names[0], "Base");
         assert_eq!(result.layer_names_from_firmware, [true, true]);
-        assert_eq!(result.combo_entries[0].keys, [0x04, 0x05, 0, 0]);
+        assert_eq!(result.combo_entries[0].keys, [0x04, 0x05, 0, 0].map(crate::keyboard::KeyBinding::Vial));
         assert_eq!(result.combo_entries[0].output, KeyBinding::Vial(0x06));
-        assert_eq!(
-            result.rynk_read_losses,
-            [(DynamicSlot::Combo, 1, DynamicLoss::Key(tap_a()))],
-            "what the editor cannot show is reported"
-        );
+        assert_eq!(result.combo_entries[1].keys[0], KeyBinding::Rynk(tap_a()));
+        assert!(result.rynk_read_losses.is_empty());
         assert_eq!(result.tap_dance_entries[0].on_tap, KeyBinding::Vial(0x04));
         assert_eq!(result.key_override_entries.len(), 1);
         assert_eq!(result.macro_texts[0], b"hi");

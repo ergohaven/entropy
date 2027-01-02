@@ -21,6 +21,213 @@ fn series_ui_app(
     app
 }
 
+fn k04_power_definition(mut definition: serde_json::Value) -> serde_json::Value {
+    for (side, qsid) in [153, 154].into_iter().enumerate() {
+        definition["settings"][side]["fields"].as_array_mut().unwrap().push(
+            serde_json::json!({"type": "boolean", "title": "Touchpad power saving", "qsid": qsid, "bit": 0}),
+        );
+    }
+    definition
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn k04_touchpad_power_painted_next_to_gestures_with_localized_help() {
+    for (name, definition) in k04_slider_definitions() {
+        let definition = k04_power_definition(definition);
+        for side in 0..=1 {
+            for (lang, label, hint) in [
+                (
+                    crate::i18n::Language::English,
+                    "Touchpad power saving",
+                    "Turn on for longer battery life, or turn off for a more responsive first touchpad movement.",
+                ),
+                (
+                    crate::i18n::Language::Russian,
+                    "Режим энергосбережения",
+                    "Включите для большей автономности АКБ, выключите для отзывчивости первого движения тачпада",
+                ),
+            ] {
+                let mut app = series_ui_app(&definition, FirmwareProtocol::Rynk, side, 3, 0);
+                app.app_settings.language = lang;
+                let kind = app.module_settings.groups[side].kind;
+                let gestures = app.module_setting_label(kind, "Touch gestures");
+                let axis = app.module_setting_label(kind, "Touch axis");
+                let before = app.module_settings.values.clone();
+                let ctx = egui::Context::default();
+                let mut painted = vec![];
+                for _ in 0..6 {
+                    painted = phenom_page_frame(&mut app, &ctx, vec![]);
+                }
+                let row = |text: &str| {
+                    painted
+                        .iter()
+                        .find(|(s, _)| s == text)
+                        .unwrap_or_else(|| panic!("{name} side {side}: missing {text}"))
+                        .1
+                };
+                let pos = row(label).center();
+                assert!(
+                    row(&gestures).center().y < pos.y && pos.y < row(&axis).center().y,
+                    "{name} side {side}: power saving must follow gestures before rotation"
+                );
+                ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+                for _ in 0..12 {
+                    painted =
+                        phenom_page_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+                }
+                assert!(
+                    painted.iter().any(|(s, _)| s == hint.trim_end_matches('.')),
+                    "missing help: {hint}"
+                );
+                assert_eq!(app.module_settings.values, before);
+                assert!(app.settings_write_task.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn k04_touchpad_power_requires_series_advertisement_and_selected_touchpad() {
+    for (name, original) in k04_slider_definitions() {
+        let candidate = k04_power_definition(original.clone());
+        let mut malformed = candidate.clone();
+        malformed["settings"][0]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["bit"] = 1.into();
+        for (definition, firmware, supported, valid_side_mask) in [
+            (&candidate, FirmwareProtocol::Rynk, true, 0b11),
+            (&original, FirmwareProtocol::Rynk, true, 0b00),
+            (&candidate, FirmwareProtocol::Rynk, false, 0b00),
+            (&malformed, FirmwareProtocol::Rynk, true, 0b10),
+            (&candidate, FirmwareProtocol::Vial, true, 0b00),
+        ] {
+            for side in 0..=1 {
+                for module in 0..=3 {
+                    let mut app = series_ui_app(definition, firmware, side, module, 0);
+                    if !supported {
+                        app.module_settings = EntropyApp::module_settings_from_definition(
+                            definition,
+                            &(0..500)
+                                .filter(|id| !matches!(*id, 153 | 154))
+                                .collect::<Vec<_>>(),
+                        );
+                        app.module_settings.set_selected_module_group(side);
+                        app.module_settings.set_value(149 + side as u16, module);
+                    }
+                    let observed: Vec<_> = app
+                        .module_settings_rows()
+                        .into_iter()
+                        .filter_map(|row| {
+                            let ModuleSettingsRow::Field {
+                                group_idx,
+                                field_idx,
+                            } = row
+                            else {
+                                return None;
+                            };
+                            let field = &app.module_settings.groups[group_idx].fields[field_idx];
+                            field
+                                .title
+                                .eq_ignore_ascii_case("Touchpad power saving")
+                                .then_some((group_idx, field.qsid))
+                        })
+                        .collect();
+                    let valid_side = valid_side_mask & (1 << side) != 0;
+                    let expected = if valid_side && module == 3 {
+                        vec![(side, 153 + side as u16)]
+                    } else {
+                        vec![]
+                    };
+                    assert_eq!(
+                        observed, expected,
+                        "{name} side {side} module {module} {firmware:?}, valid descriptor: {valid_side}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn k04_touchpad_power_switch_writes_one_side_and_reloads_both() {
+    use crate::rynk::session::testing::{Stored, board, link};
+    use rmk_types_rynk::protocol::rynk::Cmd;
+
+    let definition = k04_power_definition(k04_slider_definitions().remove("vial.json").unwrap());
+    for side in 0..=1 {
+        let id = 153 + side as u16;
+        let other_id = 154 - side as u16;
+        let mut stored = Stored::new(8, 8, 1);
+        stored.settings.extend([(id, vec![1]), (other_id, vec![1])]);
+        let (board, state) = board(stored);
+        let session = crate::rynk::session::RynkSession::new(link("k04-touchpad-power", &board));
+        let mut app = series_ui_app(&definition, FirmwareProtocol::Rynk, side, 3, 0);
+        let loaded = EntropyApp::read_module_settings(&definition, &[id, other_id], &session);
+        assert_eq!((loaded.value(id), loaded.value(other_id)), (1, 1));
+        app.module_settings.set_value(id, loaded.value(id));
+        app.hid_device = Some(session.into());
+        let field_idx = app.module_settings.groups[side]
+            .fields
+            .iter()
+            .position(|f| f.qsid == id)
+            .unwrap();
+        let ctx = egui::Context::default();
+        let pos = std::cell::Cell::new(egui::Pos2::ZERO);
+        let frame = |app: &mut EntropyApp, events| {
+            crate::app::discard_texture_deltas(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let start = ui.next_widget_position();
+                    let half_switch_width =
+                        crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx()).value(23.0);
+                    pos.set(start + egui::vec2(700.0 - half_switch_width, 24.0));
+                    app.draw_module_settings_field_row(ui, side, field_idx, 700.0, 48.0, false);
+                },
+            ));
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        assert!(state.lock().unwrap().writes().is_empty());
+        for (index, raw) in [0, 1].into_iter().enumerate() {
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos.get()),
+                        egui::Event::PointerButton {
+                            pos: pos.get(),
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            assert_eq!(app.pending_settings_write_value(id), Some(raw));
+            drain_hid_writes(&mut app, &ctx);
+            assert_eq!(
+                state.lock().unwrap().writes(),
+                vec![Cmd::SetSetting; index + 1]
+            );
+            let session = app.hid_device.as_ref().unwrap().as_rynk().unwrap();
+            let loaded = EntropyApp::read_module_settings(&definition, &[id, other_id], session);
+            assert_eq!((loaded.value(id), loaded.value(other_id)), (raw, 1));
+        }
+    }
+}
+
 #[test]
 fn module_series_k04_rmk_all_six_descriptors_order_copy_and_painted_controls() {
     let definitions: std::collections::BTreeMap<String, serde_json::Value> = serde_json::from_str(

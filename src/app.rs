@@ -127,6 +127,8 @@ mod combo_settings_ui;
 mod device_connect_apply;
 #[path = "ui/device_connect_task.rs"]
 mod device_connect_task;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use device_connect_task::current_qmk_settings;
 #[path = "ui/device_connection.rs"]
 mod device_connection;
 #[path = "ui/device_deferred_load.rs"]
@@ -151,6 +153,8 @@ mod key_assignment;
 mod layer_operations;
 #[path = "ui/rynk_connect.rs"]
 mod rynk_connect;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use rynk_connect::read_rynk_host_mode;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "standby_background.rs"]
 mod standby_background;

@@ -567,18 +567,7 @@ impl EntropyApp {
             KeyOverridePickField::Trigger => self
                 .keycode_picker
                 .open_key_override_trigger_picker(current_value.vial_keycode()),
-            KeyOverridePickField::Replacement => {
-                self.keycode_picker.open_key_override_replacement_picker(
-                    self.hid_device.as_ref().is_some_and(|device| {
-                        device.is_rynk()
-                            || self.device_about_info.as_ref().is_some_and(|info| {
-                                info.firmware_update_target.as_ref().is_some_and(|target| {
-                                    target.family == FirmwareReleaseFamily::Rmk
-                                })
-                            })
-                    }),
-                )
-            }
+            KeyOverridePickField::Replacement => self.keycode_picker.open_key_override_replacement_picker(),
         }
     }
 
@@ -1877,7 +1866,7 @@ mod tests {
         app.layer_names = vec!["Base".into(), "Function".into(), "Navigation".into()];
         app.open_key_override_picker(KeyOverridePickField::Replacement);
         app.keycode_picker.selected_tab = crate::keycode_picker::KeycodeTab::Modifiers;
-        assert_eq!(app.keycode_picker.regular_grammar(), Some((true, true)));
+        assert!(app.keycode_picker.regular_grammar().is_none());
         let mut harness = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
             .with_size(egui::vec2(1400.0, 1000.0))
@@ -1945,7 +1934,7 @@ mod tests {
             );
         harness.run();
         assert!(harness.query_by_label("MO(2)").is_none());
-        assert!(harness.state().keycode_picker.regular_grammar().is_some());
+        assert!(harness.state().keycode_picker.regular_grammar().is_none());
     }
 
     #[test]
@@ -2112,25 +2101,29 @@ mod tests {
 
     #[test]
     fn composite_trigger_reopens_in_the_full_modifiers_picker() {
-        let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx);
-        let mut app = EntropyApp::new(&creation_context);
-        app.key_override_entries = vec![KeyOverrideEntry {
-            trigger: 0x4104.into(),
-            ..Default::default()
-        }];
+        use crate::keycode_picker::KeycodeTab;
 
-        app.open_key_override_picker(KeyOverridePickField::Trigger);
+        // LT(1, A) can select its preferred tab only when layer 1 is reported.
+        for (layer_count, expected_tab) in [(1, KeycodeTab::Basic), (2, KeycodeTab::Modifiers)] {
+            let mut app = EntropyApp::new_inert_for_test();
+            app.keycode_picker.layer_count = layer_count;
+            let trigger = crate::keyboard::KeyBinding::Vial(0x4104);
+            app.key_override_entries = vec![KeyOverrideEntry {
+                trigger,
+                ..Default::default()
+            }];
 
-        assert!(matches!(
-            app.key_override_pick_target,
-            Some(KeyOverridePickField::Trigger)
-        ));
-        assert!(app.keycode_picker.is_open());
-        assert!(!app.keycode_picker.regular_grammar().is_some());
-        assert_eq!(
-            app.keycode_picker.selected_tab,
-            crate::keycode_picker::KeycodeTab::Modifiers
-        );
+            app.open_key_override_picker(KeyOverridePickField::Trigger);
+
+            assert!(matches!(
+                app.key_override_pick_target,
+                Some(KeyOverridePickField::Trigger)
+            ));
+            assert!(app.keycode_picker.is_open());
+            assert!(app.keycode_picker.regular_grammar().is_none());
+            assert_eq!(app.keycode_picker.selected_tab, expected_tab);
+            assert_eq!(app.key_override_entries[0].trigger, trigger);
+            assert!(!app.key_override_dirty);
+        }
     }
 }

@@ -63,10 +63,10 @@ fn export_text(lang: crate::i18n::Language, key: &str) -> &'static str {
         (crate::i18n::Language::Russian, "legends") => "Легенды клавиш",
         (crate::i18n::Language::English, "legends") => "Key legends",
         (crate::i18n::Language::Russian, "legends_tooltip") => {
-            "Выбрать английские или русские подписи клавиш"
+            "EN — только английские подписи; RU — английские и русские с вариантом и порядком из настроек Entropy"
         }
         (crate::i18n::Language::English, "legends_tooltip") => {
-            "Choose English or Russian key labels"
+            "EN shows English only; RU adds Russian using the variant and order from Entropy settings"
         }
         (crate::i18n::Language::Russian, "layer_names") => "Названия слоёв",
         (crate::i18n::Language::English, "layer_names") => "Layer names",
@@ -124,13 +124,6 @@ fn export_theme_label(lang: crate::i18n::Language, theme: LayoutImageExportTheme
         (crate::i18n::Language::Russian, LayoutImageExportTheme::Dark) => "Тёмная",
         (crate::i18n::Language::English, LayoutImageExportTheme::Dark) => "Dark",
     }
-}
-
-fn export_key_legend_label(
-    lang: crate::i18n::Language,
-    key_legend_layout: KeyLegendLayout,
-) -> String {
-    key_legend_layout.export_label(lang)
 }
 
 fn layer_export_label(
@@ -356,68 +349,28 @@ fn draw_theme_dropdown(
 fn draw_key_legend_dropdown(
     ui: &mut egui::Ui,
     metrics: crate::ui_style::ResponsiveMetrics,
-    dark: bool,
-    lang: crate::i18n::Language,
     selected_layout: &mut KeyLegendLayout,
 ) {
     let dropdown_id = ui.make_persistent_id("layout_image_export_legends_dropdown");
-    let dropdown_resp = crate::ui_style::modern_dropdown_button_sized(
+    let choices = KeyLegendLayout::IMAGE_EXPORT_CHOICES;
+    let labels = choices.map(|layout| layout.image_export_label().to_owned());
+    let current_choice = selected_layout.image_export_choice();
+    let selected = choices
+        .iter()
+        .position(|layout| *layout == current_choice)
+        .unwrap_or_default();
+    let (_, picked) = crate::ui_style::modern_dropdown_select_sized(
         ui,
         dropdown_id,
-        &export_key_legend_label(lang, *selected_layout),
-        ui.visuals().text_color(),
+        &labels,
+        selected,
         metrics.settings_control_width(),
         metrics.settings_control_height(),
         metrics.settings_control_font_size(),
     );
-    crate::ui_style::popup_below_widget(
-        ui,
-        dropdown_id,
-        &dropdown_resp,
-        egui::PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            ui.set_min_width(metrics.settings_control_width());
-            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
-            for layout in KeyLegendLayout::all_with_orders() {
-                let selected = layout == *selected_layout;
-                let (option_rect, option_resp) =
-                    ui.allocate_exact_size(metrics.size(168.0, 28.0), Sense::click());
-                if option_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                let option_fill = if selected {
-                    if dark {
-                        Color32::from_rgb(58, 58, 61)
-                    } else {
-                        Color32::from_rgb(236, 236, 238)
-                    }
-                } else if option_resp.hovered() {
-                    crate::ui_style::hover_fill(dark)
-                } else {
-                    Color32::TRANSPARENT
-                };
-                ui.painter().rect_filled(option_rect, 7.0, option_fill);
-                ui.painter().text(
-                    egui::pos2(
-                        option_rect.left() + metrics.value(10.0),
-                        option_rect.center().y,
-                    ),
-                    egui::Align2::LEFT_CENTER,
-                    export_key_legend_label(lang, layout),
-                    FontId::proportional(metrics.value(12.0)),
-                    if selected {
-                        ui.visuals().text_color()
-                    } else {
-                        app_muted_text(dark)
-                    },
-                );
-                if option_resp.clicked() {
-                    *selected_layout = layout;
-                    egui::Popup::close_all(ui.ctx());
-                }
-            }
-        },
-    );
+    if let Some(picked) = picked {
+        *selected_layout = choices[picked];
+    }
 }
 
 /// File extension and picker filter label for a layout-image export format.
@@ -626,15 +579,7 @@ impl EntropyApp {
                         true,
                         tooltip(export_text(lang, "legends_tooltip")),
                         metrics.settings_control_width(),
-                        |ui| {
-                            draw_key_legend_dropdown(
-                                ui,
-                                metrics,
-                                dark,
-                                lang,
-                                &mut key_legend_layout,
-                            )
-                        },
+                        |ui| draw_key_legend_dropdown(ui, metrics, &mut key_legend_layout),
                     );
                     if key_legend_layout != before {
                         self.app_settings.layout_image_export.key_legend_layout = key_legend_layout;
@@ -884,6 +829,14 @@ impl EntropyApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn image_export_legend_layout(&self) -> KeyLegendLayout {
+        self.app_settings
+            .layout_image_export
+            .key_legend_layout
+            .for_image_export(self.app_settings.key_legend_layout)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn export_layout_geometry(
         &self,
         layout: &KeyboardLayout,
@@ -998,6 +951,7 @@ impl EntropyApp {
         palette: ExportPalette,
         visible: &ExportVisibleElements,
     ) -> anyhow::Result<()> {
+        let legend_layout = self.image_export_legend_layout();
         let encoder_groups =
             export_encoder_groups(layout, bounds, layout_y, &self.module_settings, visible);
 
@@ -1040,7 +994,7 @@ impl EntropyApp {
                             &self.layer_names,
                             &self.keycode_picker.macro_names,
                             &self.keycode_picker.tap_dance_names,
-                            self.app_settings.layout_image_export.key_legend_layout,
+                            legend_layout,
                         ),
                         true,
                         fallback_binding,
@@ -1055,7 +1009,7 @@ impl EntropyApp {
                         &self.layer_names,
                         &self.keycode_picker.macro_names,
                         &self.keycode_picker.tap_dance_names,
-                        self.app_settings.layout_image_export.key_legend_layout,
+                        legend_layout,
                     ),
                     false,
                     binding,
@@ -1065,7 +1019,7 @@ impl EntropyApp {
                 let label = number_row_shifted_label(
                     label,
                     self.app_settings.show_shifted_number_symbols,
-                    self.app_settings.layout_image_export.key_legend_layout,
+                    legend_layout,
                     label_binding,
                 );
                 write_key_label_svg(
@@ -1175,6 +1129,7 @@ impl EntropyApp {
         palette: ExportPalette,
         visible: &ExportVisibleElements,
     ) {
+        let legend_layout = self.image_export_legend_layout();
         let encoder_groups =
             export_encoder_groups(layout, bounds, layout_y, &self.module_settings, visible);
 
@@ -1226,7 +1181,7 @@ impl EntropyApp {
                             &self.layer_names,
                             &self.keycode_picker.macro_names,
                             &self.keycode_picker.tap_dance_names,
-                            self.app_settings.layout_image_export.key_legend_layout,
+                            legend_layout,
                         ),
                         true,
                         fallback_binding,
@@ -1241,7 +1196,7 @@ impl EntropyApp {
                         &self.layer_names,
                         &self.keycode_picker.macro_names,
                         &self.keycode_picker.tap_dance_names,
-                        self.app_settings.layout_image_export.key_legend_layout,
+                        legend_layout,
                     ),
                     false,
                     binding,
@@ -1251,7 +1206,7 @@ impl EntropyApp {
                 let label = number_row_shifted_label(
                     label,
                     self.app_settings.show_shifted_number_symbols,
-                    self.app_settings.layout_image_export.key_legend_layout,
+                    legend_layout,
                     label_binding,
                 );
                 draw_key_label_export(
@@ -1566,7 +1521,7 @@ fn export_encoder_press_label(
             &app.layer_names,
             &app.keycode_picker.macro_names,
             &app.keycode_picker.tap_dance_names,
-            app.app_settings.layout_image_export.key_legend_layout,
+            app.image_export_legend_layout(),
         )
         .replace('\n', " "),
         dimmed,
@@ -1645,7 +1600,7 @@ fn draw_encoder_export(
             &app.layer_names,
             &app.keycode_picker.macro_names,
             &app.keycode_picker.tap_dance_names,
-            app.app_settings.layout_image_export.key_legend_layout,
+            app.image_export_legend_layout(),
         )
         .replace('\n', " ")
     };
@@ -1819,7 +1774,7 @@ fn write_encoder_svg(
             &app.layer_names,
             &app.keycode_picker.macro_names,
             &app.keycode_picker.tap_dance_names,
-            app.app_settings.layout_image_export.key_legend_layout,
+            app.image_export_legend_layout(),
         )
         .replace('\n', " ")
     };

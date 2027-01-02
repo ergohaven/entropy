@@ -1666,17 +1666,17 @@ impl KeycodePicker {
     }
 
     fn portable_macro_supported(&self, snapshot: &MacroSnapshot) -> bool {
-        // Do not reinterpret a source layer index on another keyboard, or
-        // copy opaque/malformed bytes from the old editor into a new owner.
+        // Do not reinterpret source-local layers or QMK descriptor slots on
+        // another keyboard, or copy opaque bytes from the old editor.
+        let qmk_slots = self.action_capabilities().uses_qmk_ruen_macro_slots();
         if snapshot.bytecode.contains(&0)
             || snapshot.actions.iter().any(|action| match action {
                 MacroAction::Text(text) => !text
                     .bytes()
                     .all(|b| matches!(b, b' '..=b'~' | b'\n' | b'\t')),
                 MacroAction::Tap(code) | MacroAction::Down(code) | MacroAction::Up(code) => {
-                    crate::action_support::LAYER_OPERATIONS.iter().any(|op| {
-                        (op.tap_macro || op.held_macro) && (*code & !0x1F) == op.base
-                    })
+                    crate::action_support::macro_keycode_has_layer_index(*code)
+                        || (qmk_slots && (0x7E00..=0x7EFF).contains(code))
                 }
                 MacroAction::Raw(_) => true,
                 MacroAction::Delay(_) => false,
@@ -2080,6 +2080,7 @@ mod tests {
     fn native_universal_macro_choices_select_and_round_trip_from_shared_search() {
         let ctx = egui::Context::default();
         let mut picker = shared_macro_picker(MacroAction::Tap(4), true);
+        picker.action_firmware = crate::action_support::FirmwareFamily::Rmk;
         picker.supports_universal_macros = true;
         picker.supports_universal_symbols = true;
         picker.supports_universal_russian_letters = true;
@@ -2100,6 +2101,7 @@ mod tests {
         for action in [MacroAction::Down(4), MacroAction::Up(4)] {
             let ctx = egui::Context::default();
             let mut picker = shared_macro_picker(action.clone(), true);
+            picker.action_firmware = crate::action_support::FirmwareFamily::Rmk;
             picker.supports_universal_macros = true;
             picker.supports_universal_symbols = true;
             let before = picker.macro_snapshot(0);
@@ -2121,6 +2123,7 @@ mod tests {
     #[test]
     fn native_universal_macro_choices_require_firmware_capability() {
         let mut picker = KeycodePicker {
+            action_firmware: crate::action_support::FirmwareFamily::Rmk,
             supports_universal_symbols: true,
             supports_macro: true,
             supports_macro_ext_keycodes: true,
@@ -2145,6 +2148,7 @@ mod tests {
     fn numero_is_not_a_supported_macro_choice_even_with_keymap_capability() {
         for numero in [false, true] {
             let mut picker = KeycodePicker {
+                action_firmware: crate::action_support::FirmwareFamily::Rmk,
                 supports_universal_numero: numero,
                 supports_universal_macros: true,
                 supports_universal_symbols: true,
@@ -2395,6 +2399,45 @@ mod tests {
     }
 
     #[test]
+    fn shared_macro_lm_builder_writes_down_and_up_without_admitting_tap() {
+        use crate::action_support::FirmwareFamily;
+
+        for firmware in [FirmwareFamily::Qmk, FirmwareFamily::Rmk, FirmwareFamily::Rynk] {
+            for (original, opcode) in [
+                (MacroAction::Tap(4), 5),
+                (MacroAction::Down(4), 6),
+                (MacroAction::Up(4), 7),
+            ] {
+                let mut picker = shared_macro_picker(original, true);
+                picker.action_firmware = firmware;
+                picker.rynk_board = firmware == FirmwareFamily::Rynk;
+                let before = picker.macro_snapshot(0);
+                let base = 0x5003;
+                let choice = PickerAction::PickLayer(base);
+                let expected = opcode != 5;
+                assert_eq!(picker.picker_action_in_context(choice).is_some(), expected);
+                assert_eq!(
+                    picker.tab_rows(KeycodeTab::Modifiers).iter().any(|row| row.action == choice),
+                    expected,
+                );
+                assert_eq!(picker.macro_snapshot(0), before);
+                if expected {
+                    picker.perform_picker_action(choice);
+                    assert_eq!(picker.picker_phase(), Some(PickerPhase::Layer { base }));
+                    assert!(!picker.assign_picker_binding(0x5043u16.into())); // only layers 0 and 1
+                    assert!(picker.assign_picker_binding(0x5023u16.into()));
+                    assert_eq!(picker.macro_texts[0], [1, opcode, 0x23, 0x50]);
+                    assert!(!picker.portable_macro_supported(&picker.macro_snapshot(0)));
+                } else {
+                    assert!(!picker.assign_picker_binding(0x5023u16.into()));
+                    assert_eq!(picker.macro_snapshot(0), before);
+                    assert!(!picker.macros_dirty);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn firmware_custom_macro_keys_are_denied_but_existing_bytes_round_trip() {
         for (action, opcode) in [
             (MacroAction::Tap(4), 5), (MacroAction::Down(4), 6), (MacroAction::Up(4), 7),
@@ -2538,12 +2581,8 @@ mod tests {
     #[test]
     fn macro_modifier_picker_physical_key_rejects_nested_modifiers_and_accepts_first_base() {
         let ctx = egui::Context::default();
-        let mut picker = KeycodePicker {
-            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::ModifierKey { base: 0x0F00 }, suspended: None }),
-            macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-            macro_texts: vec![vec![1, 1, 0x04]],
-            ..Default::default()
-        };
+        let mut picker = shared_macro_picker(MacroAction::Tap(0x04), true);
+        assert!(picker.begin_picker_phase(PickerPhase::ModifierKey { base: 0x0F00 }));
         let key = |key, modifiers| egui::Event::Key {
             key,
             physical_key: Some(key),
@@ -2577,15 +2616,17 @@ mod tests {
     #[test]
     fn macro_modifier_picker_secondary_click_selects_right_modifier() {
         let ctx = egui::Context::default();
-        let mut picker = KeycodePicker {
-            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::Action, suspended: None }),
-            language: crate::i18n::Language::English,
-            macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-            ..Default::default()
-        };
+        let mut picker = shared_macro_picker(MacroAction::Tap(0x04), true);
+        let row = shared_picker_search(&mut picker, &picker_mod_key_label(0x0100))
+            .into_iter()
+            .find(|row| row.action == PickerAction::PickModKey(0x0100))
+            .expect("Ctrl+Key constructor in shared search");
+        assert_eq!(row.secondary, Some(PickerAction::PickModKey(0x1100)));
+        let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
         let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
         let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-        let pos = macro_picker_text_position(&output, "Ctrl").expect("Ctrl modifier choice");
+        let pos = macro_picker_button_position(&output, &row.accessible_name())
+            .expect("Ctrl+Key on screen");
         macro_picker_click_button(&mut picker, &ctx, pos, egui::PointerButton::Secondary);
         assert_eq!(picker.modifier_key_base(), Some(0x1100));
         let _ = macro_picker_frame(
@@ -2608,40 +2649,43 @@ mod tests {
     }
 
     #[test]
-    fn macro_modifier_picker_cancel_button_preserves_action_and_keeps_picker_open() {
+    fn macro_modifier_picker_escape_keeps_child_open_and_preserves_suspended_parent() {
         let ctx = egui::Context::default();
-        let mut picker = KeycodePicker {
-            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::ModifierKey { base: 0x0F00 }, suspended: None }),
-            language: crate::i18n::Language::English,
-            macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-            macro_texts: vec![vec![1, 1, 0x04]],
-            ..Default::default()
-        };
+        let mut picker = shared_macro_picker(MacroAction::Tap(0x04), true);
+        picker.open_full_key_picker(KeycodeTab::Macro);
+        picker.open_macro_step_picker(0, 0);
+        assert!(picker.begin_picker_phase(PickerPhase::ModifierKey { base: 0x0F00 }));
         let _ = macro_picker_frame(&mut picker, &ctx, vec![]);
-        let output = macro_picker_frame(&mut picker, &ctx, vec![]);
-        let pos = macro_picker_text_position(&output, "✕ Cancel").expect("Cancel button");
-        macro_picker_click(&mut picker, &ctx, pos);
+        let escape = |pressed| egui::Event::Key {
+            key: Key::Escape,
+            physical_key: Some(Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = macro_picker_frame(&mut picker, &ctx, vec![escape(true)]);
         assert!(picker.modifier_key_base().is_none());
         assert_eq!(picker.macro_step_destination(), Some((0, 0)));
+        let _ = macro_picker_frame(&mut picker, &ctx, vec![escape(false)]);
+        let _ = macro_picker_frame(&mut picker, &ctx, vec![escape(true)]);
+        assert!(picker.is_open());
+        assert_eq!(picker.selected_tab, KeycodeTab::Macro);
+        assert!(picker.macro_step_destination().is_none());
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x04)]);
         assert_eq!(picker.macro_texts[0], [1, 1, 0x04]);
         assert!(!picker.macros_dirty);
+        assert!(picker.macro_undo_stack.is_empty());
         assert!(picker.result.is_none());
     }
 
     #[test]
     fn macro_modifier_picker_rejects_extended_values_without_firmware_support() {
-        let mut picker = KeycodePicker {
-            session: Some(PickerSession { destination: PickerDestination::MacroStep { slot: 0, action: 0 }, phase: PickerPhase::Action, suspended: None }),
-            supports_macro_ext_keycodes: false,
-            macro_actions: vec![vec![MacroAction::Tap(0x04)]],
-            ..Default::default()
-        };
-        picker.assign_picker_binding((0x0F6B).into());
+        let mut picker = shared_macro_picker(MacroAction::Tap(0x04), false);
+        assert!(!picker.assign_picker_binding(0x0F6B.into()));
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x04)]);
         assert_eq!(picker.macro_step_destination(), Some((0, 0)));
         assert!(!picker.macros_dirty);
-        picker.assign_picker_binding((0x006B).into());
+        assert!(picker.assign_picker_binding(0x006B.into()));
         assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x006B)]);
         assert_eq!(picker.macro_texts[0], [1, 1, 0x6B]);
     }
@@ -3294,8 +3338,10 @@ mod tests {
         ] {
             for width in [600.0, 1100.0] {
                 let ctx = egui::Context::default();
+                setup_picker_test_fonts(&ctx);
                 let mut picker = KeycodePicker {
                     language,
+                    macro_count: 1,
                     ..Default::default()
                 };
                 let mut render = || {
@@ -3346,6 +3392,7 @@ mod tests {
     fn explicit_slot_pick_assigns_macro_without_marking_contents_dirty() {
         let mut picker = KeycodePicker {
             session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::Action, suspended: None }),
+            supports_macro: true,
             macro_count: 8,
             ..Default::default()
         };
@@ -3593,9 +3640,11 @@ mod tests {
     #[test]
     fn macro_editor_warns_about_text_read_from_keyboard_without_rewriting_it() {
         let ctx = egui::Context::default();
+        setup_picker_test_fonts(&ctx);
         let text = "Привет — мир".to_owned();
         let mut picker = KeycodePicker {
             language: crate::i18n::Language::English,
+            macro_count: 1,
             macro_actions: vec![vec![MacroAction::Text(text.clone())]],
             macro_texts: vec![text.as_bytes().to_vec()],
             ..Default::default()
@@ -3615,23 +3664,15 @@ mod tests {
         assert!(!picker.macros_dirty);
     }
 
-    #[test]
-    fn macro_text_paste_replaces_typography_and_says_how_many_characters() {
-        let ctx = egui::Context::default();
-        let mut picker = KeycodePicker {
-            language: crate::i18n::Language::English,
-            macro_actions: vec![vec![MacroAction::Text(String::new())]],
-            ..Default::default()
-        };
-        let _ = macro_settings_frame(&mut picker, &ctx, vec![]);
-        let output = macro_settings_frame(&mut picker, &ctx, vec![]);
-        // The Text field ends right before the step's remove button.
-        let remove = macro_picker_text_position(&output, "×").expect("remove button");
-        let field = egui::pos2(remove.x - 100.0, remove.y);
+    fn open_empty_macro_text_preview(picker: &mut KeycodePicker, ctx: &egui::Context) {
+        let _ = macro_settings_frame(picker, ctx, vec![]);
+        let output = macro_settings_frame(picker, ctx, vec![]);
+        let hint = crate::i18n::tr_catalog(picker.language, "macro_editor.type_text_here");
+        let field = macro_picker_text_position(&output, hint).expect("empty Text preview");
         for pressed in [true, false] {
             let _ = macro_settings_frame(
-                &mut picker,
-                &ctx,
+                picker,
+                ctx,
                 vec![
                     egui::Event::PointerMoved(field),
                     egui::Event::PointerButton {
@@ -3643,6 +3684,23 @@ mod tests {
                 ],
             );
         }
+        let _ = macro_settings_frame(picker, ctx, vec![]);
+        let editor = picker.macro_text_editor.as_ref().expect("Text editor modal");
+        assert_eq!((editor.slot, editor.action), (0, 0));
+        assert!(ctx.memory(|memory| memory.has_focus(editor.text_id())));
+        assert!(!picker.macros_dirty);
+    }
+
+    #[test]
+    fn macro_text_paste_replaces_typography_and_says_how_many_characters() {
+        let ctx = egui::Context::default();
+        let mut picker = KeycodePicker {
+            language: crate::i18n::Language::English,
+            macro_count: 1,
+            macro_actions: vec![vec![MacroAction::Text(String::new())]],
+            ..Default::default()
+        };
+        open_empty_macro_text_preview(&mut picker, &ctx);
 
         let _ = macro_settings_frame(&mut picker, &ctx, vec![egui::Event::Paste("«Go»…".into())]);
         assert_eq!(
@@ -3673,29 +3731,11 @@ mod tests {
         let ctx = egui::Context::default();
         let mut picker = KeycodePicker {
             language: crate::i18n::Language::English,
+            macro_count: 1,
             macro_actions: vec![vec![MacroAction::Text(String::new())]],
             ..Default::default()
         };
-        let _ = macro_settings_frame(&mut picker, &ctx, vec![]);
-        let output = macro_settings_frame(&mut picker, &ctx, vec![]);
-        // The Text field ends right before the step's remove button.
-        let remove = macro_picker_text_position(&output, "×").expect("remove button");
-        let field = egui::pos2(remove.x - 100.0, remove.y);
-        for pressed in [true, false] {
-            let _ = macro_settings_frame(
-                &mut picker,
-                &ctx,
-                vec![
-                    egui::Event::PointerMoved(field),
-                    egui::Event::PointerButton {
-                        pos: field,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
+        open_empty_macro_text_preview(&mut picker, &ctx);
 
         let text = format!("{}«Go»…", "a".repeat(512));
         let _ = macro_settings_frame(&mut picker, &ctx, vec![egui::Event::Paste(text)]);
@@ -3723,5 +3763,105 @@ mod tests {
             "Typographic characters replaced with ASCII: 3"
         )
         .is_some());
+    }
+    #[test]
+    fn qmk_vial_macro_uses_the_advertised_universal_symbol_slot() {
+        use crate::action_support::FirmwareFamily;
+        let mut picker = KeycodePicker {
+            action_firmware: FirmwareFamily::Qmk,
+            supports_macro: true,
+            supports_macro_ext_keycodes: true,
+            macro_count: 1,
+            macro_actions: vec![Vec::new()],
+            custom_keycodes: vec![
+                ("LG_COMMA".into(), "Universal\n,".into(), "Send comma".into(), 0x7E21),
+                ("LG_UNDS".into(), "Universal\n_".into(), "Send underscore".into(), 0x7E7A),
+                ("LG_OTHER".into(), "Universal\n,".into(), "Unverified action".into(), 0x7E22),
+                ("LG_RU_YO".into(), "Universal\nё".into(), "Type ё".into(), 0x7E82),
+            ],
+            ..Default::default()
+        };
+        picker.open_macro_append_picker(0, MacroKeyPickKind::Tap);
+        let wanted = PickerAction::Assign(0x7E21.into());
+        assert!(picker.tab_rows(KeycodeTab::UniversalSymbols).iter().any(|row| row.action == wanted),
+            "QMK's advertised direct comma must appear under Universal Symbols");
+        assert!(shared_picker_search(&mut picker, "LG_COMMA").iter().any(|row| row.action == wanted));
+        assert!(picker.picker_value_supported(0x7E82)); // QMK's slot, not the RMK alias for Set English.
+        assert!(picker.picker_binding_in_context(crate::universal_symbols::binding(0x82)).is_none());
+        assert!(!picker.picker_value_supported(0x7E22));
+        assert!(!picker.picker_value_supported(0x7E7A));
+        picker.supports_macro_ext_keycodes = false;
+        assert!(!picker.picker_value_supported(0x7E21));
+        picker.supports_macro_ext_keycodes = true;
+        assert!(picker.assign_picker_binding(0x7E21.into()));
+        assert_eq!(picker.macro_actions[0], [MacroAction::Tap(0x7E21)]);
+        let wire = [SS_QMK_PREFIX, VIAL_MACRO_EXT_TAP, 0x21, 0x7E];
+        assert_eq!(picker.macro_texts[0], wire);
+        assert_eq!(decode_macro_actions(&wire), picker.macro_actions[0]);
+        assert!(crate::app::action_admission::check_macro_action_assignments(&picker, &wire, None).is_ok());
+        assert!(!picker.portable_macro_supported(&picker.macro_snapshot(0)));
+        picker.open_macro_append_picker(0, MacroKeyPickKind::Down);
+        assert!(!picker.picker_value_supported(0x7E21));
+    }
+
+    #[test]
+    fn legacy_qmk_ruen_macro_choices_use_confirmed_vial_contract_without_qmaf() {
+        use crate::action_support::FirmwareFamily;
+        use crate::firmware_action_evidence::FirmwareActionEvidence;
+
+        // Reduced projection of the shipped 4.2.0 K:03 v3/v4 definition.
+        let definition = serde_json::json!({
+            "settings": [{"name": "RuEn", "fields": [{"qsid": 100, "type": "select",
+                "title": "RuEn Toggle Mode", "variants": ["Default", "M0", "M1M2"]}]}],
+            "customKeycodes": [
+                {"name": "LG_SET_M0"}, {"name": "LG_SET_M1M2"}, {"name": "LG_SET_DFLT"},
+                {"name": "LG_COMMA"}, {"name": "LG_LBR"}
+            ]
+        });
+        let mut picker = KeycodePicker {
+            action_firmware: FirmwareFamily::Unknown,
+            supports_macro: true,
+            supports_macro_ext_keycodes: true,
+            macro_count: 1,
+            macro_actions: vec![Vec::new()],
+            custom_keycodes: vec![
+                ("LG_COMMA".into(), "Universal\n,".into(), "Send ,".into(), 0x7E10),
+                ("LG_LBR".into(), "Universal\n[".into(), "Send [".into(), 0x7E16),
+            ],
+            ..Default::default()
+        };
+        let legacy = FirmwareActionEvidence::from_vial_dynamic_entries(&[0; 32]);
+        let live_qsids = [100, 101, 102];
+        picker.open_macro_append_picker(0, MacroKeyPickKind::Tap);
+        let comma = PickerAction::Assign(0x7E10.into());
+        assert!(shared_picker_search(&mut picker, "LG_COMMA").iter().all(|row| row.action != comma));
+        picker.action_evidence = legacy.with_legacy_ruen_macro_slots(6, &definition, &[100, 101]);
+        assert!(!picker.picker_value_supported(0x7E10));
+        let mut wrong = definition.clone();
+        wrong["settings"][0]["fields"][0]["variants"][1] = "Other".into();
+        assert!(!legacy.with_legacy_ruen_macro_slots(6, &wrong, &live_qsids).reports_legacy_ruen_macro_slots());
+        assert!(!legacy.with_legacy_ruen_macro_slots(5, &definition, &live_qsids).reports_legacy_ruen_macro_slots());
+
+        picker.action_evidence = legacy.with_legacy_ruen_macro_slots(6, &definition, &live_qsids);
+        assert!(!picker.action_evidence.reports_qmk());
+        assert_eq!(picker.action_evidence.optional_action(crate::firmware_action_evidence::QmkOptionalAction::GraveEscape), None);
+        assert_eq!(picker.action_capabilities().firmware, FirmwareFamily::Unknown);
+        assert!(picker.tab_rows(KeycodeTab::UniversalSymbols).iter().any(|row| row.action == comma));
+        assert!(shared_picker_search(&mut picker, "LG_COMMA").iter().any(|row| row.action == comma));
+        assert!(!picker.picker_value_supported(0x7E16)); // Can switch layout via another macro.
+        assert!(picker.assign_picker_binding(0x7E10.into()));
+        let wire = [SS_QMK_PREFIX, VIAL_MACRO_EXT_TAP, 0x10, 0x7E];
+        assert_eq!(picker.macro_texts[0], wire);
+        assert_eq!(decode_macro_actions(&wire), [MacroAction::Tap(0x7E10)]);
+        assert!(crate::app::action_admission::check_macro_action_assignments(&picker, &wire, None).is_ok());
+        assert!(!picker.portable_macro_supported(&picker.macro_snapshot(0)));
+        picker.open_macro_append_picker(0, MacroKeyPickKind::Down);
+        assert!(!picker.picker_value_supported(0x7E10));
+        picker.open_macro_append_picker(0, MacroKeyPickKind::Tap);
+        picker.action_firmware = FirmwareFamily::Rmk;
+        assert!(!picker.picker_value_supported(0x7E10));
+        picker.action_firmware = FirmwareFamily::Unknown;
+        picker.action_evidence = legacy;
+        assert!(shared_picker_search(&mut picker, "LG_COMMA").iter().all(|row| row.action != comma));
     }
 }

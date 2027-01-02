@@ -283,6 +283,16 @@ pub(crate) fn qmk_user_id(name: &str) -> Option<u8> {
         .map(|entry| entry.user_id)
 }
 
+/// Ergohaven QMK actions that emit a key without changing the layout. The
+/// other symbols can call a layout-switch macro from inside macro playback;
+/// that is unsupported by some firmware and can recurse in a switch slot.
+pub(crate) fn qmk_direct_macro_symbol_id(name: &str) -> Option<u8> {
+    let id = qmk_user_id(name)?;
+    (matches!(name, "LG_DOT" | "LG_COMMA" | "LG_SCLN" | "LG_COLON" | "LG_DQUO" | "LG_QUES" | "LG_SLASH" | "LG_PERC")
+        || RUSSIAN_LETTERS.iter().any(|letter| letter.user_id == id))
+        .then_some(id)
+}
+
 /// Presentation only: the binding still uses its original QMK descriptor slot.
 pub(crate) struct QmkPresentation {
     pub(crate) label: String,

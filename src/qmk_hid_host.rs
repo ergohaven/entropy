@@ -869,8 +869,15 @@ fn command_exists(program: &str) -> bool {
 struct BridgeTransportControl {
     stop: AtomicBool,
     retirement: std::sync::Mutex<Option<crate::hid::HidRetirement>>,
-    selected_handoff: std::sync::Mutex<Option<(crate::hid::HidDevice, bool)>>,
+    selected_handoff: std::sync::Mutex<Option<SelectedHostHandoff>>,
+    layout_sync: AtomicBool,
     wake: Arc<BridgeWake>,
+}
+
+struct SelectedHostHandoff {
+    hid: crate::hid::HidDevice,
+    extended: bool,
+    layout_supported: bool,
 }
 
 impl BridgeTransportControl {
@@ -878,6 +885,7 @@ impl BridgeTransportControl {
         &self,
         hid: crate::hid::HidDevice,
         extended: bool,
+        layout_supported: bool,
     ) -> Result<(), crate::hid::HidDevice> {
         if self.stop.load(Ordering::Acquire) {
             return Err(hid);
@@ -889,12 +897,12 @@ impl BridgeTransportControl {
         if self.stop.load(Ordering::Acquire) || handoff.is_some() {
             return Err(hid);
         }
-        *handoff = Some((hid, extended));
+        *handoff = Some(SelectedHostHandoff { hid, extended, layout_supported });
         self.wake.wake();
         Ok(())
     }
 
-    fn take_selected_handoff(&self) -> Option<(crate::hid::HidDevice, bool)> {
+    fn take_selected_handoff(&self) -> Option<SelectedHostHandoff> {
         self.selected_handoff
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -939,8 +947,36 @@ impl BridgeTransportControl {
     }
 }
 
-// Date settings and the BA/AF receiver ship together. Query the existing Vial
-// capability list, never BA/AF themselves (legacy firmware echoes those reports).
+// These four IDs are only advertised together by the Phenom split LCD renderer.
+// That firmware handles AA (time), AF (date) and BA (host heartbeat).
+const PHENOM_LCD_CLOCK_FIELDS: [(&str, u16, u16); 2] = [
+    ("Phenom left display", 450, 460),
+    ("Phenom right display", 455, 461),
+];
+
+fn supports_phenom_lcd_clock_ids(settings: &[u16]) -> bool {
+    PHENOM_LCD_CLOCK_FIELDS.iter()
+        .all(|(_, mode, date)| settings.contains(mode) && settings.contains(date))
+}
+
+pub(crate) fn supports_phenom_lcd_clock(definition: &serde_json::Value, settings: &[u16]) -> bool {
+    supports_phenom_lcd_clock_ids(settings)
+        && definition.get("settings").and_then(serde_json::Value::as_array).is_some_and(|tabs| {
+            PHENOM_LCD_CLOCK_FIELDS.iter().all(|(name, mode, date)| tabs.iter().any(|tab| {
+                tab.get("name").and_then(serde_json::Value::as_str) == Some(*name)
+                    && tab.get("fields").and_then(serde_json::Value::as_array).is_some_and(|fields| {
+                        [(*mode, "select", "Default mode"), (*date, "boolean", "Show date")]
+                            .iter().all(|(id, kind, title)| fields.iter().any(|field| {
+                                field.get("qsid").and_then(serde_json::Value::as_u64) == Some(u64::from(*id))
+                                    && field.get("type").and_then(serde_json::Value::as_str) == Some(*kind)
+                                    && field.get("title").and_then(serde_json::Value::as_str) == Some(*title)
+                            }))
+                    })
+            }))
+        })
+}
+
+// Probe advertised setting IDs instead of BA/AF themselves (legacy firmware echoes them).
 pub(crate) fn supports_extended_host_protocol(settings: &[u16]) -> bool {
     crate::app::DATE_QSIDS[..10]
         .iter()
@@ -988,23 +1024,31 @@ pub(crate) fn supports_legacy_lcd_clock(
 pub(crate) enum HostProtocol {
     // The selected connection already queried capabilities through its HID owner.
     Selected(bool),
-    // Automatic bridges must discover through their own, otherwise unused owner.
+    // Fixed mode; discover only the clock wire protocol.
     Discover,
+    // Discover live features on each dedicated owner.
+    Background,
 }
 
 impl HostProtocol {
+    #[cfg(test)]
     fn extended(self, device: &HostDataHid) -> bool {
+        self.extended_for(device, false)
+    }
+
+    fn extended_for(self, device: &HostDataHid, phenom: bool) -> bool {
         match (self, device) {
             // Permission belongs to the selected physical handle, not its path.
             (Self::Selected(supported), HostDataHid::Shared(_)) => supported,
             (Self::Selected(_), HostDataHid::Dedicated(_)) => false,
-            (Self::Discover, HostDataHid::Dedicated(hid)) => {
+            (Self::Discover | Self::Background, HostDataHid::Dedicated(hid)) => {
                 #[cfg(target_os = "macos")]
                 let _lock = hid.macos_hid_operation_lock();
                 hid.query_qmk_settings()
-                    .is_ok_and(|settings| supports_extended_host_protocol(&settings))
+                    .is_ok_and(|settings| supports_extended_host_protocol(&settings)
+                        || (phenom && supports_phenom_lcd_clock_ids(&settings)))
             }
-            (Self::Discover, HostDataHid::Shared(_)) => false,
+            (Self::Discover | Self::Background, HostDataHid::Shared(_)) => false,
         }
     }
 
@@ -1273,6 +1317,41 @@ mod resident_export_capability_tests;
 mod resident_catalog;
 #[cfg(test)]
 mod resident_stack_tests;
+
+#[cfg(test)]
+pub(crate) fn test_script_host_definition(
+    recorder: &crate::hid::TestHidRecorder,
+    features: &[&str],
+    extended: bool,
+) {
+    let json = serde_json::json!({
+        "name": "Host data fixture", "matrix": {"rows": 1, "cols": 1},
+        "entropy": {"liveFeatures": features}, "layouts": {"keymap": [["0,0"]]}
+    });
+    let mut definition = Vec::new();
+    lzma_rs::xz_compress(&mut std::io::Cursor::new(json.to_string()), &mut definition).unwrap();
+    recorder.respond_by(move |request| {
+        let mut reply = [0; 32];
+        match request[..2] {
+            [0xfe, 0x01] => reply[..4].copy_from_slice(&(definition.len() as u32).to_le_bytes()),
+            [0xfe, 0x02] => {
+                let offset = u32::from_le_bytes(request[2..6].try_into().unwrap()) as usize * 32;
+                let chunk = &definition[offset..definition.len().min(offset + 32)];
+                reply[..chunk.len()].copy_from_slice(chunk);
+            }
+            [0xfe, 0x09] => {
+                reply.fill(0xff);
+                if extended {
+                    for (slot, qsid) in crate::app::DATE_QSIDS[..10].iter().enumerate() {
+                        reply[slot * 2..slot * 2 + 2].copy_from_slice(&qsid.to_le_bytes());
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some(Ok(reply))
+    });
+}
 
 pub(crate) mod rynk_bridge;
 pub(crate) use rynk_bridge::{RynkHostBridge, RynkHostOpen};
@@ -1870,6 +1949,12 @@ impl QmkHidHostBridge {
         self.mode
     }
 
+    pub(crate) fn set_background_layout_sync(&self, enabled: bool) {
+        if self.control.layout_sync.swap(enabled, Ordering::AcqRel) != enabled {
+            self.control.wake.wake();
+        }
+    }
+
     pub fn uses_shared_output(&self) -> bool {
         self.shared_output.is_some()
     }
@@ -1891,16 +1976,17 @@ impl QmkHidHostBridge {
     pub(crate) fn adopt_selected_hid(
         &mut self,
         hid: crate::hid::HidDevice,
+        layout_supported: bool,
     ) -> Result<(), crate::hid::HidDevice> {
         let extended = matches!(self.protocol, HostProtocol::Selected(true));
         if self.shared_output.is_none() {
             return Err(hid);
         }
-        self.control.handoff_selected(hid, extended)?;
+        self.control.handoff_selected(hid, extended, layout_supported)?;
         self.shared_output = None;
         // The transferred handle keeps its selected capability below. Any
         // later reopen must discover capabilities from the replacement owner.
-        self.protocol = HostProtocol::Discover;
+        self.protocol = HostProtocol::Background;
         Ok(())
     }
 
@@ -1987,7 +2073,7 @@ impl ApplicationLayoutEventPoll {
 
 fn run_bridge(
     target: crate::device::Device,
-    mode: HostDataMode,
+    mut available_mode: HostDataMode,
     mut shared_output: Option<crate::hid::SharedHidOutput>,
     control: Arc<BridgeTransportControl>,
     layout_snapshot: Arc<AtomicU8>,
@@ -2018,7 +2104,7 @@ fn run_bridge(
     let mut last_media_poll = Instant::now() - Duration::from_secs(60);
     let mut last_media_full_send = Instant::now() - Duration::from_secs(60);
     let mut last_layout_full_send = Instant::now();
-    let mut last_application_layout = None;
+    let mut last_application_layout: Option<crate::application_layouts::ApplicationLayoutSnapshot> = None;
     let mut last_application_layout_resend_generation =
         application_layout_resend_generation.load(Ordering::SeqCst);
     let mut application_layout_transmission = ApplicationLayoutTransmission::default();
@@ -2033,12 +2119,13 @@ fn run_bridge(
     let mut event_generation = None;
     let mut last_event_poll = Instant::now() - Duration::from_secs(60);
     let mut desktop_subscription = None;
+    let mut layout_was_enabled = false;
     let mut consecutive_write_failures = 0u8;
     let mut first_write_failure_at: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
         let mut application_probe_failed = false;
-        if let Some((hid, selected_extended)) = control.take_selected_handoff() {
+        if let Some(SelectedHostHandoff { hid, extended, layout_supported }) = control.take_selected_handoff() {
             application_layout_snapshot.lock().unwrap_or_else(|e| e.into_inner()).resident_export_capability = None;
             compact_capability = None;
             capability_probe = resident100::CapabilityProbe::default();
@@ -2069,8 +2156,10 @@ fn run_bridge(
             device = Some(HostDataHid::Dedicated(hid));
             first_write_failure_at = None;
             consecutive_write_failures = 0;
-            extended_protocol = mode.time && selected_extended;
-            protocol = HostProtocol::Discover;
+            extended_protocol = available_mode.time && extended;
+            available_mode.layout = layout_supported;
+            protocol = HostProtocol::Background;
+            desktop_subscription = None;
             last_time = None;
             last_volume = None;
             last_layout = None;
@@ -2097,6 +2186,14 @@ fn run_bridge(
             // Revoke before opening/discovering any replacement physical owner.
             if shared_output.is_none() {
                 application_layout_snapshot.lock().unwrap_or_else(|e| e.into_inner()).revoke();
+            }
+            #[cfg(target_os = "linux")]
+            if protocol == HostProtocol::Background && target.uses_bluez_gatt_transport()
+                && !crate::linux_ble::host_data_endpoint_connected(&target)
+            {
+                desktop_subscription = None;
+                control.wake.wait(Duration::from_secs(2));
+                continue;
             }
             device = open_hid(&target, shared_output.as_ref())
                 .and_then(|device| {
@@ -2154,7 +2251,16 @@ fn run_bridge(
                         Ordering::Release,
                     );
                 }
-                extended_protocol = !application_probe_failed && mode.time && protocol.extended(dev);
+                match (protocol, dev) {
+                    (HostProtocol::Background, HostDataHid::Dedicated(hid)) if !application_probe_failed => {
+                        (available_mode, extended_protocol) = discover_background_mode(&target, hid, stop);
+                        desktop_subscription = None;
+                    }
+                    _ => {
+                        extended_protocol = !application_probe_failed && available_mode.time
+                            && protocol.extended_for(dev, target.is_ergohaven_phenom());
+                    }
+                }
                 reset_layout_sync_state(&mut last_layout, &mut last_layout_full_send);
                 last_application_layout = None;
                 log::info!(
@@ -2213,22 +2319,40 @@ fn run_bridge(
             continue;
         }
 
+        let mut mode = available_mode;
+        if protocol == HostProtocol::Background {
+            mode.layout &= control.layout_sync.load(Ordering::Acquire);
+        }
+        if mode.layout != layout_was_enabled {
+            layout_was_enabled = mode.layout;
+            reset_layout_sync_state(&mut last_layout, &mut last_layout_full_send);
+            layout_snapshot.store(u8::MAX, Ordering::Relaxed);
+            desktop_subscription = None;
+        }
         let mut write_failed = false;
         let mut write_attempted = false;
         let sm62 = target.is_ergohaven_sm62();
         let compact_usb = sm62 && target.bus_type.eq_ignore_ascii_case("usb")
             && !target.is_bluetooth_transport();
 
-        if application_layouts_enabled.load(Ordering::Acquire) {
+        let application = if application_layouts_enabled.load(Ordering::Acquire) {
+            let state = application_layout_snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            // Capability alone is not permission to change a never-bound
+            // board's overlay. A revoked grant may release only what this
+            // same owner has actually applied.
+            state.geometry.filter(|_| {
+                protocol != HostProtocol::Background || state.verified_key.is_some()
+                    || last_application_layout.as_ref().is_some_and(|snapshot| snapshot.active)
+            }).map(|geometry| (state.snapshot.clone(), state.snapshot_generation, geometry))
+        } else {
+            None
+        };
+        if let Some((application_layout, generation, geometry)) = application {
             let resend_generation = application_layout_resend_generation.load(Ordering::SeqCst);
             if resend_generation != last_application_layout_resend_generation {
                 last_application_layout = None;
                 last_application_layout_resend_generation = resend_generation;
             }
-            let (application_layout, generation) = {
-                let state = application_layout_snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                (state.snapshot.clone(), state.snapshot_generation)
-            };
             if capability_owner_generation != Some(generation) {
                 compact_capability = None;
                 resident_capability = false;
@@ -2237,8 +2361,6 @@ fn run_bridge(
                 last_application_layout = None;
             }
             let mut wire_layout = application_layout.clone();
-            let geometry = application_layout_snapshot.lock().unwrap_or_else(|e| e.into_inner()).geometry;
-            let Some(geometry) = geometry else { continue; };
             wire_layout.geometry = geometry;
             if !wire_layout.active {
                 for layer in &mut wire_layout.layers { layer.resize(geometry.controls(), crate::application_layouts::APPLICATION_LAYOUT_UNSET_KEYCODE); }
@@ -2341,7 +2463,7 @@ fn run_bridge(
                         }
                         last_application_layout_send = Instant::now();
                     },
-                    Ok(false) => continue,
+                    Ok(false) => last_application_layout = None,
                     Err(_) => write_failed = true,
                 }
             }
@@ -2432,7 +2554,9 @@ fn run_bridge(
             }
         }
 
-        if mode.layout && last_layout_poll.elapsed() >= LAYOUT_POLL_INTERVAL {
+        if mode.layout && (protocol != HostProtocol::Background || control.layout_sync.load(Ordering::Acquire))
+            && last_layout_poll.elapsed() >= LAYOUT_POLL_INTERVAL
+        {
             last_layout_poll = Instant::now();
             if let Some(layout) = snapshot.layout {
                 if stop.load(Ordering::Acquire) {
@@ -2575,7 +2699,10 @@ fn run_bridge(
 
     if send_shutdown.load(Ordering::Relaxed) {
         if let Some(device) = device.as_ref() {
-            if application_layouts_enabled.load(Ordering::Acquire) {
+            if application_layouts_enabled.load(Ordering::Acquire)
+                && (protocol != HostProtocol::Background
+                    || last_application_layout.as_ref().is_some_and(|snapshot| snapshot.active))
+            {
                 let mut packet =
                     crate::application_layouts::ApplicationLayoutSnapshot::deactivate_packet();
                 packet[1] = target.application_layout_protocol_version().unwrap_or(7);
@@ -2583,7 +2710,7 @@ fn run_bridge(
             }
             send_shutdown_payloads(
                 device,
-                mode,
+                available_mode,
                 extended_protocol,
                 supports_sm62_media_progress(&target),
             );
@@ -2604,6 +2731,48 @@ fn run_bridge(
         target.path,
         send_shutdown.load(Ordering::Relaxed)
     );
+}
+
+// Read the definition and the actual preset on this endpoint, not the editor's
+// layout or the union of possible presets. Keep the existing legacy display
+// defaults for hardware whose firmware predates live-feature metadata.
+fn discover_background_mode(
+    target: &crate::device::Device,
+    hid: &crate::hid::HidDevice,
+    stop: &AtomicBool,
+) -> (HostDataMode, bool) {
+    use crate::app::EntropyApp;
+    let legacy = EntropyApp::device_uses_automatic_display_host_data(target);
+    let read = || -> anyhow::Result<_> {
+        let size = hid.get_definition_size()?;
+        let definition = hid.get_layout_json_with_size_and_progress(size, |_, _| {
+            anyhow::ensure!(!stop.load(Ordering::Acquire), "Background HID owner retired");
+            Ok(())
+        })?;
+        let mut layout = crate::keyboard::KeyboardLayout::from_vial_json(&definition)?;
+        let (_, capability) = crate::app::current_qmk_settings(
+            &definition, || hid.query_qmk_settings(), || None,
+        );
+        capability.apply(&mut layout);
+        if !layout.live_features.layout {
+            layout.live_features.layout = hid.get_rmk_native_capabilities()
+                .is_ok_and(crate::rmk_native::supports_layout_sync);
+        }
+        let packed = (!layout.layout_options.is_empty()).then(|| hid.get_layout_options().ok()).flatten();
+        let mode = packed.map_or_else(
+            || EntropyApp::qmk_hid_host_metadata_mode(&layout),
+            |packed| EntropyApp::qmk_hid_host_mode_for(&layout, Some(packed)),
+        );
+        Ok((mode, layout.live_features.extended_host_protocol))
+    };
+    let (mut mode, extended) = read().unwrap_or_else(|error| {
+        log::debug!("Background Vial definition unavailable at {:?}: {error:#}", target.path);
+        (HostDataMode::default(), false)
+    });
+    mode.time |= legacy;
+    mode.volume |= legacy;
+    mode.media |= legacy;
+    (mode, extended && mode.time)
 }
 
 // Preview state belongs to this device bridge and is published only after
@@ -5628,7 +5797,7 @@ fn late_profile_publication_after_worker_reopen_is_refused() {
     );
     bridge.bind_selected_application_layout_device("vial-0000000000000042".into());
     // Exact-owner handoff retains the grant; subsequent transport loss must not.
-    assert!(bridge.adopt_selected_hid(selected_hid).is_ok());
+    assert!(bridge.adopt_selected_hid(selected_hid, false).is_ok());
     // Runtime validates the selected binding before the worker replaces its owner.
     assert!(bridge.has_selected_application_layout_binding());
     let validated_generation = bridge.application_layout_publication_generation().unwrap();

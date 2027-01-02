@@ -37,6 +37,7 @@ pub(crate) struct TourState {
 
 /// Stable flags in the app settings; independent of page order and firmware slots.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
 pub(crate) enum TutorialFeature {
     KeyOverride = 1,
     Combo = 2,
@@ -45,6 +46,7 @@ pub(crate) enum TutorialFeature {
     AltRepeat = 16,
     Autolayer = 32,
     TextExpander = 64,
+    AutoShift = 128,
 }
 
 #[derive(Clone, Copy)]
@@ -335,7 +337,7 @@ impl TutorialFeature {
         match self {
             Self::Macro => 3,
             Self::TapDance => 4,
-            Self::Autolayer | Self::TextExpander => 3,
+            Self::Autolayer | Self::TextExpander | Self::AutoShift => 3,
             _ => 2,
         }
     }
@@ -363,6 +365,9 @@ impl TutorialFeature {
             TutorialKey::new(0x0009, -0.5),
             TutorialKey::new(0x000D, 0.5),
         ];
+        const AUTO_SHIFT_SCOPE: &[TutorialKey] = &[A, TutorialKey::new(0x001E, 1.0)]; // A and 1
+                                                                                      // The example playback uses a 450 ms threshold, not the live setting.
+        const DEMO_HOLD: f32 = 0.45;
         match (self, step.min(self.scene_count() - 1)) {
             (KeyOverride, 0) => TutorialScene {
                 title: "feature_tutorial.key_override_title_1",
@@ -514,6 +519,36 @@ impl TutorialFeature {
                     (0.87, ";m▏"),
                     (1.19, ";ma▏"),
                     (1.59, "feature_tutorial.expander_excluded_example"),
+                ],
+            },
+            (AutoShift, 0) => TutorialScene {
+                title: "feature_tutorial.auto_shift_title_1",
+                body: "feature_tutorial.auto_shift_body_1",
+                keys: &[A],
+                presses: &[(0, 0.45, 0.61), (0, 1.15, 2.03)],
+                replacement: None,
+                outcomes: &[(0.61, "a"), (1.15 + DEMO_HOLD, "aA")],
+            },
+            (AutoShift, 1) => TutorialScene {
+                title: "feature_tutorial.auto_shift_title_2",
+                body: "feature_tutorial.auto_shift_body_2",
+                keys: AUTO_SHIFT_SCOPE,
+                presses: &[(0, 0.37, 1.04), (1, 1.31, 2.01)],
+                replacement: None,
+                outcomes: &[(0.37 + DEMO_HOLD, "A"), (1.31, "A1")],
+            },
+            (AutoShift, 2) => TutorialScene {
+                title: "feature_tutorial.auto_shift_title_3",
+                body: "feature_tutorial.auto_shift_body_3",
+                keys: &[A],
+                presses: &[(0, 0.40, 2.05)],
+                replacement: None,
+                outcomes: &[
+                    (0.40 + DEMO_HOLD, "A"),
+                    (1.39, "AA"),
+                    (1.59, "AAA"),
+                    (1.79, "AAAA"),
+                    (1.99, "AAAAA"),
                 ],
             },
             (AltRepeat, 0) => TutorialScene {

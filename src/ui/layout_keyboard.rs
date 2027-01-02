@@ -147,18 +147,23 @@ mod layout_action_description_tests;
 
 // A Combo member is a trigger action, not the label of that action or the
 // output of the Combo. Empty/transparent bindings never identify a member.
-fn layout_combo_trigger_matches(binding: crate::keyboard::KeyBinding, trigger: u16) -> bool {
+pub(super) fn layout_combo_trigger_matches(binding: crate::keyboard::KeyBinding, trigger: crate::keyboard::KeyBinding) -> bool {
     use crate::keyboard::KeyBinding;
-    if trigger <= 1 {
+    let inert = |value: KeyBinding| value.is_no() || matches!(value, KeyBinding::Vial(1) | KeyBinding::Rynk(rmk_types_rynk::action::KeyAction::Transparent));
+    if inert(binding) || inert(trigger) {
         return false;
     }
-    match binding {
-        KeyBinding::Vial(value) => value == trigger,
-        KeyBinding::Rynk(action) => crate::rynk::keycode::vial_keycode_action(trigger) == Some(action),
-        KeyBinding::Rmk(action) => layout_vial_native_combo_trigger_matches(action, trigger),
-        KeyBinding::VialTapHold { tap, hold, .. } => layout_vial_native_combo_trigger_matches(
-            rmk_types::action::KeyAction::TapHold(tap, hold, Default::default()), trigger,
-        ),
+    match (binding, trigger) {
+        (KeyBinding::Vial(value), KeyBinding::Vial(trigger)) => value == trigger,
+        (KeyBinding::Rmk(action), KeyBinding::Vial(trigger)) => layout_vial_native_combo_trigger_matches(action, trigger),
+        (KeyBinding::VialTapHold { tap, hold, .. }, KeyBinding::Vial(trigger)) => {
+            layout_vial_native_combo_trigger_matches(rmk_types::action::KeyAction::TapHold(tap, hold, Default::default()), trigger)
+        }
+        _ => match (crate::rynk::keycode::binding_action(binding), crate::rynk::keycode::binding_action(trigger)) {
+            // Deliberately use firmware matching, not the editor's exact equality.
+            (Ok(binding), Ok(trigger)) => binding == trigger,
+            _ => false,
+        },
     }
 }
 
@@ -253,7 +258,7 @@ impl EntropyApp {
         if matrix_key {
             for (index, entry) in self.combo_entries.iter().enumerate() {
                 if entry.layer.is_none_or(|layer| usize::from(layer) == self.selected_layer)
-                    && entry.keys.iter().any(|&trigger| layout_combo_trigger_matches(binding, trigger))
+                    && entry.trigger_bindings().any(|trigger| layout_combo_trigger_matches(binding, trigger))
                 {
                     rule_note(RuleMetadataFeature::Combo, index);
                 }
@@ -1180,33 +1185,19 @@ fn combo_key_colors_for_layer(
         {
             continue;
         }
-        let triggers: Vec<u16> = combo.keys.iter().copied().filter(|&key| key != 0).collect();
-        if triggers.is_empty() || combo.output.is_no() {
+        if combo.output.is_no() {
             continue;
         }
         let color_value = colors.get(combo_idx).copied().unwrap_or(COMBO_NO_COLOR);
         let color = (color_value != COMBO_NO_COLOR).then(|| combo_color32(color_value));
         for (key_idx, slot) in key_colors.iter_mut().enumerate() {
-            let keycode = layout_combo_match_keycode(layout, layer, key_idx);
-            if keycode != 0 && triggers.contains(&keycode) {
+            let binding = super::layout_indicator::layout_effective_binding(layout, layer, key_idx);
+            if combo.trigger_bindings().any(|trigger| layout_combo_trigger_matches(binding, trigger)) {
                 slot.push((combo_idx, color));
             }
         }
     }
     key_colors
-}
-
-fn layout_combo_match_keycode(layout: &KeyboardLayout, layer: usize, key_idx: usize) -> u16 {
-    let keycode = layout.get_keycode(layer, key_idx);
-    if keycode != 0x0001 {
-        return keycode;
-    }
-
-    (0..layer)
-        .rev()
-        .map(|fallback_layer| layout.get_keycode(fallback_layer, key_idx))
-        .find(|fallback| !matches!(*fallback, 0x0000 | 0x0001))
-        .unwrap_or(0x0000)
 }
 
 fn combo_key_outline_color(colors: &[(usize, Option<Color32>)]) -> Option<Color32> {

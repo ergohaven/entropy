@@ -9,7 +9,7 @@
 set -euo pipefail
 
 PKG_DIR="${PKG_DIR:-/pkg}"
-NAME=ergohaven-entropy
+NAME=entropy-eh
 
 failures=0
 fail() {
@@ -25,6 +25,24 @@ run_quiet() {
 		printf '%s\n' "$out" >&2
 		echo "command failed: $*" >&2
 		exit 1
+	fi
+}
+
+run_arch_pacman() {
+	local out
+	if out="$(pacman "$@" 2>&1)"; then
+		return 0
+	fi
+	# The disposable Arch container may be unable to apply a nested Landlock
+	# ruleset. Keep its outer confinement, pacman's syscall filter and all
+	# package verification intact. Do not retry other installation errors.
+	if [[ -f /.dockerenv && $out == *"the Landlock ruleset could not be applied: Operation not permitted"* ]]; then
+		echo 'Arch container: pacman cannot apply Landlock; retrying with only filesystem sandboxing disabled'
+		run_quiet pacman --disable-sandbox-filesystem "$@"
+	else
+		printf '%s\n' "$out" >&2
+		echo "command failed: pacman $*" >&2
+		return 1
 	fi
 }
 
@@ -58,8 +76,8 @@ fedora)
 	installed="$(rpm -q --qf '%{VERSION}' "$NAME")"
 	;;
 arch)
-	run_quiet pacman -Sy --noconfirm
-	run_quiet pacman -U --noconfirm "$PKG_DIR"/*.pkg.tar.zst
+	run_arch_pacman -Sy --noconfirm
+	run_arch_pacman -U --noconfirm "$PKG_DIR"/*.pkg.tar.zst
 	installed="$(pacman -Q "$NAME" | awk '{ print $2 }')"
 	installed="${installed%-*}"
 	;;
@@ -79,27 +97,27 @@ esac
 # scripts/test_linux_packages.sh.
 echo "== $FAMILY: payload"
 for path in \
-	/usr/bin/entropy \
-	/usr/share/applications/entropy.desktop \
+	/usr/bin/entropy-eh \
+	/usr/share/applications/entropy-eh.desktop \
 	/usr/share/metainfo/com.ergohaven.entropy.metainfo.xml \
 	/usr/lib/udev/rules.d/59-vial.rules \
-	/usr/share/icons/hicolor/16x16/apps/entropy.png \
-	/usr/share/icons/hicolor/256x256/apps/entropy.png; do
+	/usr/share/icons/hicolor/16x16/apps/entropy-eh.png \
+	/usr/share/icons/hicolor/256x256/apps/entropy-eh.png; do
 	[[ -e $path ]] || fail "missing $path"
 done
-[[ "$(stat -c '%a' /usr/bin/entropy)" == 755 ]] || fail "/usr/bin/entropy mode is $(stat -c '%a' /usr/bin/entropy), want 755"
+[[ "$(stat -c '%a' /usr/bin/entropy-eh)" == 755 ]] || fail "/usr/bin/entropy-eh mode is $(stat -c '%a' /usr/bin/entropy-eh), want 755"
 [[ "$(stat -c '%a' /usr/lib/udev/rules.d/59-vial.rules)" == 644 ]] ||
 	fail "udev rule mode is $(stat -c '%a' /usr/lib/udev/rules.d/59-vial.rules), want 644"
 grep -qxF '# Entropy keyboard access v3' /usr/lib/udev/rules.d/59-vial.rules ||
 	fail "installed udev rule lacks the version marker"
 
 echo "== $FAMILY: runtime"
-if ldd /usr/bin/entropy | grep -q 'not found'; then
-	fail "unresolved ELF dependencies: $(ldd /usr/bin/entropy | grep 'not found' | tr '\n' ' ')"
+if ldd /usr/bin/entropy-eh | grep -q 'not found'; then
+	fail "unresolved ELF dependencies: $(ldd /usr/bin/entropy-eh | grep 'not found' | tr '\n' ' ')"
 fi
 # Без дисплея приложение обязано дойти до собственного стартового лога: падение
 # раньше означает, что объявленных зависимостей не хватило.
-output="$(env -u DISPLAY -u WAYLAND_DISPLAY timeout 60 /usr/bin/entropy 2>&1 || true)"
+output="$(env -u DISPLAY -u WAYLAND_DISPLAY timeout 60 /usr/bin/entropy-eh 2>&1 || true)"
 grep -q 'starting on linux' <<<"$output" || fail "did not reach startup: ${output:0:400}"
 ! grep -q 'cannot open shared object file' <<<"$output" ||
 	fail "a shared library is missing at runtime: ${output:0:400}"
@@ -125,7 +143,7 @@ debian) run_quiet apt-get remove -y -qq "$NAME" ;;
 fedora) run_quiet dnf remove -y -q "$NAME" ;;
 arch) run_quiet pacman -R --noconfirm "$NAME" ;;
 esac
-[[ ! -e /usr/bin/entropy ]] || fail "/usr/bin/entropy survived the removal"
+[[ ! -e /usr/bin/entropy-eh ]] || fail "/usr/bin/entropy-eh survived the removal"
 
 ((failures == 0)) || {
 	echo "$failures check(s) failed on $FAMILY" >&2

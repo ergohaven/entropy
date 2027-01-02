@@ -77,12 +77,15 @@ macos_verify_stable_signature() {
 	local app_path="$1"
 	local certificate_sha1="$2"
 	local bundle_id="$3"
+	local arch="${4:-}"
+	local arch_args=()
+	if [[ -n "$arch" ]]; then arch_args=(-a "$arch"); fi
 	local details
 	local requirement
 
-	codesign --verify --deep --strict --verbose=2 "$app_path" || return 1
-	details="$(codesign -dv --verbose=4 "$app_path" 2>&1)" || return 1
-	requirement="$(codesign -d -r- "$app_path" 2>&1)" || return 1
+	codesign --verify --deep --strict --verbose=2 ${arch_args[@]+"${arch_args[@]}"} "$app_path" || return 1
+	details="$(codesign -dv --verbose=4 ${arch_args[@]+"${arch_args[@]}"} "$app_path" 2>&1)" || return 1
+	requirement="$(codesign -d -r- ${arch_args[@]+"${arch_args[@]}"} "$app_path" 2>&1)" || return 1
 	macos_validate_stable_signature_output \
 		"$details" \
 		"$requirement" \

@@ -2223,8 +2223,10 @@ mod tests {
 
     #[test]
     fn page_layout_dropdown_shows_shared_categories_and_preserves_active_layout() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
         let mut app = EntropyApp::new_inert_for_test();
         app.app_settings.language = crate::i18n::Language::English;
+        app.app_settings.guided_settings_enabled = false;
         let mut settings = crate::application_layouts::DeviceApplicationLayouts::default();
         for (executable, name) in [("firefox", "Firefox"), ("my-tool", "My Tool")] {
             settings.create_for_application_named(
@@ -2262,16 +2264,23 @@ mod tests {
             ))
         };
         let first = frame(&mut app, vec![]);
-        let selector = first
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Default" => {
+        let visible_text = |label: &'static str| {
+            first.shapes.iter().filter_map(move |shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == label
+                        && shape.clip_rect.intersects(text.visual_bounding_rect()) =>
+                {
                     Some(text.visual_bounding_rect().center())
                 }
                 _ => None,
             })
-            .max_by(|a, b| a.y.total_cmp(&b.y))
+        };
+        let selector_row = visible_text("Layout to edit")
+            .next()
+            .expect("layout selector row");
+        // The later Active layout status row also paints “Default”.
+        let selector = visible_text("Default")
+            .find(|pos| pos.x > selector_row.x && (pos.y - selector_row.y).abs() < 8.0)
             .expect("page dropdown should display Default");
         for pressed in [true, false] {
             frame(
@@ -2327,7 +2336,10 @@ mod tests {
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Firefox" => {
+                egui::Shape::Text(text)
+                    if text.galley.text() == "Firefox"
+                        && shape.clip_rect.intersects(text.visual_bounding_rect()) =>
+                {
                     Some(text.visual_bounding_rect().center())
                 }
                 _ => None,

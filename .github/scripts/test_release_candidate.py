@@ -8,8 +8,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import zipfile
 import warnings
 import unittest
@@ -57,6 +59,8 @@ class CandidateTests(unittest.TestCase):
             return {('rev-parse', 'HEAD'): self.sha,
                     ('rev-parse', 'HEAD^{tree}'): self.tree,
                     ('status', '--porcelain', '--untracked-files=no'): '',
+                    ('cat-file', '-t', 'refs/tags/v0.8'): 'tag',
+                    ('ls-tree', '--name-only', 'HEAD', '--', rc.WORKFLOW): '',
                     ('rev-parse', 'refs/tags/v0.8^{commit}'): self.sha}[args]
         self.enterContext(patch.object(rc, 'git', side_effect=fake_git))
 
@@ -92,6 +96,192 @@ class CandidateTests(unittest.TestCase):
         output = self.root / 'candidate'
         rc.pack(assets, proofs, signing, output, self.tag, self.env)
         return output
+
+    def local_inputs(self):
+        assets, proofs, signing = self.fixture()
+        old_arm = signing / 'release-signing-evidence-arm64/signing-evidence.txt'
+        base_evidence = old_arm.read_text().replace('target=aarch64-apple-darwin', 'target=universal')
+        for folder in signing.iterdir():
+            shutil.rmtree(folder)
+        for image in assets.glob('*.dmg'):
+            image.unlink()
+        image = assets / f'entropy-{self.tag}-macos-universal.dmg'
+        image.write_bytes(b'TEST universal DMG bytes')
+        folder = signing / 'release-signing-evidence-universal'
+        folder.mkdir()
+        raw = base_evidence.encode() + b''.join(
+            f'qualified_{arch}_sha256={digest(arch.encode())}\n'.encode() for arch in ('arm64', 'x86_64'))
+        (folder / 'signing-evidence.txt').write_bytes(raw)
+        (folder / 'SHA256SUMS').write_text(
+            f'{digest(raw)}  signing-evidence.txt\n{digest(image.read_bytes())}  entropy-signing-test-universal.dmg\n')
+        for folder in proofs.iterdir():
+            shutil.rmtree(folder)
+        gates = ('linux-x86_64-native', 'windows-x86_64-native', 'macos-arm64-native',
+                 'macos-x86_64-native', 'linux-x86_64-packages', 'linux-aarch64-packages',
+                 'nix-x86_64', 'nix-aarch64')
+        for gate in gates:
+            raw = b'TEST fixture: local check output\n' + gate.encode()
+            (proofs / (gate + '.log')).write_bytes(raw)
+            proof = dict(schema=1, gate=gate,
+                source_sha=self.sha, tree=self.tree, exit_code=0, log_sha256=digest(raw),
+                assets={n: digest((assets / n).read_bytes()) for n in rc.local_gate_assets(gate, self.tag)})
+            if gate.startswith('macos-'):
+                arch = gate.split('-')[1]
+                proof['binary_sha256'] = digest(arch.encode())
+            (proofs / (gate + '.json')).write_text(json.dumps(proof))
+        return assets, proofs, signing
+
+    def test_local_candidate_promotes_the_same_verified_bytes_without_actions(self):
+        self.activate()
+        assets, proofs, signing = self.local_inputs()
+        output = self.root / 'local-candidate'
+        self.assertEqual(rc.main(['pack-local', '--assets', str(assets), '--proofs', str(proofs),
+                                 '--signing', str(signing), '--output', str(output), '--tag', self.tag], {}), 0)
+        manifest = rc.validate_candidate(output, {}, local=True)
+        self.assertEqual(manifest['schema'], 2)
+        self.assertNotIn('run_id', manifest)
+        staged = self.root / 'staged-local'
+        rc.stage(output, staged, {}, local=True)
+        for entry in manifest['assets']:
+            self.assertEqual(digest((staged / entry['name']).read_bytes()), entry['sha256'])
+        api = self.publication_api(output)
+        result = rc.publish(output, {}, api, self.root/'local-receipts', local=True)
+        self.assertEqual(result['status'], 'published-verified')
+        self.assertEqual(len(api.assets), 8)
+        self.assertEqual(sum(e[0] == 'ANONYMOUS' for e in api.events), 8)
+        with self.assertRaises(ValueError):
+            rc.validate_candidate(output, self.tag_env())
+        with self.assertRaises(ValueError):
+            rc.validate_candidate(output, {'GITHUB_ACTIONS': 'true'}, local=True)
+
+    def test_local_release_requires_one_universal_dmg_bound_to_both_qualified_executables(self):
+        self.activate()
+        assets, proofs, signing = self.local_inputs()
+        universal = signing / 'release-signing-evidence-universal'
+        evidence = (universal / 'signing-evidence.txt').read_text()
+        name = f'entropy-{self.tag}-macos-universal.dmg'
+        sums = universal / 'SHA256SUMS'
+        def proof(text):
+            (universal / 'signing-evidence.txt').write_text(text)
+            sums.write_text(f'{digest(text.encode())}  signing-evidence.txt\n{digest((assets / name).read_bytes())}  entropy-signing-test-universal.dmg\n')
+        proof(evidence.replace(digest(b'x86_64'), '0' * 64))
+        output = self.root / 'universal-candidate'
+        with self.assertRaisesRegex(ValueError, 'native signing evidence mismatch'):
+            rc.pack(assets, proofs, signing, output, self.tag, {}, local=True)
+        self.assertFalse(output.exists())
+        proof(evidence)
+        manifest = rc.pack(assets, proofs, signing, output, self.tag, {}, local=True)
+        self.assertEqual(len(manifest['assets']), 8)  # Seven downloads plus checksums.
+        self.assertEqual([a['name'] for a in manifest['assets'] if a['name'].endswith('.dmg')], [name])
+
+    def test_local_linux_arm64_zip_keeps_the_exact_four_qualified_files(self):
+        self.activate()
+        assets, proofs, signing = self.local_inputs()
+        output = self.root / 'archive-candidate'
+        archive_name = f'entropy-{self.tag}-linux-arm64.zip'
+        prefix = f'entropy-{self.tag}-'
+        arm_names = {prefix+s for s in ('aarch64.AppImage', 'arm64.deb', 'aarch64.rpm', 'aarch64.pkg.tar.zst')}
+        expected = {name: (assets/name).read_bytes() for name in arm_names}
+        manifest = rc.pack(assets, proofs, signing, output, self.tag, {}, local=True)
+        public = {row['name'] for row in manifest['assets']}
+        self.assertIn(archive_name, public)
+        self.assertFalse(arm_names & public)
+        for suffix in ('x86_64.AppImage', 'amd64.deb', 'x86_64.rpm', 'x86_64.pkg.tar.zst'):
+            name = prefix + suffix
+            self.assertEqual((output/'assets'/name).read_bytes(), (assets/name).read_bytes())
+        with zipfile.ZipFile(output/'assets'/archive_name) as archive:
+            self.assertEqual(len(archive.infolist()), 4)
+            self.assertEqual({name: archive.read(name) for name in archive.namelist()}, expected)
+            mode = archive.getinfo(prefix+'aarch64.AppImage').external_attr >> 16
+            self.assertEqual(mode & 0o777, 0o755)
+        # A ZIP may be internally consistent yet contain an unqualified byte.
+        (assets / (prefix+'arm64.deb')).write_bytes(b'unqualified Debian package')
+        reject_output = self.root / 'archive-unqualified'
+        with self.assertRaisesRegex(ValueError, 'local qualification proof mismatch'):
+            rc.pack(assets, proofs, signing, reject_output, self.tag, {}, local=True)
+        self.assertFalse(reject_output.exists())
+
+    def test_local_promotion_refuses_to_race_the_legacy_tag_workflow(self):
+        self.activate()
+        output = self.root / 'local-candidate'
+        rc.pack(*self.local_inputs(), output, self.tag, {}, local=True)
+        fake_git = rc.git.side_effect
+        def legacy_git(*args):
+            return rc.WORKFLOW if args[:2] == ('ls-tree', '--name-only') else fake_git(*args)
+        with patch.object(rc, 'git', side_effect=legacy_git):
+            with self.assertRaisesRegex(ValueError, 'legacy tag workflow'):
+                # No API exists in this test: this guard must precede all API calls.
+                rc.publish(output, {}, local=True)
+
+    def test_local_qualification_writes_receipts_only_on_success_and_matching_host(self):
+        import qualify_local_release as qualification
+        self.activate()
+        gate = 'windows-x86_64-native'
+        identity = rc.context({}, local=True)
+        output = self.root.parent / (self.root.name + '-qualification')
+        self.addCleanup(shutil.rmtree, output, ignore_errors=True)
+        binary = self.root / 'entropy.exe'
+        binary.write_bytes(b'TEST release binary')
+        name, = rc.local_gate_assets(gate, self.tag)
+        with patch.object(qualification, 'rc', rc), patch.object(qualification.platform, 'machine', return_value='AMD64'), \
+             patch.object(qualification.platform, 'system', return_value='Linux'):
+            with self.assertRaisesRegex(ValueError, 'matching native OS/architecture'):
+                qualification.qualify(gate, output, self.sha, {})
+            self.assertFalse(output.exists())
+        with patch.object(qualification, 'rc', rc), patch.object(qualification.platform, 'machine', return_value='AMD64'), \
+             patch.object(qualification.platform, 'system', return_value='Windows'):
+            def gate_fixture(selected, actual, _work, run, env):
+                self.assertEqual((selected, actual), (gate, identity))
+                self.assertNotIn('GH_TOKEN', env)
+                self.assertNotIn('MACOS_CERTIFICATE_P12_BASE64', env)
+                run('TEST', 'build')
+                return {name: binary}, None
+            def failing_run(*_args, **_kwargs):
+                raise OSError('TEST failed process')
+            with patch.object(qualification, 'run_gate', side_effect=gate_fixture), \
+                 patch.object(qualification, 'subprocess', SimpleNamespace(run=failing_run, STDOUT=subprocess.STDOUT)):
+                with redirect_stdout(io.StringIO()), self.assertRaises(OSError):
+                    qualification.qualify(gate, output, self.sha, {})
+                self.assertFalse(output.exists())
+            with patch.object(qualification, 'run_gate', side_effect=gate_fixture), \
+                 patch.object(qualification, 'subprocess', SimpleNamespace(run=lambda *_args, **_kwargs: None,
+                                                                          STDOUT=subprocess.STDOUT)), \
+                 redirect_stdout(io.StringIO()):
+                env = {'GH_TOKEN': 'TEST ONLY', 'MACOS_CERTIFICATE_P12_BASE64': 'TEST ONLY'}
+                self.assertEqual(qualification.qualify(gate, output, self.sha, env), {name: digest(binary.read_bytes())})
+        proof = json.loads((output / (gate + '.json')).read_bytes())
+        self.assertEqual(proof['log_sha256'], digest((output / (gate + '.log')).read_bytes()))
+        self.assertEqual(proof['assets'][name], digest((output / 'assets' / name).read_bytes()))
+
+    def test_local_candidate_rejects_missing_or_tampered_proofs_and_wrong_signed_bytes(self):
+        self.activate()
+        assets, proofs, signing = self.local_inputs()
+        output = self.root / 'local-candidate'
+        argv = ['pack-local', '--assets', str(assets), '--proofs', str(proofs), '--signing', str(signing),
+                '--output', str(output), '--tag', self.tag]
+        proof = proofs/'nix-aarch64.json'
+        original = proof.read_bytes()
+        for update in (None, {'source_sha': 'd' * 40}, {'exit_code': 1}, {'log_sha256': 'e' * 64}):
+            if update is None:
+                proof.unlink()
+            else:
+                proof.write_text(json.dumps(dict(json.loads(original), **update)))
+            with redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(rc.main(argv, {}), 1)
+            self.assertIn('local qualification', stderr.getvalue())
+            self.assertFalse(output.exists())
+            proof.write_bytes(original)
+        (assets/f'entropy-{self.tag}-macos-universal.dmg').write_bytes(b'changed test DMG')
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(rc.main(argv, {}), 1)
+        self.assertIn('native DMG checksum mismatch', stderr.getvalue())
+        self.assertFalse(output.exists())
+        (assets/'entropy-v0.8-macos-universal.dmg').write_bytes(b'TEST universal DMG bytes')
+        (assets/'entropy-v0.8-windows-x86_64.exe').write_bytes(b'changed test Windows binary')
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(rc.main(argv, {}), 1)
+        self.assertIn('local qualification proof mismatch', stderr.getvalue())
+        self.assertFalse(output.exists())
 
     def test_manual_plan_requires_original_inputs_and_absent_tag_release(self):
         self.activate()
@@ -301,7 +491,8 @@ class CandidateTests(unittest.TestCase):
                 if method == 'PATCH':
                     test.assertEqual(payload, dict(tag_name='v0.8', target_commitish=test.sha,
                         name='Entropy v0.8', body='TEST fixture notes.', draft=False, prerelease=False, make_latest='true'))
-                    test.assertEqual(len(inner.assets), 12)
+                    public_assets = candidate / 'assets'
+                    test.assertEqual(set(inner.assets), {p.name for p in public_assets.iterdir()})
                     test.assertEqual({e[1] for e in inner.events if e[0]=='DOWNLOAD'}, set(inner.assets))
                     inner.release = dict(inner.release, draft=False)
                     inner.latest = inner.release

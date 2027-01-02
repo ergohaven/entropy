@@ -52,11 +52,11 @@ fn reconcile_default_profile_from_device<T: AsRef<[u16]>>(
     profile: &mut crate::application_layouts::ApplicationLayout,
     device_layers: &[T;
          crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT],
-    pending_edits: u16,
+    skip_layers: u16,
 ) -> bool {
     let mut changed = false;
     for (layer, keycodes) in device_layers.iter().enumerate() {
-        if pending_edits & (1u16 << layer) != 0 {
+        if skip_layers & (1u16 << layer) != 0 {
             continue;
         }
         for (control, keycode) in keycodes.as_ref().iter().enumerate() {
@@ -616,8 +616,27 @@ impl EntropyApp {
     }
 
     pub(super) fn application_layout_editor_layer_names(&self) -> Vec<String> {
-        self.application_layout_settings()
-            .and_then(|settings| settings.active_layout())
+        self.application_layout_display_layer_names()
+    }
+
+    fn application_layout_display_layer_names(&self) -> Vec<String> {
+        let profile = self
+            .application_layout_settings()
+            .and_then(|settings| settings.active_layout());
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.deferred_device_load.is_staged()
+            && profile.is_none_or(|layout| layout.id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID)
+            && self.application_layout_target_geometry().is_some_and(|g| g.version() >= 8 && !g.native())
+        {
+            // Show Default names as each read arrives, without saving a partial keymap.
+            if let Some(names) = self
+                .connected_application_layout_device_key()
+                .and_then(|key| self.native_default_layer_names(&key))
+            {
+                return names;
+            }
+        }
+        profile
             .map(|layout| layout.layer_names.clone())
             .unwrap_or_else(crate::application_layouts::default_layer_names)
     }
@@ -875,15 +894,18 @@ impl EntropyApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn maybe_sync_default_application_layout_to_device(&mut self) {
         if self.rynk_board_connected() { return; }
-        if self.hid_device.is_none() || !self.deferred_device_load.all_layers_ready() {
+        if self.hid_device.is_none() {
             return;
         }
-        if !self.default_layout_device_reconciled {
+        if !self.default_layout_device_reconciled && self.deferred_device_load.all_layers_ready() {
             let Some(layout) = self.layout.as_ref() else {
                 return;
             };
             let device_layers = Self::base_application_layers(layout);
-            let device_names = (layout.rows == 10 && layout.cols == 7 && layout.keys.len() == 62)
+            // These protocols release the overlay for Default: the visible
+            // labels should follow the persistent keyboard layout as well.
+            let device_names = (self.confirmed_firmware_layer_names != 0
+                && self.application_layout_target_geometry().is_some_and(|geometry| geometry.version() >= 8))
                 .then(|| layout.layer_names.clone());
             let protected = self.application_layout_device_key().as_deref()
                 .map_or(0, |key| self.layer_name_edits_mask(key));
@@ -899,7 +921,7 @@ impl EntropyApp {
                     let backup = (|| -> anyhow::Result<()> {
                         let directory = app_settings_path().parent().ok_or_else(|| anyhow::anyhow!("settings directory unavailable"))?.join("backups");
                         std::fs::create_dir_all(&directory)?;
-                        let mut file = tempfile::Builder::new().prefix("sm62-default-names-").suffix(".json").tempfile_in(directory)?;
+                        let mut file = tempfile::Builder::new().prefix("default-layer-names-").suffix(".json").tempfile_in(directory)?;
                         serde_json::to_writer_pretty(file.as_file_mut(), &previous)?;
                         file.as_file().sync_all()?;
                         file.keep()?;
@@ -921,7 +943,7 @@ impl EntropyApp {
                 })
                 .is_some_and(|profile| {
                     let mut changed = reconcile_default_profile_from_device(profile, &device_layers, pending);
-                    // SM62 Default is the keyboard's persistent layout, not a
+                    // This Default is the keyboard's persistent layout, not a
                     // second host-only profile. Reconcile names just like keys,
                     // but only from successful native reads and never over a
                     // pending edit/uncertain SET. No firmware writes here.
@@ -948,7 +970,9 @@ impl EntropyApp {
         }
         for layer in 0..crate::application_layouts::APPLICATION_LAYOUT_LAYER_COUNT {
             let bit = 1u16 << layer;
-            if self.default_layout_pending_layers & bit == 0 {
+            if self.default_layout_pending_layers & bit == 0
+                || !self.deferred_device_load.layer_status(layer).ready()
+            {
                 continue;
             }
             if self.write_default_application_layer_to_device(layer) {
@@ -971,10 +995,7 @@ impl EntropyApp {
     }
 
     pub(super) fn application_layout_active_layer_names(&self) -> Vec<String> {
-        self.application_layout_settings()
-            .and_then(|settings| settings.active_layout())
-            .map(|layout| layout.layer_names.clone())
-            .unwrap_or_else(crate::application_layouts::default_layer_names)
+        self.application_layout_display_layer_names()
     }
 
     pub(super) fn application_layout_current_key_binding(
@@ -1085,13 +1106,35 @@ impl EntropyApp {
         control: usize,
         keycode: u16,
     ) -> bool {
-        let old_binding = self.application_layout_settings().and_then(|s| s.active_layout()).and_then(|p| p.binding(layer, control));
-        if !self.admit_action_assignment(keycode.into(), old_binding, self.application_control_binding_target(control)) { return true; }
-        let previous = self.application_layout_control_undo_state(layer, control);
         #[cfg(not(target_arch = "wasm32"))]
         let is_default = self.application_layout_settings().is_some_and(|settings| {
             settings.active_layout_id == crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        if is_default && self.connected_application_layout_device_key().is_some()
+            && self.firmware == FirmwareProtocol::Vial
+        {
+            if layer >= self.layer_count || !self.deferred_device_load.layer_status(layer).ready() {
+                return false;
+            }
+            // The profile may still contain yesterday's layout. Replace only
+            // this layer with confirmed device data before its first edit, so
+            // a whole-layer diff can't write cached values to untouched keys.
+            let bit = 1u16 << layer;
+            if !self.default_layout_device_reconciled && self.default_layout_pending_layers & bit == 0 {
+                if let Some(device_layers) = self.layout.as_ref().map(Self::base_application_layers) {
+                    let changed = self.application_layout_settings_mut()
+                        .and_then(|s| s.layouts.get_mut(crate::application_layouts::DEFAULT_APPLICATION_LAYOUT_ID))
+                        .is_some_and(|profile| reconcile_default_profile_from_device(profile, &device_layers, !bit));
+                    if changed {
+                        save_app_settings(&self.app_settings);
+                    }
+                }
+            }
+        }
+        let old_binding = self.application_layout_settings().and_then(|s| s.active_layout()).and_then(|p| p.binding(layer, control));
+        if !self.admit_action_assignment(keycode.into(), old_binding, self.application_control_binding_target(control)) { return true; }
+        let previous = self.application_layout_control_undo_state(layer, control);
         let changed = self
             .application_layout_settings_mut()
             .and_then(|settings| settings.layouts.get_mut(&settings.active_layout_id))
@@ -1111,6 +1154,7 @@ impl EntropyApp {
             if is_default {
                 self.default_layout_pending_layers |= 1u16 << layer;
                 self.default_layout_sync_retry_after = None;
+                self.deferred_device_load.defer_background_for_user_input();
                 self.maybe_sync_default_application_layout_to_device();
             }
         }
@@ -1956,6 +2000,62 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn background_macropad_autoswitch_survives_k04_selection() { background_autoswitch_survives_k04_selection(false); }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn phenom_and_macropad_receive_their_own_foreground_profiles_together() {
+        use crate::app_discovery::{ApplicationDiscoverySnapshot, ForegroundState, ForegroundStatus};
+        use crate::application_layouts::{ApplicationLayoutGeometry, DetectedApplication};
+        use crate::qmk_hid_host::{HostProtocol, QmkHidHostBridge};
+
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = EntropyApp::new_inert_for_test();
+        let phenom = crate::device::test_usb_device("3-3", 5, 0x52);
+        let macropad = crate::device::test_usb_device("3-2", 9, 0x42);
+        app.device_manager.replace_devices(vec![phenom.clone(), macropad.clone()]);
+        app.sync_qmk_hid_host_bridges_with(&mut QmkHidHostBridge::test_inert);
+
+        let descriptor = KeyboardLayout::from_vial_json(&serde_json::json!({
+            "matrix": {"rows": 1, "cols": 1}, "layouts": {"keymap": [["0,0"]]}
+        })).unwrap();
+        let mut capability = [0; 32];
+        capability[..4].copy_from_slice(&[0xeb, 9, 0x5a, 1]);
+        capability[8..20].copy_from_slice(&[16, 1, 1, 0, 1, 1, 22, 1, 13, 27, 4, 12]);
+        capability[20..22].copy_from_slice(&2500u16.to_le_bytes());
+        let phenom_geometry = ApplicationLayoutGeometry::capability(&capability, 0).unwrap().descriptor(&descriptor).unwrap();
+        let focus = DetectedApplication { executable: "multi-profile-editor".into(), display_name: "Editor".into(), ..Default::default() };
+        let expected = [
+            (&phenom, phenom_geometry, "vial-0000000000000052-phenom-0052", 4),
+            (&macropad, ApplicationLayoutGeometry::legacy(7).unwrap(), "vial-0000000000000042", 5),
+        ];
+        for (device, geometry, key, keycode) in expected {
+            // A verified, previously configured owner has its own saved library.
+            let bridge = app.qmk_hid_hosts.get_mut(&device.path).unwrap();
+            assert_eq!(bridge.protocol(), HostProtocol::Background);
+            bridge.set_selected_application_layout_geometry(Some(geometry));
+            bridge.set_selected_application_layout_support(true);
+            bridge.bind_selected_application_layout_device(key.into());
+
+            let settings = app.app_settings.application_layouts.entry(key.into()).or_default();
+            settings.geometry = Some(geometry);
+            let profile = settings.create_for_application(&focus);
+            let profile = settings.layouts.get_mut(&profile).unwrap();
+            profile.layers = vec![vec![0; geometry.controls()]; 16];
+            profile.set_keycode(0, 0, keycode);
+        }
+        app.update_application_layout_runtime_with(ApplicationDiscoverySnapshot {
+            foreground: Some(focus.clone()),
+            foreground_status: ForegroundStatus { backend: "test".into(), state: ForegroundState::Focused(focus) },
+            ..Default::default()
+        });
+        assert!(app.selected_device.is_none());
+        for (device, geometry, _, keycode) in expected {
+            let snapshot = app.qmk_hid_hosts[&device.path].test_application_layout_snapshot();
+            assert!(snapshot.active, "{} never received its profile", device.path);
+            assert_eq!(snapshot.geometry, geometry);
+            assert_eq!(snapshot.layers[0][0], keycode);
+        }
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -4544,6 +4644,58 @@ mod tests {
         }
         bridge.suppress_shutdown();bridge.stop();
         assert_eq!(after,before,"event polling interleaved with a borrowed HID write transaction");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn sm62_default_edit_writes_only_the_changed_key_before_other_layers_load() {
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = name_review_device_app(true);
+        app.vial_unlocked = Some(true);
+        for layer in 1..16 {
+            app.deferred_device_load.set_layer_status(layer, DeferredLoadStatus::NotLoaded);
+        }
+        let profile = app.application_layout_settings_mut().unwrap().layouts.get_mut("default").unwrap();
+        profile.set_keycode(0, 0, 9); // Stale cache already matches the requested value.
+        profile.set_keycode(0, 1, 8); // Must not undo the keyboard's independent edit.
+        let (hid, recorder) = crate::hid::HidDevice::test_device();
+        let memory = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+        let wire = memory.clone();
+        recorder.respond_by(move |r| {
+            let address = (r[1], r[2], r[3]);
+            match r[0] {
+                0x05 => {
+                    wire.lock().unwrap().insert(address, u16::from_be_bytes([r[4], r[5]]));
+                    Some(Ok([0; 32]))
+                }
+                0x04 => {
+                    let mut reply = *r;
+                    let code = wire.lock().unwrap().get(&address).copied().unwrap_or(4);
+                    reply[4..6].copy_from_slice(&code.to_be_bytes());
+                    Some(Ok(reply))
+                }
+                _ => None,
+            }
+        });
+        app.hid_device = Some(hid.into());
+        app.selected_layer = 0;
+        assert_eq!(app.assign_application_layout_key(0, 9), Some(true));
+        assert!(app.hid_write_task_active(), "an already loaded layer must not wait for the other 15");
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.hid_write_task_active() {
+            app.poll_layer_write(&ctx);
+            assert!(std::time::Instant::now() < deadline, "layer write did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        let (row, col) = crate::application_layouts::SM62_APPLICATION_POSITIONS[0];
+        assert_eq!(*memory.lock().unwrap(), [((0, row, col), 9)].into());
+        assert!(recorder.requests().iter().any(|r| r[..4] == [0x04, 0, row, col]));
+        assert_eq!(app.layout.as_ref().unwrap().get_keycode(0, 0), 9);
+        assert_eq!(app.application_layout_settings().unwrap().layouts["default"].layers[0][1], 4);
+        assert_eq!(app.default_layout_pending_layers, 0);
+        assert!(!app.deferred_device_load.all_layers_ready());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

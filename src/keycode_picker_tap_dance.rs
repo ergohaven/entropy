@@ -627,6 +627,7 @@ mod tests {
     fn explicit_slot_pick_assigns_tap_dance_without_marking_contents_dirty() {
         let mut picker = KeycodePicker {
             session: Some(PickerSession { destination: PickerDestination::External { target: BindingTarget::Key, grammar: PickerGrammar::Full, native_endpoint: false }, phase: PickerPhase::Action, suspended: None }),
+            supports_tap_dance: true,
             tap_dance_entries: vec![TapDanceEntry::default(); 4],
             ..Default::default()
         };

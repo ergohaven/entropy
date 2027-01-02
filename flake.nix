@@ -69,11 +69,10 @@
           glib
         ];
 
-      # Upstream ships no icon for Linux (only assets/entropy.ico for Windows);
-      # scripts/build_linux_appimage.sh generates this SVG inline. Same artwork.
+      # Keep the flake's icon artwork under the shared launcher identity.
       iconSvg =
         pkgs:
-        pkgs.writeText "entropy.svg" ''
+        pkgs.writeText "entropy-eh.svg" ''
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
             <rect width="256" height="256" rx="48" fill="#101828"/>
             <path d="M63 68h130v34H103v35h80v34h-80v-23H63V68z" fill="#5EEAD4"/>
@@ -90,7 +89,7 @@
         in
         rec {
           entropy = pkgs.rustPlatform.buildRustPackage {
-            pname = "entropy";
+            pname = "entropy-eh";
             inherit version;
             src = self;
 
@@ -106,7 +105,6 @@
               pkg-config
               # rfd pops GTK dialogs: needs GSettings schemas and pixbuf loaders.
               wrapGAppsHook3
-              copyDesktopItems
             ];
 
             buildInputs = commonNativeDeps pkgs;
@@ -126,29 +124,14 @@
               mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
             '';
 
-            desktopItems = [
-              (pkgs.makeDesktopItem {
-                name = "entropy";
-                exec = "entropy";
-                icon = "entropy";
-                desktopName = "Entropy";
-                comment = cargoToml.package.description;
-                categories = [
-                  "Utility"
-                  "Settings"
-                ];
-                keywords = [
-                  "keyboard"
-                  "vial"
-                  "qmk"
-                  "rmk"
-                ];
-              })
-            ];
-
             postInstall = ''
+              mv "$out/bin/entropy" "$out/bin/entropy-eh"
+              install -Dm644 packaging/linux/entropy-eh.desktop \
+                "$out/share/applications/entropy-eh.desktop"
+              install -Dm644 packaging/linux/com.ergohaven.entropy.metainfo.xml \
+                "$out/share/metainfo/com.ergohaven.entropy.metainfo.xml"
               install -Dm644 ${iconSvg pkgs} \
-                $out/share/icons/hicolor/scalable/apps/entropy.svg
+                "$out/share/icons/hicolor/scalable/apps/entropy-eh.svg"
             '';
 
             preFixup = ''
@@ -161,7 +144,7 @@
             meta = {
               inherit (cargoToml.package) description homepage;
               license = lib.licenses.gpl3Plus;
-              mainProgram = "entropy";
+              mainProgram = "entropy-eh";
               platforms = supportedSystems;
             };
           };

@@ -230,34 +230,26 @@ impl EntropyApp {
     }
 
     pub(super) fn check_combo_action_assignments(&self) -> Result<(), String> {
+        let recovery = self.combo_undo_recovery.as_ref()
+            .filter(|(revision, _)| *revision == self.combo_edit_revision);
         for (index, entry) in self.combo_entries.iter().enumerate() {
             let old = self.combo_synced_entries.get(index);
-            for (field, &code) in entry.keys.iter().enumerate() {
-                self.check_action_assignment(
-                    code.into(),
-                    old.map(|e| e.keys[field].into()),
-                    BindingTarget::ComboTrigger,
-                )?;
-            }
-            self.check_action_assignment(
-                entry.output,
-                old.map(|e| e.output),
-                BindingTarget::ComboOutput,
-            )?;
-            if old.is_none_or(|old| old.keys != entry.keys || old.output != entry.output) {
-                if let Some(vial) = self.hid_device.as_ref().and_then(|device| device.as_vial()) {
-                    for code in entry.keys {
-                        vial.validate_vial_magic_keycode(code)
-                            .map_err(|error| error.to_string())?;
-                    }
-                    if let KeyBinding::Vial(code) = entry.output {
-                        vial.validate_vial_magic_keycode(code)
-                            .map_err(|error| error.to_string())?;
-                    } else {
-                        vial.preflight_vial_dynamic(entry.output, false)
-                            .map_err(|error| error.to_string())?;
-                    }
+            let was_restored = |field, binding| recovery.is_some_and(|(_, fields)| fields.contains(&(index, field, binding)));
+            for (field, binding) in entry.trigger_bindings().enumerate() {
+                if !was_restored(ComboPickField::Trigger(field), binding) {
+                    self.check_action_assignment(
+                        binding,
+                        old.and_then(|e| e.trigger_bindings().nth(field)),
+                        BindingTarget::ComboTrigger,
+                    )?;
                 }
+            }
+            if !was_restored(ComboPickField::Output, entry.output) {
+                self.check_action_assignment(
+                    entry.output,
+                    old.map(|e| e.output),
+                    BindingTarget::ComboOutput,
+                )?;
             }
         }
         Ok(())

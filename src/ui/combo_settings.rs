@@ -1,7 +1,12 @@
 use super::*;
 
-fn combo_picker_allows_native_actions(field: ComboPickField, capability: bool) -> bool {
-    capability && matches!(field, ComboPickField::Output)
+fn combo_picker_allows_native_actions(
+    field: ComboPickField, rynk: bool, native_keys: bool, native_output: bool,
+) -> bool {
+    match field {
+        ComboPickField::Trigger(_) => rynk && native_keys,
+        ComboPickField::Output => native_output,
+    }
 }
 
 fn combo_layer_labels(
@@ -282,11 +287,13 @@ impl EntropyApp {
             ComboPickField::Trigger(_) => crate::keycode_picker::BindingTarget::ComboTrigger,
             ComboPickField::Output => crate::keycode_picker::BindingTarget::ComboOutput,
         });
-        self.keycode_picker
-            .set_native_endpoint_permission(combo_picker_allows_native_actions(
-                field,
-                self.keycode_picker.supports_rmk_native_combo_output,
-            ));
+        let native_permission = combo_picker_allows_native_actions(
+            field,
+            self.keycode_picker.rynk_board && self.rynk_board_connected(),
+            self.keycode_picker.supports_rmk_native_key_actions,
+            self.keycode_picker.supports_rmk_native_combo_output,
+        );
+        self.keycode_picker.set_native_endpoint_permission(native_permission);
         if let Some(binding) = current_output {
             self.keycode_picker.select_tab_for_binding(binding);
         }
@@ -335,7 +342,7 @@ impl EntropyApp {
             .combo_entries
             .get(combo_idx)
             .map(|entry| {
-                entry.keys.iter().all(|&k| k == 0) && entry.output.is_no() && entry.layer.is_none()
+                *entry == ComboEntry::default()
             })
             .unwrap_or(true)
             && self
@@ -414,9 +421,7 @@ impl EntropyApp {
                                                         .combo_entries
                                                         .get(entry_idx)
                                                         .map(|entry| {
-                                                            entry.keys.iter().all(|&k| k == 0)
-                                                                && entry.output.is_no()
-                                                                && entry.layer.is_none()
+                                                            *entry == ComboEntry::default()
                                                         })
                                                         .unwrap_or(true)
                                                         && app
@@ -507,10 +512,10 @@ impl EntropyApp {
                                 ui.spacing_mut().item_spacing.x = input_key_gap;
                                 for key_idx in 0..4 {
                                     let value = app.combo_entries[combo_idx].keys[key_idx];
-                                    let button_label = if value == 0 {
+                                    let button_label = if value.is_no() {
                                         String::new()
                                     } else {
-                                        keycode_label_with_macro_names(
+                                        key_binding_label_with_macro_names(
                                             value,
                                             custom,
                                             &app.layer_names,
@@ -537,9 +542,9 @@ impl EntropyApp {
                                     }
                                     if resp.clicked_by(egui::PointerButton::Secondary) {
                                         app.secondary_click_handled = true;
-                                        if value != 0 {
+                                        if value != 0u16.into() {
                                             app.push_combo_undo();
-                                            app.combo_entries[combo_idx].keys[key_idx] = 0;
+                                            app.combo_entries[combo_idx].keys[key_idx] = 0u16.into();
                                             app.mark_combo_dirty();
                                         }
                                     }
@@ -1029,8 +1034,20 @@ impl EntropyApp {
             return;
         };
         if self.combo_entries != snapshot.entries {
+            let mut recovery = Vec::new();
+            for (index, (current, restored)) in self.combo_entries.iter().zip(&snapshot.entries).enumerate() {
+                for (field, binding) in restored.trigger_bindings().enumerate() {
+                    if current.trigger_bindings().nth(field) != Some(binding) {
+                        recovery.push((index, ComboPickField::Trigger(field), binding));
+                    }
+                }
+                if current.output != restored.output {
+                    recovery.push((index, ComboPickField::Output, restored.output));
+                }
+            }
             self.combo_entries = snapshot.entries;
             self.mark_combo_dirty();
+            self.combo_undo_recovery = Some((self.combo_edit_revision, recovery));
         }
         self.restore_rule_metadata(RuleMetadataFeature::Combo, snapshot.metadata);
         if self.combo_colors != snapshot.colors {
@@ -1258,7 +1275,7 @@ mod tests {
                 assert_eq!(app.keycode_picker.layer_names, app.layer_names);
                 assert_eq!(
                     app.keycode_picker.native_endpoint_permission(),
-                    combo_picker_allows_native_actions(field, capability),
+                    combo_picker_allows_native_actions(field, false, false, capability),
                 );
                 let expected_tab = match field {
                     ComboPickField::Trigger(_) => crate::keycode_picker::KeycodeTab::Basic,
@@ -1294,9 +1311,7 @@ mod tests {
             (egui::PointerButton::Primary, 0x242D, "Hold Alt/key"),
             (egui::PointerButton::Secondary, 0x342D, "Hold Alt/key"),
         ] {
-            let ctx = egui::Context::default();
-            let creation_context = eframe::CreationContext::_new_kittest(ctx);
-            let mut app = EntropyApp::new(&creation_context);
+            let mut app = EntropyApp::new_inert_for_test();
             app.combo_entries = vec![ComboEntry::default()];
             app.keycode_picker.language = crate::i18n::Language::English;
             app.open_combo_key_picker(0, ComboPickField::Output);
@@ -1327,14 +1342,12 @@ mod tests {
                 harness.state().keycode_picker.modifier_key_base()
             };
             assert_eq!(pending, Some(expected & 0xFF00));
-            let title_key = if is_mod_tap {
-                "key_picker.pick_tap_key_title"
-            } else {
-                "key_picker.pick_modifier_combo_title"
-            };
-            let title = crate::i18n::tr_catalog(crate::i18n::Language::English, title_key);
-            harness.get_by_label(title);
 
+            // Both phases stay in the shared picker. Select the key from the
+            // normal Symbols tab, not a phase-specific dialog.
+            harness.get_by_label("Key Picker");
+            harness.get_by_role_and_label(Role::Tab, "Symbols").click();
+            harness.run();
             harness.get_by_role_and_label(Role::Button, "_ -").click();
             harness.run();
             assert_eq!(
@@ -1353,19 +1366,45 @@ mod tests {
     }
 
     #[test]
-    fn native_actions_are_available_only_for_combo_output() {
-        assert!(combo_picker_allows_native_actions(
-            ComboPickField::Output,
-            true
-        ));
-        assert!(!combo_picker_allows_native_actions(
-            ComboPickField::Trigger(0),
-            true
-        ));
-        assert!(!combo_picker_allows_native_actions(
-            ComboPickField::Output,
-            false
-        ));
+    fn rynk_combo_picker_commits_and_undoes_exact_native_trigger() {
+        use crate::keyboard::KeyBinding;
+        use rmk_types_rynk::action::{Action, KeyAction};
+        use rmk_types_rynk::keycode::{HidKeyCode, KeyCode};
+        let _storage = crate::app::app_storage::ScopedTempConfig::new();
+        let mut app = EntropyApp::new_inert_for_test();
+        let json = serde_json::json!({"matrix":{"rows":1,"cols":1}, "layouts":{"keymap":[["0,0"]]}});
+        let mut layout = KeyboardLayout::from_vial_json(&json).unwrap();
+        layout.firmware = FirmwareProtocol::Rynk;
+        app.layout = Some(layout);
+        app.keycode_picker.rynk_board = true;
+        app.keycode_picker.supports_rmk_native_key_actions = true;
+        app.keycode_picker.layer_count = 1;
+        let trigger = |profile| KeyBinding::Rynk(KeyAction::TapHold(
+            Action::Key(KeyCode::Hid(HidKeyCode::A)), Action::LayerOn(0), profile));
+        app.combo_entries = vec![ComboEntry::from_vial([4, 5, 0, 0], 6, None)];
+        app.combo_entries[0].keys[0] = trigger(7);
+        app.open_combo_key_picker(0, ComboPickField::Trigger(0));
+        assert!(app.keycode_picker.native_endpoint_permission());
+        app.keycode_picker.result = Some(trigger(9));
+        app.apply_picker_results(&egui::Context::default());
+        assert_eq!(app.combo_entries[0].keys[0], trigger(9));
+        assert_eq!(app.combo_entries[0].keys[1], KeyBinding::Vial(5));
+        app.combo_synced_entries = app.combo_entries.clone();
+        app.keycode_picker.supports_rmk_native_key_actions = false;
+        app.undo_combo_edit();
+        assert_eq!(app.combo_entries[0].keys[0], trigger(7));
+        assert!(app.check_combo_action_assignments().is_ok());
+        app.mark_combo_dirty();
+        assert!(app.check_combo_action_assignments().is_err());
+    }
+
+    #[test]
+    fn combo_trigger_permission_requires_both_rynk_and_native_key_capability() {
+        assert!(combo_picker_allows_native_actions(ComboPickField::Output, false, false, true));
+        assert!(!combo_picker_allows_native_actions(ComboPickField::Output, true, true, false));
+        assert!(!combo_picker_allows_native_actions(ComboPickField::Trigger(0), false, true, true));
+        assert!(!combo_picker_allows_native_actions(ComboPickField::Trigger(0), true, false, true));
+        assert!(combo_picker_allows_native_actions(ComboPickField::Trigger(0), true, true, false));
     }
 
     #[test]

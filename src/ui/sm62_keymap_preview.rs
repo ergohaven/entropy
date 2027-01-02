@@ -80,6 +80,7 @@ fn paint_sm62_keymap_glyph(
 }
 
 fn paint_sm62_keymap(
+    palette: SplitDisplayPalette,
     ui: &egui::Ui,
     screen: egui::Rect,
     cyrillic: bool,
@@ -87,9 +88,9 @@ fn paint_sm62_keymap(
     side: usize,
 ) {
     let scale = screen.width() / 240.0;
-    let bg = Color32::from_rgb(7, 7, 5);
-    let fg = Color32::from_rgb(131, 127, 118);
-    let accent = Color32::from_rgb(242, 219, 149);
+    let bg = palette.background;
+    let fg = palette.subdued;
+    let accent = palette.accent;
     let (latin, secondary) = if side == 0 {
         (&LEFT_LEGENDS, &LEFT_SECONDARY)
     } else {

@@ -259,6 +259,9 @@ fn universal_geometry_shared_worker_keeps_rynk_macros_and_returned_session() {
     let mut initial = Stored::new(1, 1, 1);
     initial.capabilities.max_macros = 2;
     initial.macros = vec![Vec::new(), Vec::new()];
+    app.keycode_picker.rynk_board = true;
+    app.keycode_picker.macro_count = usize::from(initial.capabilities.max_macros);
+    app.keycode_picker.supports_macro = app.keycode_picker.macro_count > 0;
     let (board, stored) = board(initial);
     app.hid_device = Some(RynkSession::new(link("geometry-rynk-macro-worker", &board)).into());
     app.keycode_picker.macro_texts = vec![b"ab".to_vec(), Vec::new()];
@@ -277,9 +280,9 @@ fn universal_geometry_shared_worker_keeps_rynk_macros_and_returned_session() {
         VialHidTaskStart::Started
     );
     assert!(app.hid_device.is_none());
-    drain(&mut app, &ctx);
+    poll_until_vial_hid_idle(&mut app, &ctx);
     assert!(app.hid_device.as_ref().unwrap().is_rynk());
-    assert!(!app.keycode_picker.macros_dirty);
+    assert!(!app.keycode_picker.macros_dirty, "{}", app.status_msg);
     assert!(!app.import_report_open);
     let written = stored.lock().unwrap();
     assert!(!written.writes().is_empty());

@@ -16,7 +16,7 @@ pub(super) enum QmkSettingWritePolicy {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn qmk_setting_write_policy(qsid: u16) -> QmkSettingWritePolicy {
-    if matches!(qsid, 120..=124 | 142 | 143 | 230..=249) {
+    if matches!(qsid, 120..=124 | 142 | 143 | 230..=251) {
         QmkSettingWritePolicy::VerifiedReadback
     } else {
         QmkSettingWritePolicy::SetOnly
@@ -48,6 +48,9 @@ enum SettingsWriteTarget {
     OneShot {
         display_label: String,
     },
+    AutoShift {
+        display_label: String,
+    },
     LayerLed {
         display_label: String,
     },
@@ -63,6 +66,7 @@ impl SettingsWriteTarget {
             | Self::Touchpad { display_label }
             | Self::TapHold { display_label }
             | Self::OneShot { display_label }
+            | Self::AutoShift { display_label }
             | Self::LayerLed { display_label }
             | Self::Display { display_label } => display_label,
         }
@@ -83,6 +87,9 @@ impl SettingsWriteTarget {
             }
             Self::OneShot { display_label } => {
                 format!("one-shot field={display_label:?}")
+            }
+            Self::AutoShift { display_label } => {
+                format!("auto-shift field={display_label:?}")
             }
             Self::LayerLed { display_label } => {
                 format!("layer-led field={display_label:?}")
@@ -167,6 +174,7 @@ impl SettingsWriteTarget {
                 layer_led_settings.set_value(qsid, readback);
             }
             Self::Display { .. } => display_settings.reconcile_display_readback(qsid, readback),
+            Self::AutoShift { .. } => {} // Applied on every successful SET below.
         }
     }
 }
@@ -335,7 +343,7 @@ fn retry_sm62_setting_io<T>(
     qsid: u16,
     mut operation: impl FnMut() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    let attempts = if (230..=249).contains(&qsid) { 3 } else { 1 };
+    let attempts = if (230..=251).contains(&qsid) { 3 } else { 1 };
     for attempt in 0..attempts {
         match operation() {
             Ok(value) => return Ok(value),
@@ -362,7 +370,7 @@ fn setting_error_is_disconnect(qsid: u16, error: &anyhow::Error) -> bool {
     // LVGL paints the first full frame. A timeout is a failed setting I/O,
     // not proof that Windows lost the USB device. Only retire the selected
     // HID session when the transport reports an actual disconnect.
-    if (230..=249).contains(&qsid) {
+    if (230..=251).contains(&qsid) {
         crate::hid::is_transport_disconnect_error(error)
     } else {
         crate::hid::is_disconnect_error(error)
@@ -390,7 +398,7 @@ pub(super) fn write_qmk_setting_value(
 ) -> (Result<u16, ModuleSettingWritebackError>, bool) {
     let disconnected = std::cell::Cell::new(false);
     let write = || {
-        if (230..=249).contains(&qsid) {
+        if (230..=251).contains(&qsid) {
             log::debug!("SM62 setting SET start qsid={qsid} requested={requested}");
         }
         let result = retry_sm62_setting_io(hid, qsid, || {
@@ -400,7 +408,7 @@ pub(super) fn write_qmk_setting_value(
                 hid.set_qmk_setting_u8(qsid, requested as u8)
             }
         });
-        if (230..=249).contains(&qsid) {
+        if (230..=251).contains(&qsid) {
             log::debug!("SM62 setting SET finished qsid={qsid} ok={}", result.is_ok());
         }
         result.map_err(|error| {
@@ -415,7 +423,7 @@ pub(super) fn write_qmk_setting_value(
             let delay = setting_readback_delay(qsid, readback_attempt);
             readback_attempt += 1;
             std::thread::sleep(delay);
-            if (230..=249).contains(&qsid) {
+            if (230..=251).contains(&qsid) {
                 log::debug!("SM62 setting GET start qsid={qsid} attempt={readback_attempt}");
             }
             let result = retry_sm62_setting_io(hid, qsid, || {
@@ -425,7 +433,7 @@ pub(super) fn write_qmk_setting_value(
                     hid.get_qmk_setting_u8(qsid).map(|readback| readback as u16)
                 }
             });
-            if (230..=249).contains(&qsid) {
+            if (230..=251).contains(&qsid) {
                 log::debug!("SM62 setting GET finished qsid={qsid} ok={}", result.is_ok());
             }
             result.map_err(|error| {
@@ -578,6 +586,12 @@ impl EntropyApp {
         let universal = self.qmk_universal_field(qsid).is_some_and(|(index, field)| {
             self.module_settings.groups[index].title == group_title && field.title == field_title
         });
+        let phenom_display = self.module_settings.groups.iter().any(|group| {
+            group.title == group_title && group.fields.iter().any(|field| {
+                field.qsid == qsid && field.title == field_title
+                    && super::display_settings_ui::phenom_display_module_field(group, field)
+            })
+        });
         self.queue_settings_write(SettingsWriteRequest {
             id: 0,
             generation: self.settings_write_generation,
@@ -586,7 +600,7 @@ impl EntropyApp {
             old_value,
             requested,
             target: SettingsWriteTarget::Module {
-                verified_readback: universal
+                verified_readback: universal || phenom_display
                     || (qsid == 352 && self.module_settings.groups.iter().any(|group|
                     group.title == group_title && group.is_k03_global_encoder_step())),
                 universal,
@@ -651,6 +665,31 @@ impl EntropyApp {
             old_value,
             requested,
             target: SettingsWriteTarget::OneShot { display_label },
+        });
+    }
+
+    pub(super) fn queue_auto_shift_setting_write(
+        &mut self,
+        display_label: &str,
+        qsid: u16,
+        old_value: u16,
+        requested: u16,
+    ) {
+        let width = match qsid {
+            3 => 1,
+            4 => 2,
+            _ => return,
+        };
+        self.queue_settings_write(SettingsWriteRequest {
+            id: 0,
+            generation: self.settings_write_generation,
+            qsid,
+            width,
+            old_value,
+            requested,
+            target: SettingsWriteTarget::AutoShift {
+                display_label: display_label.to_owned(),
+            },
         });
     }
 
@@ -780,7 +819,7 @@ impl EntropyApp {
             #[cfg(target_os = "macos")]
             let _hid_lock = hid_device.macos_hid_operation_lock();
 
-            let (result, disconnected) = if (230..=249).contains(&request.qsid) {
+            let (result, disconnected) = if (230..=251).contains(&request.qsid) {
                 hid_device.with_host_output_paused_for_settings(|| {
                     run_settings_write(&hid_device, &request)
                 })
@@ -882,7 +921,7 @@ impl EntropyApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn record_superseded_sm62_readback(&mut self, request: &SettingsWriteRequest, readback: u16) {
-        if !request.target.is_display() || !(230..=249).contains(&request.qsid) { return; }
+        if !request.target.is_display() || !(230..=251).contains(&request.qsid) { return; }
         // Readback is still confirmed even if superseded by another edit.
         // Use the one protocol decoder, but retain all newer desired values.
         let mut observed = self.display_settings.clone();
@@ -896,6 +935,7 @@ impl EntropyApp {
         self.display_settings.confirmed_sm62_language_values = observed.confirmed_sm62_language_values;
         self.display_settings.confirmed_sm62_stars_values = observed.confirmed_sm62_stars_values;
         self.display_settings.confirmed_sm62_screens_off_values = observed.confirmed_sm62_screens_off_values;
+        self.display_settings.sm62_color_scheme = observed.sm62_color_scheme;
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -943,6 +983,17 @@ impl EntropyApp {
                 if request.target.is_touchpad() {
                     self.qmk_settings_write_queue
                         .record_confirmed_value(request.qsid, readback);
+                }
+                if matches!(request.target, SettingsWriteTarget::AutoShift { .. }) {
+                    // Track the last acknowledged value even when there is a
+                    // newer draft; that draft may fail without reaching the board.
+                    match request.qsid {
+                        3 => {
+                            self.auto_shift_options = AutoShiftOptionsState::from_bits(readback as u8)
+                        }
+                        4 => self.auto_shift_timeout = Some(readback),
+                        _ => {}
+                    }
                 }
                 let current = self.settings_write_queue.complete(
                     request.id,
@@ -1018,6 +1069,15 @@ impl EntropyApp {
                             request.qsid,
                             *actual,
                         );
+                    }
+                    if matches!(request.target, SettingsWriteTarget::AutoShift { .. })
+                        && request.qsid == 4
+                        && self.auto_shift_timeout_text == request.requested.to_string()
+                    {
+                        self.auto_shift_timeout_text = self
+                            .auto_shift_timeout
+                            .map(|timeout| timeout.to_string())
+                            .unwrap_or_default();
                     }
                     self.status_msg = crate::i18n::tr_catalog_format(
                         self.app_settings.language,

@@ -6,8 +6,8 @@ mod clock_centering_tests {
     fn clock_meshes(ctx: &egui::Context, time: &str, scale: f32, fallback: bool) -> Vec<egui::Mesh> {
         let output = crate::app::discard_texture_deltas(ctx.run_ui(egui::RawInput::default(), |ui| {
             let screen = egui::Rect::from_min_size(egui::pos2(11.0, 13.0), egui::vec2(240.0, 280.0) * scale);
-            if fallback { paint_sm62_clock_fallback(ui, screen); }
-            else { paint_sm62_clock_time(ui, screen, time); }
+            if fallback { paint_sm62_clock_fallback(default_split_preview(), ui, screen); }
+            else { paint_sm62_clock_time(default_split_preview(), ui, screen, time); }
         }));
         output.shapes.into_iter().filter_map(|s| match s.shape {
             egui::Shape::Mesh(mesh) => Some((*mesh).clone()), _ => None,

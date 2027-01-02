@@ -19,6 +19,18 @@ fn vial_cache_dir() -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn connect_with_optional_rgb_retry<T>(
+    may_reopen: bool,
+    mut attempt: impl FnMut(bool, &mut bool) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut retired_during_rgb = false;
+    match attempt(false, &mut retired_during_rgb) {
+        Err(_) if may_reopen && retired_during_rgb => attempt(true, &mut false),
+        result => result,
+    }
+}
+
 const VIAL_DEFINITION_CACHE_VERSION: u8 = 4;
 const QMK_SETTINGS_CACHE_VERSION: u8 = 8;
 
@@ -273,34 +285,36 @@ fn load_cached_qmk_settings(
 // Discover capabilities on each connection; the disk cache is only a fallback.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct LiveQmkHostCapabilities {
+pub(crate) struct LiveQmkHostCapabilities {
     settings_confirmed: bool,
     extended_protocol: bool,
-    legacy_lcd_clock: bool,
+    lcd_clock: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LiveQmkHostCapabilities {
-    fn apply(self, layout: &mut KeyboardLayout) {
+    pub(crate) fn apply(self, layout: &mut KeyboardLayout) {
         layout.live_features.qmk_settings_confirmed = self.settings_confirmed;
         layout.live_features.extended_host_protocol = self.extended_protocol;
-        layout.live_features.time |= self.legacy_lcd_clock;
+        layout.live_features.time |= self.lcd_clock;
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn current_qmk_settings(
+pub(crate) fn current_qmk_settings(
     definition: &serde_json::Value,
     query: impl FnOnce() -> anyhow::Result<Vec<u16>>,
     fallback: impl FnOnce() -> Option<Vec<u16>>,
 ) -> (Vec<u16>, LiveQmkHostCapabilities) {
     match query() {
         Ok(settings) => {
+            let qmk = !is_rmk_vial_definition(definition);
+            let phenom_clock = qmk && crate::qmk_hid_host::supports_phenom_lcd_clock(definition, &settings);
             let host = LiveQmkHostCapabilities {
                 settings_confirmed: true,
-                extended_protocol: crate::qmk_hid_host::supports_extended_host_protocol(&settings),
-                legacy_lcd_clock: !is_rmk_vial_definition(definition)
-                    && crate::qmk_hid_host::supports_legacy_lcd_clock(definition, &settings),
+                extended_protocol: phenom_clock || crate::qmk_hid_host::supports_extended_host_protocol(&settings),
+                lcd_clock: phenom_clock
+                    || (qmk && crate::qmk_hid_host::supports_legacy_lcd_clock(definition, &settings)),
             };
             (settings, host)
         }
@@ -742,6 +756,7 @@ impl EntropyApp {
             self.combo_pick_target = None;
             self.combo_dirty = false;
             self.combo_synced_entries.clear();
+            self.combo_undo_recovery = None;
             self.combo_edit_revision = self.combo_edit_revision.wrapping_add(1);
             self.combo_attempted_revision = None;
             self.combo_names_dirty = false;
@@ -813,7 +828,10 @@ impl EntropyApp {
             return;
         }
         let language = self.app_settings.language;
-        let supplied_hid = self.connect_hid.take();
+        let mut supplied_hid = self.connect_hid.take();
+        // A borrowed/export session must never be replaced with a fresh
+        // writable connection. Only the normal GUI connect owns its endpoint.
+        let may_reopen = supplied_hid.is_none() && !self.headless;
 
         std::thread::spawn(move || {
             let progress = |message: &str| -> Result<(), String> {
@@ -823,20 +841,25 @@ impl EntropyApp {
                 let _ = tx.send(ConnectTaskMessage::Progress(message.to_owned()));
                 Ok(())
             };
-            let result = (|| -> Result<ConnectResult, String> {
+            let result = connect_with_optional_rgb_retry(may_reopen, |skip_rgb, retired_during_rgb| {
                 if dev.firmware == FirmwareProtocol::Rynk {
                     return Self::connect_rynk(&dev, language, &progress);
                 }
                 use crate::hid::HidDevice;
 
-                progress("Opening HID device…")?;
+                if skip_rgb {
+                    progress("Reconnecting without RGB settings…")?;
+                    log::info!("Opening a fresh HID session after the optional RGB read retired the previous one");
+                } else {
+                    progress("Opening HID device…")?;
+                }
                 log::info!(
                     "Opening HID device: {} {:04X}:{:04X}",
                     dev.name,
                     dev.vendor_id,
                     dev.product_id
                 );
-                let opened = match supplied_hid {
+                let opened = match supplied_hid.take() {
                     Some(hid) => Ok(hid),
                     None => HidDevice::open_fresh_for(&dev),
                 };
@@ -1336,6 +1359,18 @@ impl EntropyApp {
                 } else {
                     ((0, 0, 0, 0, 0), Default::default())
                 };
+                let action_evidence = if live_host_capabilities.settings_confirmed
+                    && rmk_native_capabilities.version == 0
+                    && !is_rmk_vial_definition(&json)
+                {
+                    action_evidence.with_legacy_ruen_macro_slots(
+                        vial_protocol,
+                        &json,
+                        &supported_qmk_settings,
+                    )
+                } else {
+                    action_evidence
+                };
                 let vial_features = VialFeatureSupport {
                     action_firmware: if rmk_native_capabilities.version != 0 {
                         crate::action_support::FirmwareFamily::Rmk
@@ -1370,11 +1405,7 @@ impl EntropyApp {
                                 } else {
                                     None
                                 };
-                                entries.push(ComboEntry {
-                                    keys,
-                                    output: output.into(),
-                                    layer,
-                                });
+                                entries.push(ComboEntry::from_vial(keys, output, layer));
                             }
                             Err(e) => {
                                 log::warn!("get_combo({i}): {e}");
@@ -1426,17 +1457,21 @@ impl EntropyApp {
                     )
                 };
 
-                let rgb_settings = if staged_initial_load {
-                    RgbSettingsState::default()
-                } else if layer_led_settings.supported && layout.lighting_mode.is_none() {
-                    // hpd3-style Ergohaven boards use QMK RGBLight internally only as a
-                    // transport for per-layer LEDs. If the Vial definition does not
-                    // explicitly advertise a standard lighting backend, expose Layer LEDs
-                    // instead of the generic RGB page.
+                // Without a declared lighting backend, the generic RGB loader
+                // has nothing to read (including devices with only Layer LEDs).
+                let rgb_settings = if skip_rgb || staged_initial_load || layout.lighting_mode.is_none() {
                     RgbSettingsState::default()
                 } else {
                     progress("Reading RGB settings…")?;
-                    load_rgb_settings(&dev_conn, &layout)
+                    if !dev_conn.is_transport_available() {
+                        return Err("HID transport retired before the RGB settings read".into());
+                    }
+                    let settings = load_rgb_settings(&dev_conn, &layout);
+                    if !dev_conn.is_transport_available() {
+                        *retired_during_rgb = true;
+                        return Err("HID transport retired during the optional RGB settings read".into());
+                    }
+                    settings
                 };
 
                 let display_settings = if dev.supports_dedicated_display_settings()
@@ -1571,7 +1606,7 @@ impl EntropyApp {
                     &json,
                     rmk_native_capabilities.vial_macro_ext,
                 );
-                let deferred_load = if staged_initial_load {
+                let mut deferred_load = if staged_initial_load {
                     let definition_fingerprint = vial_definition_fingerprint(&json)
                         .map_err(|error| format!("Layout fingerprint failed: {error}"))?;
                     let modules_supported = module_settings.supported;
@@ -1615,6 +1650,14 @@ impl EntropyApp {
                 } else {
                     DeferredDeviceLoadState::complete(layer_count)
                 };
+                if skip_rgb && layout.supports_rgb {
+                    // The editor can use the fresh keymap, but the omitted
+                    // lighting state must not be sold as a complete backup.
+                    deferred_load.set_section_status(
+                        DeferredLoadSection::Rgb,
+                        DeferredLoadStatus::Failed("Failed to read RGB lighting settings".into()),
+                    );
+                }
 
                 let native_rmk_marker = supports_rmk_native_key_actions
                     || supports_rmk_native_combo_output
@@ -1711,7 +1754,7 @@ impl EntropyApp {
                     deferred_load,
                     rynk_read_losses: Vec::new(),
                 })
-            })();
+            });
 
             let result = result.and_then(ConnectResult::require_live_transport);
             let _ = tx.send(ConnectTaskMessage::Done(Box::new(result)));
@@ -1840,6 +1883,34 @@ mod tests {
         host.apply(&mut layout);
         assert!(!layout.live_features.time);
         assert!(!layout.live_features.extended_host_protocol);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn phenom_split_lcd_enables_time_and_date_only_with_live_display_fields() {
+        let mut definition = legacy_lcd_definition();
+        definition["settings"] = serde_json::json!([
+            {"name":"Phenom left display", "fields":[
+                {"qsid":450,"type":"select","title":"Default mode","variants":["Clock","Player","Layout"]},
+                {"qsid":460,"type":"boolean","title":"Show date","bit":0}
+            ]},
+            {"name":"Phenom right display", "fields":[
+                {"qsid":455,"type":"select","title":"Default mode","variants":["Clock","Player","Layout"]},
+                {"qsid":461,"type":"boolean","title":"Show date","bit":0}
+            ]}
+        ]);
+        let ids = [450, 455, 460, 461];
+        let cap = |settings: &[u16]| current_qmk_settings(&definition, || Ok(settings.to_vec()), || None).1;
+        let mut layout = KeyboardLayout::from_vial_json(&definition).unwrap();
+        assert!(!layout.live_features.time);
+        cap(&ids).apply(&mut layout);
+        assert!(layout.live_features.time && layout.live_features.extended_host_protocol);
+        assert!(!cap(&ids[..3]).lcd_clock);
+        let (_, cached) = current_qmk_settings(&definition, || Err(anyhow::anyhow!("unavailable")), || Some(ids.to_vec()));
+        assert!(!cached.lcd_clock && !cached.extended_protocol);
+        definition["settings"][0]["fields"][0]["title"] = "Unrelated".into();
+        let (_, mismatched) = current_qmk_settings(&definition, || Ok(ids.to_vec()), || None);
+        assert!(!mismatched.lcd_clock && !mismatched.extended_protocol);
     }
 
     #[test]

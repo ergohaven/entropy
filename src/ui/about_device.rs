@@ -851,6 +851,7 @@ impl EntropyApp {
 
     pub(super) fn draw_about_entropy_page(&mut self, ui: &mut egui::Ui, content_rect: egui::Rect) {
         let lang = self.app_settings.language;
+        let flatpak_updates = crate::app::app_updates_managed_by_flatpak();
         let subtitle = tr_catalog_format(
             lang,
             "about.app_version",
@@ -860,11 +861,15 @@ impl EntropyApp {
             lang,
             "about.app_updates",
             "about.app_updates_tip",
-            app_update_summary(lang, &self.update_check),
+            if flatpak_updates {
+                tr_catalog(lang, "about.app_updates_flatpak").to_owned()
+            } else {
+                app_update_summary(lang, &self.update_check)
+            },
         )];
         let checking = matches!(self.update_check, UpdateCheckState::Checking { .. });
         let ready = match &self.update_check {
-            UpdateCheckState::Ready(result) => Some(result),
+            UpdateCheckState::Ready(result) if !flatpak_updates => Some(result),
             _ => None,
         };
         let download = ready
@@ -893,7 +898,9 @@ impl EntropyApp {
                 about_actions(
                     ui,
                     viewport,
-                    2 + usize::from(ready.is_some()) + usize::from(download.is_some()),
+                    1 + usize::from(!flatpak_updates)
+                        + usize::from(ready.is_some())
+                        + usize::from(download.is_some()),
                     |ui, size| {
                         if crate::ui_style::modern_button(
                             ui,
@@ -906,7 +913,9 @@ impl EntropyApp {
                         {
                             show_licenses = true;
                         }
-                        retry = update_button(ui, lang, size, checking);
+                        if !flatpak_updates {
+                            retry = update_button(ui, lang, size, checking);
+                        }
                         if let Some(result) = ready {
                             browser_button(
                                 ui,

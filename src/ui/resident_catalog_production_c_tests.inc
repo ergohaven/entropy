@@ -35,7 +35,7 @@ fn sm62_device_catalog_manual_selection_reaches_production_c_on_both_usb_roles()
         let mut bridge=crate::qmk_hid_host::test_start_bridge(device.clone(),Default::default(),hid.shared_output(),None,crate::qmk_hid_host::HostProtocol::Selected(false),||None);
         bridge.bind_selected_application_layout_device(key);bridge.set_selected_application_layout_support(true);
         bridge.set_application_layout_snapshot(crate::application_layouts::ApplicationLayoutSnapshot::firmware_default());
-        if dedicated {assert!(bridge.adopt_selected_hid(hid).is_ok());} else {app.shared_hid_output=hid.shared_output();app.hid_device=Some(hid.into());}
+        if dedicated {assert!(bridge.adopt_selected_hid(hid, false).is_ok());} else {app.shared_hid_output=hid.shared_output();app.hid_device=Some(hid.into());}
         app.qmk_hid_hosts.insert(device.path.clone(),bridge);
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(12);
         loop {app.update_application_layout_runtime_with(Default::default());if app.application_layout_settings().unwrap().layouts[&id].layers[0][0]==9 {break;}assert!(std::time::Instant::now()<deadline,"confirmed C profile never reached the standard menu, role={role}, dedicated={dedicated}");std::thread::sleep(std::time::Duration::from_millis(5));}

@@ -1,6 +1,16 @@
 use super::combo_settings_ui::{GuidedEditorControlRow, rule_metadata_field};
 use super::*;
 
+impl AltRepeatPickField {
+    pub(super) fn binding_target(self) -> crate::keycode_picker::BindingTarget {
+        use crate::keycode_picker::BindingTarget;
+        match self {
+            Self::LastKey => BindingTarget::AltRepeatTrigger,
+            Self::AltKey => BindingTarget::AltRepeatOutput,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AltRepeatRow {
     Heading(&'static str),
@@ -111,6 +121,35 @@ fn alt_repeat_full_editor_starts_with_metadata_and_guide_ends_with_it() {
 
 #[cfg(test)]
 #[test]
+fn alt_repeat_uses_executable_fields_without_the_regular_key_catalog() {
+    let _storage = ScopedTempConfig::new();
+    let ctx = egui::Context::default();
+    let mut app = EntropyApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+    let (hid, recorder) = crate::hid::HidDevice::test_device();
+    app.hid_device = Some(hid.into());
+    app.alt_repeat_entries = vec![AltRepeatKeyEntry::default()];
+    app.keycode_picker.action_firmware = crate::action_support::FirmwareFamily::Qmk;
+    app.keycode_picker.supports_alt_repeat_key = true;
+    app.keycode_picker.layer_count = 3;
+    for (field, modifier_allowed) in [(AltRepeatPickField::LastKey, false), (AltRepeatPickField::AltKey, true)] {
+        app.open_alt_repeat_picker(field);
+        assert!(app.keycode_picker.picker_value_supported(0x0090), "KC_LANG1 is a repeatable keyboard usage");
+        assert_eq!(app.keycode_picker.picker_value_supported(0x00E1), modifier_allowed);
+        assert!(!app.keycode_picker.picker_value_supported(crate::keycode::QK_ALT_REPEAT_KEY));
+    }
+    assert!(!app.keycode_picker.picker_value_supported(0x5082)); // missing layer
+    assert!(!app.keycode_picker.picker_value_supported(0x1104)); // Vial cannot replay the right-hand chord
+    assert!(app.keycode_picker.assign_picker_binding(0x5042.into()));
+    app.apply_picker_results(&ctx);
+    assert_eq!(app.alt_repeat_entries[0].alt_keycode, 0x5042);
+    assert_eq!(app.alt_repeat_undo_stack.len(), 1);
+    let requests = recorder.requests();
+    let set = requests.iter().find(|r| r[..4] == [0xFE, 0x0D, 0x08, 0]).unwrap();
+    assert_eq!(&set[4..10], &[0, 0, 0x42, 0x50, 0, 0x08]);
+}
+
+#[cfg(test)]
+#[test]
 fn alt_repeat_metadata_clear_and_undo_do_not_write_hid() {
     let _storage = ScopedTempConfig::new();
     let mut app = EntropyApp::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
@@ -161,7 +200,7 @@ impl EntropyApp {
         );
     }
 
-    fn push_alt_repeat_undo(&mut self) {
+    pub(super) fn push_alt_repeat_undo(&mut self) {
         self.push_alt_repeat_undo_with_metadata(None);
     }
 
@@ -214,7 +253,8 @@ impl EntropyApp {
     fn open_alt_repeat_picker(&mut self, target: AltRepeatPickField) {
         self.alt_repeat_pick_target = Some(target);
         self.keycode_picker
-            .open_regular_key_picker_with_mod_key(true);
+            .open_full_key_picker(crate::keycode_picker::KeycodeTab::Basic);
+        self.keycode_picker.set_assignment_target(target.binding_target());
     }
 
     pub(super) fn open_alt_repeat_window_compact(&mut self) {

@@ -67,14 +67,14 @@ APPIMAGE_FIXTURE = r'''#!/bin/sh
 r=squashfs-root
 mkdir -p "$r/usr/bin" "$r/usr/share/applications" "$r/usr/share/metainfo" \
   "$r/usr/share/icons/hicolor/16x16/apps" "$r/usr/share/icons/hicolor/256x256/apps"
-for f in entropy.desktop entropy.png .DirIcon usr/share/applications/entropy.desktop \
+for f in entropy-eh.desktop entropy-eh.png .DirIcon usr/share/applications/entropy-eh.desktop \
   usr/share/metainfo/com.ergohaven.entropy.metainfo.xml \
-  usr/share/icons/hicolor/16x16/apps/entropy.png usr/share/icons/hicolor/256x256/apps/entropy.png; do
+  usr/share/icons/hicolor/16x16/apps/entropy-eh.png usr/share/icons/hicolor/256x256/apps/entropy-eh.png; do
   : > "$r/$f"
 done
-printf '#!/bin/sh\n' > "$r/usr/bin/entropy"
+printf '#!/bin/sh\n' > "$r/usr/bin/entropy-eh"
 printf '#!/bin/sh\necho "starting on linux"\nexit 1\n' > "$r/AppRun"
-chmod 0755 "$r/usr/bin/entropy" "$r/AppRun"
+chmod 0755 "$r/usr/bin/entropy-eh" "$r/AppRun"
 '''
 
 
@@ -108,17 +108,17 @@ class LinuxVerifierVersions(unittest.TestCase):
                                 ('archlinux', '-1-aarch64.pkg.tar.zst')):
                 version = '9.9' if fault == 'version' else versions[fmt]
                 separator = '_' if fmt == 'deb' else '-'
-                (dist / f'ergohaven-entropy{separator}{version}{suffix}').write_text('archive fixture only')
+                (dist / f'entropy-eh{separator}{version}{suffix}').write_text('archive fixture only')
             appimage = dist / f'entropy-v{expected}-aarch64.AppImage'
             appimage.write_text(APPIMAGE_FIXTURE)
             appimage.chmod(0o755)
             paths = [
-                'usr/bin/entropy', 'usr/share/applications/entropy.desktop',
+                'usr/bin/entropy-eh', 'usr/share/applications/entropy-eh.desktop',
                 'usr/share/metainfo/com.ergohaven.entropy.metainfo.xml',
                 'usr/lib/udev/rules.d/59-vial.rules',
-                *(f'usr/share/icons/hicolor/{size}x{size}/apps/entropy.png'
+                *(f'usr/share/icons/hicolor/{size}x{size}/apps/entropy-eh.png'
                   for size in (16, 32, 48, 64, 128, 256)),
-                'usr/share/doc/ergohaven-entropy/LICENSE',
+                'usr/share/doc/entropy-eh/LICENSE',
             ]
             listing = []
             for index, path in enumerate(paths):
@@ -168,7 +168,7 @@ with open(os.environ['FIXTURE_DOCKER_LOG'], 'a') as stream:
                                      env=env, text=True, capture_output=True)
             if fault is not None:
                 self.assertNotEqual(package.returncode, 0, package.stdout)
-                diagnostic = {'version': "version is '9.9'", 'missing': 'missing usr/share/applications/entropy.desktop',
+                diagnostic = {'version': "version is '9.9'", 'missing': 'missing usr/share/applications/entropy-eh.desktop',
                               'mode': 'has mode -rw-rw-r--', 'marker': 'udev rule lacks'}[fault]
                 self.assertEqual(package.stderr.count(diagnostic), 3, package.stderr)
                 return

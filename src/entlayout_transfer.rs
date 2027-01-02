@@ -149,6 +149,7 @@ enum Place {
     Key,
     Encoder,
     Combo,
+    ComboTrigger,
     TapDance,
     OverrideTrigger,
     OverrideReplacement,
@@ -316,6 +317,7 @@ fn validate_source(source: &EntLayoutFile) -> Result<Option<SourceControls>> {
         }
     }
     for entry in &source.data.combos.entries {
+        entry.validate_triggers()?;
         validate_native_pair(
             source.version,
             entry.native_output.as_deref(),
@@ -624,8 +626,8 @@ impl Reserved {
             }
         }
         for e in &bundle.data.combos.entries {
-            for code in e.keys {
-                r.code(code);
+            for binding in e.trigger_bindings() {
+                r.binding(binding);
             }
             r.binding(entlayout_dynamic_binding(
                 bundle.version,
@@ -1331,7 +1333,9 @@ impl Planner<'_> {
                 self.app.keycode_picker.magic_keycodes,
             )?;
         }
-        let binding = if !self.rynk && matches!(place, Place::OverrideTrigger | Place::OverrideReplacement) {
+        let binding = if !self.rynk && matches!(place, Place::ComboTrigger) {
+            KeyBinding::Vial(crate::rynk::dynamic::vial_combo_trigger(binding)?)
+        } else if !self.rynk && matches!(place, Place::OverrideTrigger | Place::OverrideReplacement) {
             let entry = KeyOverrideEntry { trigger: binding, ..Default::default() };
             KeyBinding::Vial(crate::rynk::dynamic::vial_key_override(&entry)?.0)
         } else { binding };
@@ -1344,7 +1348,7 @@ impl Planner<'_> {
                         .keycode_picker
                         .supports_rmk_native_tap_dance_actions
                 }
-                Place::Profile | Place::Encoder | Place::OverrideTrigger | Place::OverrideReplacement => false,
+                Place::Profile | Place::Encoder | Place::ComboTrigger | Place::OverrideTrigger | Place::OverrideReplacement => false,
             };
             anyhow::ensure!(
                 supported,
@@ -1374,6 +1378,7 @@ impl Planner<'_> {
             Place::Key | Place::Profile => crate::keycode_picker::BindingTarget::Key,
             Place::Encoder => crate::keycode_picker::BindingTarget::Encoder,
             Place::Combo => crate::keycode_picker::BindingTarget::ComboOutput,
+            Place::ComboTrigger => crate::keycode_picker::BindingTarget::ComboTrigger,
             Place::TapDance => crate::keycode_picker::BindingTarget::TapDance,
             Place::OverrideTrigger if binding.is_no() => crate::keycode_picker::BindingTarget::Key,
             Place::OverrideTrigger => crate::keycode_picker::BindingTarget::OverrideTrigger,
@@ -1528,7 +1533,7 @@ impl Planner<'_> {
         }
         for i in 0..self.source.data.combos.entries.len() {
             let entry = self.source.data.combos.entries[i].clone();
-            if entry.keys.iter().all(|&c| c == 0)
+            if entry.trigger_bindings().all(|binding| binding == KeyBinding::Vial(0))
                 && entry.output == 0
                 && entry.native_output.is_none()
                 && entry.rynk_output.is_none()
@@ -1564,6 +1569,9 @@ impl Planner<'_> {
     }
 
     fn combo(&mut self, source: usize, mut entry: EntComboEntry) -> Result<()> {
+        // Cross-keyboard Rynk apply still preserves its complete dynamic pool.
+        anyhow::ensure!(!self.rynk, "The portable Rynk writer retains existing Combo resources");
+        anyhow::ensure!(entry.extra_keys.is_empty(), "Vial supports at most four Combo triggers");
         anyhow::ensure!(
             self.source.data.combos.term.is_none()
                 || self.source.data.combos.term == self.bundle.data.combos.term,
@@ -1579,10 +1587,12 @@ impl Planner<'_> {
                 .is_none_or(|l| usize::from(l) < self.bundle.keyboard.layers),
             "Missing Combo layer"
         );
-        for code in &mut entry.keys {
-            *code = self.code(*code)?;
-            self.app.check_action_assignment((*code).into(), None, crate::keycode_picker::BindingTarget::ComboTrigger).map_err(anyhow::Error::msg)?;
+        let mut keys = [0; 4];
+        for (code, binding) in keys.iter_mut().zip(entry.trigger_bindings()) {
+            *code = crate::rynk::dynamic::vial_combo_trigger(self.binding(binding, Place::ComboTrigger)?)?;
         }
+        entry.keys = keys;
+        entry.native_keys = None;
         let binding = entlayout_dynamic_binding(
             self.source.version,
             entry.output,
@@ -1597,10 +1607,6 @@ impl Planner<'_> {
             &mut entry.native_output,
             &mut entry.rynk_output,
         )?;
-        anyhow::ensure!(
-            !self.rynk,
-            "Rynk Combo slot occupancy cannot be certified from projected trigger keycodes"
-        );
         for old in &self.bundle.data.combos.entries {
             if same_serialized(old, &entry)? {
                 return Ok(());
@@ -1626,6 +1632,8 @@ impl Planner<'_> {
             .enumerate()
             .find(|(i, e)| {
                 e.keys == [0; 4]
+                    && e.native_keys.is_none()
+                    && e.extra_keys.is_empty()
                     && e.output == 0
                     && e.native_output.is_none()
                     && e.rynk_output.is_none()
@@ -2619,9 +2627,6 @@ mod tests {
         use rmk_types::action::{Action, KeyAction};
         let definition: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/phenom-universal-symbols-test1.json")).unwrap();
         let mut target = fixture();
-        // Match the inert fixture's actual loaded snapshot, including empty
-        // macro slots; zero capacity with nonempty macro_texts is inconsistent.
-        target.keycode_picker.macro_count = target.keycode_picker.macro_texts.len();
         let custom = KeyboardLayout::from_vial_json(&definition).unwrap().custom_keycodes;
         target.keycode_picker.action_firmware = crate::action_support::FirmwareFamily::Qmk;
         target.keycode_picker.custom_keycodes = custom.iter().enumerate()
@@ -2689,6 +2694,7 @@ mod tests {
     fn macro_merge_reserves_empty_referenced_target_slots_and_checks_bytes() {
         let mut target = fixture();
         target.keycode_picker.macro_count = 3;
+        target.keycode_picker.supports_macro = true;
         target.keycode_picker.macro_texts = vec![b"occupied".to_vec(), Vec::new(), Vec::new()];
         target.device_about_info = Some(DeviceAboutInfo {
             macro_memory_bytes: Some(64),

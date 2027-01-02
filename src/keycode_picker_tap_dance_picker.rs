@@ -1,72 +1,7 @@
 use super::*;
 
-// Field grammar and mutation stay here; all choices render in the main picker.
+// Mutation stays here; admission belongs to the shared device binding policy.
 impl KeycodePicker {
-    pub(super) fn is_tap_dance_regular_key(&self, value: u16) -> bool {
-        KEYCODES.iter().any(|kc| {
-            kc.value == value && is_mod_key_tap_key_choice(kc) && !kc.name.starts_with("RGB_")
-        })
-    }
-
-    fn tap_dance_layer_key_pick_kind(field: TapDanceField) -> MacroKeyPickKind {
-        match field {
-            TapDanceField::Tap | TapDanceField::DoubleTap => MacroKeyPickKind::Tap,
-            TapDanceField::Hold | TapDanceField::TapHold => MacroKeyPickKind::Down,
-        }
-    }
-
-    fn tap_dance_macros_allowed_in_field(&self, field: TapDanceField) -> bool {
-        matches!(field, TapDanceField::Tap | TapDanceField::DoubleTap)
-            || self.tap_dance_native_actions_available()
-    }
-
-    /// The field owner is the single grammar for raw and composed choices.
-    /// Firmware/codec support is intersected by the common context, never
-    /// inferred here from a catalog label or a display projection.
-    fn tap_dance_value_allowed(&self, value: u16, field: TapDanceField) -> bool {
-        value == 0
-            || matches!(value, 0x00E0..=0x00E7)
-            || self.is_tap_dance_regular_key(value)
-            || ((0x0100..0x2000).contains(&value) && self.is_tap_dance_regular_key(value & 0x00FF))
-            || ((0x7700..=0x77FF).contains(&value) && self.tap_dance_macros_allowed_in_field(field))
-            || self.custom_keycodes.iter().any(|(_, _, _, advertised)| *advertised == value)
-            || self.layer_action_value_allowed(value, Self::tap_dance_layer_key_pick_kind(field))
-    }
-
-    pub(super) fn tap_dance_binding_allowed(
-        &self,
-        binding: crate::keyboard::KeyBinding,
-        field: TapDanceField,
-    ) -> bool {
-        use crate::keyboard::KeyBinding;
-        use rmk_types_rynk::action::{Action, KeyAction};
-        let action = match binding {
-            KeyBinding::Vial(value) => return self.tap_dance_value_allowed(value, field),
-            KeyBinding::Rmk(action) => {
-                // The display bridge rejects native-v1 by design. Inspect its
-                // actual Single/No shape and lossless upgrade, not that bridge.
-                if !matches!(action, rmk_types::action::KeyAction::No | rmk_types::action::KeyAction::Single(_)) {
-                    return false;
-                }
-                let converted = crate::rynk::native_v1::upgrade_native_v1_key_action(action);
-                if !converted.losses.is_empty() {
-                    return false;
-                }
-                converted.action
-            }
-            KeyBinding::Rynk(action) => action,
-            KeyBinding::VialTapHold { .. } => return false,
-        };
-        if !matches!(action, KeyAction::No | KeyAction::Single(_)) {
-            return false;
-        }
-        if matches!(action, KeyAction::Single(Action::User(id)) if crate::universal_symbols::label_for_user_id(id).is_some()) {
-            return true;
-        }
-        crate::rynk::keycode::exact_vial_keycode(action)
-            .is_some_and(|value| self.tap_dance_value_allowed(value, field))
-    }
-
     pub(super) fn tap_dance_native_actions_available(&self) -> bool {
         self.supports_rmk_native_key_actions && self.supports_rmk_native_tap_dance_actions
     }
@@ -144,31 +79,17 @@ mod tests {
 
     #[test]
     fn tap_dance_custom_keycodes_are_available_for_all_fields() {
-        let picker = KeycodePicker {
+        let mut picker = KeycodePicker {
             custom_keycodes: vec![("TEST".into(), "Test".into(), "Test action".into(), 0x7E00)],
+            tap_dance_entries: vec![TapDanceEntry::default()],
             ..Default::default()
         };
-        for field in [TapDanceField::Tap, TapDanceField::Hold, TapDanceField::DoubleTap, TapDanceField::TapHold] {
-            assert!(picker.tap_dance_binding_allowed(0x7E00.into(), field), "field {field:?} should allow advertised custom keycodes");
+        for field in 0..=3 {
+            picker.open_tap_dance_field_picker(0, field);
+            assert!(picker.picker_value_supported(0x7E00));
+            assert!(!picker.picker_value_supported(0x7E01));
+            picker.cancel_picker_selection(false);
         }
-    }
-
-    #[test]
-    fn tap_dance_macros_include_rmk_hold_actions() {
-        let rmk = KeycodePicker {
-            supports_rmk_native_key_actions: true,
-            supports_rmk_native_tap_dance_actions: true,
-            ..Default::default()
-        };
-        let legacy = KeycodePicker::default();
-        for field in [TapDanceField::Tap, TapDanceField::Hold, TapDanceField::DoubleTap, TapDanceField::TapHold] {
-            assert!(rmk.tap_dance_macros_allowed_in_field(field));
-            assert_eq!(
-                legacy.tap_dance_macros_allowed_in_field(field),
-                matches!(field, TapDanceField::Tap | TapDanceField::DoubleTap)
-            );
-        }
-        assert_eq!(TapDanceField::from_wire(4), None);
     }
 
     #[test]
@@ -203,6 +124,9 @@ mod tests {
         let binding =
             crate::universal_symbols::binding(crate::universal_symbols::USER_SYMBOL_START);
         let mut picker = KeycodePicker {
+            supports_rmk_native_key_actions: true,
+            supports_rmk_native_tap_dance_actions: true,
+            supports_universal_symbols: true,
             tap_dance_entries: vec![TapDanceEntry::default()],
             ..Default::default()
         };
@@ -224,6 +148,9 @@ mod tests {
             for id in 0xB5..=0xB7 {
                 let binding = crate::universal_symbols::binding(id);
                 let mut picker = KeycodePicker {
+                    supports_rmk_native_key_actions: true,
+                    supports_rmk_native_tap_dance_actions: true,
+                    supports_universal_russian_letters: true,
                     tap_dance_entries: vec![TapDanceEntry::default()],
                     rynk_board,
                     ..Default::default()
@@ -254,6 +181,9 @@ mod tests {
     fn a_rynk_board_takes_tap_dance_picks_as_rynk_actions() {
         let user_id = crate::universal_symbols::USER_SYMBOL_START;
         let mut picker = KeycodePicker {
+            supports_rmk_native_key_actions: true,
+            supports_rmk_native_tap_dance_actions: true,
+            supports_universal_symbols: true,
             tap_dance_entries: vec![TapDanceEntry::default()],
             rynk_board: true,
             ..Default::default()

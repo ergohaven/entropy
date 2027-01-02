@@ -2421,9 +2421,15 @@ mod tests {
             ..Default::default()
         });
         let action = rmk_types::action::KeyAction::Single(rmk_types::action::Action::LayerOn(2));
+        app.keycode_picker.supports_rmk_native_key_actions = true;
         let board = app.layout.as_mut().unwrap();
         board.layers[0] = vec![KeyBinding::Rmk(action); 13];
         board.encoder_layers[1] = board.encoder_layers[0].clone();
+        // The native action targets layer 2, which must exist on the board.
+        board.layers.push(bindings(&[0; 13]));
+        board.encoder_layers.push(vec![0; 2]);
+        app.layer_count = board.layers.len();
+        app.keycode_picker.layer_count = app.layer_count;
         let before = app.app_settings.application_layouts.clone();
         let mut native_codes = std::collections::BTreeMap::new();
         recorder.respond_by(move |request| {
@@ -2460,7 +2466,9 @@ mod tests {
         assert!(app.hid_device.is_some());
         assert_eq!(
             app.layout.as_ref().unwrap().layers[1],
-            vec![KeyBinding::Rmk(action); 13]
+            vec![KeyBinding::Rmk(action); 13],
+            "{}",
+            app.status_msg,
         );
         assert_eq!(recorder.requests().iter().filter(|r| r[0] == 7).count(), 13);
         assert_eq!(recorder.requests().iter().filter(|r| r[0] == 8).count(), 13);
@@ -2857,17 +2865,24 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_layer_from_a_vial_board_pastes_onto_a_rynk_board_as_rynk_actions() {
-        use crate::rynk::session::testing::{Stored, board, link};
+        use crate::rynk::session::testing::{board, link, Stored};
         use rmk_types_rynk::action::{Action, KeyAction};
+        use rmk_types_rynk::protocol::rynk::ergohaven::caps;
         let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = EntropyApp::new(&creation_context);
+        let mut app = EntropyApp::new_inert_for_test();
         let positions = [(0.0, 0.0), (1.0, 0.0)];
         let mut target = layout(&positions, &[0x04, 0x05], &[]);
         target.firmware = FirmwareProtocol::Rynk;
         app.layout = Some(target);
-        let (board, state) = board(Stored::new(8, 8, 1));
+        let mut stored = Stored::new(8, 8, 1);
+        stored.caps |= caps::UNIVERSAL_SYMBOLS;
+        let (board, state) = board(stored);
         let session = crate::rynk::session::RynkSession::new(link("layer-paste", &board));
+        app.firmware = FirmwareProtocol::Rynk;
+        app.keycode_picker.rynk_board = true;
+        app.keycode_picker.supports_rmk_native_key_actions = true;
+        app.keycode_picker.supports_universal_symbols =
+            session.info().caps & caps::UNIVERSAL_SYMBOLS != 0;
         app.hid_device = Some(session.into());
 
         // A tap-hold with its own timing changes on the way: nothing is pasted.
@@ -2890,6 +2905,7 @@ mod tests {
             app.status_msg,
             crate::i18n::tr_catalog(app.app_settings.language, "rynk_import.not_on_rynk")
         );
+        assert!(state.lock().unwrap().writes().is_empty());
 
         let user_id = crate::universal_symbols::USER_SYMBOL_START;
         source.layers[0][0] = crate::universal_symbols::binding(user_id);
@@ -2905,7 +2921,12 @@ mod tests {
 
         let expected = KeyAction::Single(Action::User(user_id));
         let held = app.layout.as_ref().unwrap().layers[0][0];
-        assert_eq!(crate::rynk::keycode::binding_action(held), Ok(expected));
+        assert_eq!(
+            crate::rynk::keycode::binding_action(held),
+            Ok(expected),
+            "{}",
+            app.status_msg,
+        );
         assert_eq!(state.lock().unwrap().keymap[0], expected);
     }
 

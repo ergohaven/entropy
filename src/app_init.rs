@@ -67,7 +67,14 @@ impl EntropyApp {
             parse_text_expander_blacklist(&app_settings.text_expander_app_blacklist),
         );
         #[cfg(target_os = "linux")]
-        crate::smart_input::refresh_installed_ibus_backend();
+        {
+            window_lifecycle::update_linux_autostart(
+                app_settings.launch_at_startup,
+                app_settings.launch_minimized,
+                true,
+            );
+            crate::smart_input::refresh_installed_ibus_backend();
+        }
         crate::smart_input::start();
 
         let text_expander_rules_signature =
@@ -93,6 +100,8 @@ impl EntropyApp {
             ctx,
             app_settings_path().with_file_name("update-notifications.json"),
         );
+        #[cfg(target_os = "linux")]
+        portal_theme::watch(ctx.clone());
         app
     }
 
@@ -174,7 +183,7 @@ impl EntropyApp {
             layer_names,
             update_check,
         } = bootstrap;
-        let dark_mode = app_settings.dark_mode;
+        let dark_mode = app_settings.theme_preference == egui::ThemePreference::Dark;
 
         Self {
             #[cfg(not(target_arch = "wasm32"))]
@@ -379,6 +388,7 @@ impl EntropyApp {
             selected_combo: 0,
             combo_dirty: false,
             combo_edit_revision: 0,
+            combo_undo_recovery: None,
             combo_attempted_revision: None,
             combo_names_dirty: false,
             combo_colors_dirty: false,

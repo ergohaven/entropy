@@ -275,11 +275,7 @@ fn run_deferred_load_checked(hid: &crate::hid::HidDevice, request: &DeferredLoad
                                 } else {
                                     None
                                 };
-                                Ok(ComboEntry {
-                                    keys,
-                                    output: output.into(),
-                                    layer,
-                                })
+                                Ok(ComboEntry::from_vial(keys, output, layer))
                             }
                             Err(error) if strict || crate::hid::is_disconnect_error(&error) => Err(error),
                             Err(error) => {
@@ -1052,6 +1048,7 @@ impl EntropyApp {
             DeferredLoadPayload::Combos(entries) => {
                 self.combo_entries = entries.clone();
                 self.combo_synced_entries = entries;
+                self.combo_undo_recovery = None;
                 self.combo_dirty = false;
                 self.combo_edit_revision = self.combo_edit_revision.wrapping_add(1);
                 self.combo_attempted_revision = None;
@@ -1062,7 +1059,7 @@ impl EntropyApp {
                     .enumerate()
                     .filter(|(index, combo)| {
                         !combo.output.is_no()
-                            || combo.keys.iter().any(|keycode| *keycode != 0)
+                            || combo.trigger_bindings().any(|binding| !binding.is_no())
                             || combo.layer.is_some()
                             || self
                                 .combo_names

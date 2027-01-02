@@ -1459,6 +1459,7 @@ impl EntropyApp {
                 self.keycode_picker.tap_dance_synced_entries = r.tap_dance_entries.clone();
                 self.combo_entries = r.combo_entries.clone();
                 self.combo_synced_entries = r.combo_entries.clone();
+                self.combo_undo_recovery = None;
                 self.combo_dirty = false;
                 self.combo_edit_revision = self.combo_edit_revision.wrapping_add(1);
                 self.combo_attempted_revision = None;
@@ -1525,7 +1526,7 @@ impl EntropyApp {
                     .enumerate()
                     .filter(|(i, combo)| {
                         !combo.output.is_no()
-                            || combo.keys.iter().any(|&k| k != 0)
+                            || combo.trigger_bindings().any(|binding| !binding.is_no())
                             || combo.layer.is_some()
                             || self
                                 .combo_names

@@ -3,80 +3,175 @@ use super::*;
 const AUTO_SHIFT_TIMEOUT_MIN_MS: u16 = 1;
 const AUTO_SHIFT_TIMEOUT_MAX_MS: u16 = 1000;
 
+#[derive(Clone, Copy, Debug, Hash)]
+enum AutoShiftSetting {
+    Enabled,
+    Timeout,
+    NoAlpha,
+    NoNumeric,
+    NoSpecial,
+    WithModifiers,
+    Repeat,
+    NoAutoRepeat,
+}
+
+impl AutoShiftSetting {
+    fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Enabled => ("common.enable", "auto_shift.enable_tooltip"),
+            Self::Timeout => ("common.timeout", "auto_shift.timeout_tooltip"),
+            Self::NoAlpha => (
+                "auto_shift.no_alpha_keys",
+                "auto_shift.no_alpha_keys_tooltip",
+            ),
+            Self::NoNumeric => (
+                "auto_shift.no_numeric_keys",
+                "auto_shift.no_numeric_keys_tooltip",
+            ),
+            Self::NoSpecial => (
+                "auto_shift.no_special_keys",
+                "auto_shift.no_special_keys_tooltip",
+            ),
+            Self::WithModifiers => (
+                "auto_shift.enable_for_modifiers",
+                "auto_shift.enable_for_modifiers_tooltip",
+            ),
+            Self::Repeat => (
+                "auto_shift.enable_keyrepeat",
+                "auto_shift.enable_keyrepeat_tooltip",
+            ),
+            Self::NoAutoRepeat => (
+                "auto_shift.stop_repeat_after_timeout",
+                "auto_shift.stop_repeat_after_timeout_tooltip",
+            ),
+        }
+    }
+
+    fn flag(self, flags: &mut AutoShiftOptionsState) -> Option<&mut bool> {
+        Some(match self {
+            Self::Enabled => &mut flags.enabled,
+            Self::Timeout => return None,
+            Self::NoAlpha => &mut flags.no_alpha,
+            Self::NoNumeric => &mut flags.no_numeric,
+            Self::NoSpecial => &mut flags.no_special,
+            Self::WithModifiers => &mut flags.enable_for_modifiers,
+            Self::Repeat => &mut flags.enable_keyrepeat,
+            Self::NoAutoRepeat => &mut flags.disable_keyrepeat_timeout,
+        })
+    }
+}
+
+struct AutoShiftSection {
+    heading: &'static str,
+    guide_title: &'static str,
+    guide_description: &'static str,
+    settings: &'static [AutoShiftSetting],
+}
+
+const AUTO_SHIFT_SECTIONS: [AutoShiftSection; 3] = [
+    AutoShiftSection {
+        heading: "device_sections.activation",
+        guide_title: "auto_shift.guide_activation_title",
+        guide_description: "auto_shift.guide_activation_body",
+        settings: &[AutoShiftSetting::Enabled, AutoShiftSetting::Timeout],
+    },
+    AutoShiftSection {
+        heading: "device_sections.key_scope",
+        guide_title: "auto_shift.guide_scope_title",
+        guide_description: "auto_shift.guide_scope_body",
+        settings: &[
+            AutoShiftSetting::NoAlpha,
+            AutoShiftSetting::NoNumeric,
+            AutoShiftSetting::NoSpecial,
+            AutoShiftSetting::WithModifiers,
+        ],
+    },
+    AutoShiftSection {
+        heading: "device_sections.key_repeat",
+        guide_title: "auto_shift.guide_repeat_title",
+        guide_description: "auto_shift.guide_repeat_body",
+        settings: &[AutoShiftSetting::Repeat, AutoShiftSetting::NoAutoRepeat],
+    },
+];
+
 #[derive(Clone, Copy)]
 enum AutoShiftRow {
     Group(&'static str),
-    Setting(usize),
+    Setting(AutoShiftSetting),
 }
 
-const AUTO_SHIFT_ROWS: &[AutoShiftRow] = &[
-    AutoShiftRow::Group("device_sections.activation"),
-    AutoShiftRow::Setting(0),
-    AutoShiftRow::Setting(7),
-    AutoShiftRow::Group("device_sections.key_scope"),
-    AutoShiftRow::Setting(1),
-    AutoShiftRow::Setting(2),
-    AutoShiftRow::Setting(3),
-    AutoShiftRow::Setting(4),
-    AutoShiftRow::Group("device_sections.key_repeat"),
-    AutoShiftRow::Setting(5),
-    AutoShiftRow::Setting(6),
-];
-
 impl EntropyApp {
+    pub(super) fn auto_shift_editor_available(&self) -> bool {
+        self.auto_shift_timeout.is_some()
+            && self.qmk_setting_transport_available()
+            && !self.is_vial_locked()
+    }
+
     pub(super) fn draw_auto_shift_settings_page(
         &mut self,
         ui: &mut egui::Ui,
         content_rect: egui::Rect,
-        dark: bool,
+        _dark: bool,
     ) {
+        use crate::i18n::{tr, tr_catalog, Key};
         let lang = self.app_settings.language;
-        let hid_ready = {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.hid_device.is_some()
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                false
-            }
-        };
+        let title = tr(lang, Key::AutoShiftTitle);
+        let description = tr(lang, Key::AutoShiftDescription);
+        if !self.auto_shift_editor_available() {
+            settings_page(ui, content_rect, title, description, |ui| {
+                let (message, hint) = if self.auto_shift_timeout.is_none() {
+                    (
+                        tr(lang, Key::AutoShiftUnavailable),
+                        Some(tr(lang, Key::AutoShiftEnableHint)),
+                    )
+                } else if !self.qmk_setting_transport_available() {
+                    (
+                        tr_catalog(
+                            lang,
+                            "auto_shift_settings.connect_device_to_edit_auto_shift_settings",
+                        ),
+                        None,
+                    )
+                } else {
+                    (
+                        tr(lang, Key::KeyboardLocked),
+                        Some(tr(lang, Key::AutoShiftUnlockHint)),
+                    )
+                };
+                crate::ui_style::modal_empty_state(ui, message, hint);
+            });
+            return;
+        }
 
-        settings_page(
+        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+        let row_height = metrics.settings_row_height();
+        let steps = AUTO_SHIFT_SECTIONS.each_ref().map(|section| {
+            super::feature_editor_guide::FeatureEditorGuideStep {
+                title: section.guide_title,
+                description: section.guide_description,
+                layout: GuidedStepLayout::MeasuredRows {
+                    count: section.settings.len(),
+                    row_height,
+                },
+            }
+        });
+        self.draw_guided_feature_editor(
             ui,
             content_rect,
-            crate::i18n::tr(lang, crate::i18n::Key::AutoShiftTitle),
-            crate::i18n::tr(lang, crate::i18n::Key::AutoShiftDescription),
-            |ui| {
-                if self.auto_shift_timeout.is_none() {
-                    crate::ui_style::modal_empty_state(
-                        ui,
-                        crate::i18n::tr(lang, crate::i18n::Key::AutoShiftUnavailable),
-                        Some(crate::i18n::tr(lang, crate::i18n::Key::AutoShiftEnableHint)),
-                    );
-                    return;
+            title,
+            description,
+            &steps,
+            |app, ui, step| {
+                if let Some(step) = step {
+                    let width = ui.available_width();
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for &setting in AUTO_SHIFT_SECTIONS[step].settings {
+                        app.draw_auto_shift_row(ui, setting, width, row_height, false);
+                    }
+                } else {
+                    app.draw_auto_shift_editor_content(ui, metrics);
                 }
-
-                if !hid_ready {
-                    crate::ui_style::modal_empty_state(
-                        ui,
-                        crate::i18n::tr_catalog(self.app_settings.language, "auto_shift_settings.connect_device_to_edit_auto_shift_settings"),
-                        None,
-                    );
-                    return;
-                }
-
-                if self.is_vial_locked() {
-                    crate::ui_style::modal_empty_state(
-                        ui,
-                        crate::i18n::tr(lang, crate::i18n::Key::KeyboardLocked),
-                        Some(crate::i18n::tr(lang, crate::i18n::Key::AutoShiftUnlockHint)),
-                    );
-                    return;
-                }
-
-                let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
-                self.draw_auto_shift_editor_content(ui, dark, metrics);
+                false
             },
         );
     }
@@ -84,15 +179,17 @@ impl EntropyApp {
     fn draw_auto_shift_editor_content(
         &mut self,
         ui: &mut egui::Ui,
-        dark: bool,
         metrics: crate::ui_style::ResponsiveMetrics,
     ) {
-        let field_width = metrics.value(86.0);
+        let rows = AUTO_SHIFT_SECTIONS.iter().flat_map(|section| {
+            std::iter::once(AutoShiftRow::Group(section.heading))
+                .chain(section.settings.iter().copied().map(AutoShiftRow::Setting))
+        });
         let list = allocate_adaptive_settings_list_viewport(
             ui,
             "auto_shift_settings",
             metrics,
-            AUTO_SHIFT_ROWS.len(),
+            rows.clone().count(),
             0.0,
         );
 
@@ -100,8 +197,11 @@ impl EntropyApp {
             ui.set_clip_rect(list.viewport);
             ui.set_min_size(list.content_rect.size());
             ui.spacing_mut().item_spacing.y = 0.0;
-            for row_idx in list.first_visible_row..list.last_visible_row {
-                match AUTO_SHIFT_ROWS[row_idx] {
+            for row in rows
+                .skip(list.first_visible_row)
+                .take(list.last_visible_row - list.first_visible_row)
+            {
+                match row {
                     AutoShiftRow::Group(key) => {
                         crate::ui_style::settings_list_group_heading(
                             ui,
@@ -110,9 +210,13 @@ impl EntropyApp {
                             crate::i18n::tr_catalog(self.app_settings.language, key),
                         );
                     }
-                    AutoShiftRow::Setting(setting_idx) => {
-                        self.draw_auto_shift_row(ui, setting_idx, &list, field_width, dark);
-                    }
+                    AutoShiftRow::Setting(setting) => self.draw_auto_shift_row(
+                        ui,
+                        setting,
+                        list.row_content_width,
+                        list.row_height,
+                        list.suppress_tooltips,
+                    ),
                 }
             }
         });
@@ -131,135 +235,66 @@ impl EntropyApp {
     fn draw_auto_shift_row(
         &mut self,
         ui: &mut egui::Ui,
-        row_idx: usize,
-        list: &AdaptiveSettingsListViewport,
-        field_width: f32,
-        _dark: bool,
+        setting: AutoShiftSetting,
+        content_width: f32,
+        row_height: f32,
+        suppress_tooltips: bool,
     ) {
-        let content_width = list.row_content_width;
-        let row_height = list.row_height;
-        let suppress_tooltips = list.suppress_tooltips;
-        let row = match row_idx {
-            0 => (
-                crate::i18n::tr_catalog(self.app_settings.language, "common.enable"),
-                crate::i18n::tr_catalog(self.app_settings.language, "auto_shift.enable_tooltip"),
-                true,
-            ),
-            1 => (
-                crate::i18n::tr_catalog(
-                    self.app_settings.language,
-                    "auto_shift.enable_for_modifiers",
-                ),
-                crate::i18n::tr_catalog(
-                    self.app_settings.language,
-                    "auto_shift.enable_for_modifiers_tooltip",
-                ),
-                true,
-            ),
-            2 => (
-                crate::i18n::tr_catalog(self.app_settings.language, "auto_shift.no_special_keys"),
-                crate::i18n::tr_catalog(
-                    self.app_settings.language,
-                    "auto_shift.no_special_keys_tooltip",
-                ),
-                true,
-            ),
-            3 => (
-                crate::i18n::tr_catalog(self.app_settings.language, "auto_shift.no_numeric_keys"),
-                crate::i18n::tr_catalog(
-                    self.app_settings.language,
-                    "auto_shift.no_numeric_keys_tooltip",
-                ),
-                true,
-            ),
-            4 => (
-                crate::i18n::tr_catalog(self.app_settings.language, "auto_shift.no_alpha_keys"),
-                crate::i18n::tr_catalog(
-                    self.app_settings.language,
-                    "auto_shift.no_alpha_keys_tooltip",
-                ),
-                true,
-            ),
-            5 => (
-                crate::i18n::tr_catalog(self.app_settings.language, "auto_shift.enable_keyrepeat"),
-                crate::i18n::tr_catalog(
-                    self.app_settings.language,
-                    "auto_shift.enable_keyrepeat_tooltip",
-                ),
-                true,
-            ),
-            6 => (
-                crate::i18n::tr_catalog(
-                    self.app_settings.language,
-                    "auto_shift.stop_repeat_after_timeout",
-                ),
-                crate::i18n::tr_catalog(
-                    self.app_settings.language,
-                    "auto_shift.stop_repeat_after_timeout_tooltip",
-                ),
-                true,
-            ),
-            7 => (
-                crate::i18n::tr_catalog(self.app_settings.language, "common.timeout"),
-                crate::i18n::tr_catalog(self.app_settings.language, "auto_shift.timeout_tooltip"),
-                false,
-            ),
-            _ => return,
-        };
-        let enabled = row_idx == 0 || self.auto_shift_options.enabled;
-        let tooltip = if suppress_tooltips { None } else { Some(row.1) };
-        if row.2 {
-            let mut value = match row_idx {
-                0 => self.auto_shift_options.enabled,
-                1 => self.auto_shift_options.enable_for_modifiers,
-                2 => self.auto_shift_options.no_special,
-                3 => self.auto_shift_options.no_numeric,
-                4 => self.auto_shift_options.no_alpha,
-                5 => self.auto_shift_options.enable_keyrepeat,
-                6 => self.auto_shift_options.disable_keyrepeat_timeout,
-                _ => false,
-            };
+        let (label, tooltip) = setting.labels();
+        let lang = self.app_settings.language;
+        let label = crate::i18n::tr_catalog(lang, label);
+        let tooltip = (!suppress_tooltips).then(|| crate::i18n::tr_catalog(lang, tooltip));
+        let mut flags = self
+            .pending_settings_write_value(3)
+            .map(|bits| AutoShiftOptionsState::from_bits(bits as u8))
+            .unwrap_or(self.auto_shift_options);
+        let flags_enabled =
+            flags.loaded && (matches!(setting, AutoShiftSetting::Enabled) || flags.enabled);
+        if !matches!(setting, AutoShiftSetting::Timeout) {
             crate::ui_style::settings_list_row_with_tooltip(
                 ui,
                 content_width,
                 row_height,
-                row.0,
-                enabled,
+                label,
+                flags_enabled,
                 tooltip,
                 46.0,
                 |ui| {
+                    let Some(flag) = setting.flag(&mut flags) else {
+                        return;
+                    };
                     let resp = crate::ui_style::settings_switch_sized_stable_interactive(
                         ui,
-                        ("auto_shift_settings", row_idx),
-                        &mut value,
+                        ("auto_shift_settings", setting),
+                        flag,
                         egui::vec2(46.0, 24.0),
-                        enabled,
+                        flags_enabled,
                     );
                     if resp.changed() {
-                        match row_idx {
-                            0 => self.auto_shift_options.enabled = value,
-                            1 => self.auto_shift_options.enable_for_modifiers = value,
-                            2 => self.auto_shift_options.no_special = value,
-                            3 => self.auto_shift_options.no_numeric = value,
-                            4 => self.auto_shift_options.no_alpha = value,
-                            5 => self.auto_shift_options.enable_keyrepeat = value,
-                            6 => self.auto_shift_options.disable_keyrepeat_timeout = value,
-                            _ => {}
-                        }
-                        self.write_auto_shift_flags();
+                        self.queue_auto_shift_setting_write(
+                            label,
+                            3,
+                            self.auto_shift_options.bits().into(),
+                            flags.bits().into(),
+                        );
                     }
                 },
             );
         } else {
+            let enabled = flags.enabled;
+            let field_width = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx()).value(86.0);
             let timeout_value = self.auto_shift_timeout.unwrap_or(175);
+            let effective_timeout = self
+                .pending_settings_write_value(4)
+                .unwrap_or(timeout_value);
             if self.auto_shift_timeout_text.is_empty() {
-                self.auto_shift_timeout_text = timeout_value.to_string();
+                self.auto_shift_timeout_text = effective_timeout.to_string();
             }
             crate::ui_style::settings_list_row_with_tooltip(
                 ui,
                 content_width,
                 row_height,
-                row.0,
+                label,
                 enabled,
                 tooltip,
                 field_width,
@@ -277,7 +312,7 @@ impl EntropyApp {
                     );
                     let resp = settings_field_unit_tooltip(
                         resp,
-                        self.app_settings.language,
+                        lang,
                         suppress_tooltips,
                         SettingsFieldUnit::Milliseconds,
                     );
@@ -291,43 +326,23 @@ impl EntropyApp {
                             self.auto_shift_timeout_text = filtered.clone();
                         }
                         if let Ok(parsed) = filtered.parse::<u32>() {
-                            let timeout_value = parsed.clamp(
+                            let requested = parsed.clamp(
                                 AUTO_SHIFT_TIMEOUT_MIN_MS as u32,
                                 AUTO_SHIFT_TIMEOUT_MAX_MS as u32,
                             ) as u16;
-                            self.auto_shift_timeout = Some(timeout_value);
-                            self.auto_shift_timeout_text = timeout_value.to_string();
-                            self.write_auto_shift_timeout();
+                            self.auto_shift_timeout_text = requested.to_string();
+                            if requested != effective_timeout {
+                                self.queue_auto_shift_setting_write(
+                                    label,
+                                    4,
+                                    timeout_value,
+                                    requested,
+                                );
+                            }
                         }
                     }
                 },
             );
-        }
-    }
-
-    fn write_auto_shift_flags(&mut self) {
-        let Some(hid) = &self.hid_device else {
-            return;
-        };
-        match hid.set_qmk_setting_u8(3, self.auto_shift_options.bits()) {
-            Ok(()) => self.auto_shift_options.loaded = true,
-            Err(e) => {
-                self.status_msg = format!("Failed to save Auto Shift flags: {}", e);
-                log::warn!("set_qmk_setting_u8(auto_shift_flags) failed: {e}");
-            }
-        }
-    }
-
-    fn write_auto_shift_timeout(&mut self) {
-        let Some(hid) = &self.hid_device else {
-            return;
-        };
-        let Some(timeout) = self.auto_shift_timeout else {
-            return;
-        };
-        if let Err(e) = hid.set_qmk_setting_u16(4, timeout) {
-            self.status_msg = format!("Failed to save Auto Shift timeout: {}", e);
-            log::warn!("set_qmk_setting_u16(auto_shift_timeout) failed: {e}");
         }
     }
 }

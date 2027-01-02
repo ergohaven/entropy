@@ -2,6 +2,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if (( $# > 2 )) && { (( $# != 5 )) || [[ "$3" != --from-binary ]]; }; then
+  echo "Usage: $0 [version [output [--from-binary path sha256]]]" >&2
+  exit 2
+fi
 VERSION="${1:-${GITHUB_REF_NAME:-}}"
 if [[ -z "$VERSION" ]]; then
   VERSION="v$(sh "$ROOT/scripts/public_version.sh")"
@@ -55,13 +59,20 @@ build_path() {
 
 OUT="$(build_path OUT "$OUT")"
 
-cargo build --release --locked
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+BINARY="$TARGET_DIR/release/entropy"
+if (( $# == 5 )); then
+  BINARY="$4"
+  "$ROOT/scripts/verify_sha256.sh" "$BINARY" "$5"
+else
+  cargo build --release --locked --bin entropy
+fi
 
 # По пути, пришедшему снаружи, ничего не удаляем: между проверкой и удалением
 # идёт долгий cargo build, и каталог-предок успевают подменить симлинком.
 # Сборка идёт в собственном каталоге, а в OUT готовый образ попадает rename'ом.
-mkdir -p "$ROOT/target/appimage"
-WORK="$(mktemp -d "$ROOT/target/appimage/build.XXXXXX")"
+mkdir -p "$TARGET_DIR/appimage"
+WORK="$(mktemp -d "$TARGET_DIR/appimage/build.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 APPDIR="$WORK/Entropy.AppDir"
 mkdir -p \
@@ -70,7 +81,17 @@ mkdir -p \
   "$APPDIR/usr/share/metainfo" \
   "$APPDIR/usr/share/icons"
 
-install -m 0755 "$ROOT/target/release/entropy" "$APPDIR/usr/bin/entropy"
+install -m 0755 -- "$BINARY" "$APPDIR/usr/bin/entropy-eh"
+if (( $# == 5 )); then
+  # Verify the staged bytes too, in case the source binary changed during copy.
+  "$ROOT/scripts/verify_sha256.sh" "$APPDIR/usr/bin/entropy-eh" "$5"
+  MACHINE="$(LC_ALL=C readelf -h "$APPDIR/usr/bin/entropy-eh" | sed -n 's/^ *Machine: *//p')"
+  case "$APPIMAGE_ARCH:$MACHINE" in
+    'x86_64:Advanced Micro Devices X86-64' | 'aarch64:AArch64') ;;
+    *) echo "Cannot package executable marked '$MACHINE' as $APPIMAGE_ARCH" >&2; exit 1 ;;
+  esac
+  echo "Reusing verified executable: $BINARY (SHA-256 $5)"
+fi
 
 # Ничего не бандлим: единственные ELF-зависимости бинарника — libc/libm/libgcc,
 # весь GUI-стек (libGL, xkbcommon, X11/xcb, wayland) грузится через dlopen, а
@@ -80,24 +101,27 @@ install -m 0755 "$ROOT/target/release/entropy" "$APPDIR/usr/bin/entropy"
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-exec "$HERE/usr/bin/entropy" "$@"
+exec "$HERE/usr/bin/entropy-eh" "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"
 
 # Те же .desktop, metainfo и иконки, что уходят в deb/rpm/arch: описание
 # приложения должно быть одним во всех форматах.
-install -m 0644 "$ROOT/packaging/linux/entropy.desktop" "$APPDIR/usr/share/applications/entropy.desktop"
+install -m 0644 "$ROOT/packaging/linux/entropy-eh.desktop" "$APPDIR/usr/share/applications/entropy-eh.desktop"
 install -m 0644 "$ROOT/packaging/linux/com.ergohaven.entropy.metainfo.xml" \
   "$APPDIR/usr/share/metainfo/com.ergohaven.entropy.metainfo.xml"
-cp -r "$ROOT/assets/icons/hicolor" "$APPDIR/usr/share/icons/hicolor"
+for icon in "$ROOT"/assets/icons/hicolor/*/apps/entropy.png; do
+  relative="${icon#"$ROOT/assets/icons/hicolor/"}"
+  install -Dm0644 "$icon" "$APPDIR/usr/share/icons/hicolor/${relative%/*}/entropy-eh.png"
+done
 
 # appimagetool ищет .desktop и иконку с именем из Icon= в корне AppDir.
-install -m 0644 "$ROOT/packaging/linux/entropy.desktop" "$APPDIR/entropy.desktop"
-printf 'X-AppImage-Version=%s\n' "${VERSION#v}" >> "$APPDIR/entropy.desktop"
-install -m 0644 "$ROOT/assets/icons/hicolor/256x256/apps/entropy.png" "$APPDIR/entropy.png"
+install -m 0644 "$ROOT/packaging/linux/entropy-eh.desktop" "$APPDIR/entropy-eh.desktop"
+printf 'X-AppImage-Version=%s\n' "${VERSION#v}" >> "$APPDIR/entropy-eh.desktop"
+install -m 0644 "$ROOT/assets/icons/hicolor/256x256/apps/entropy.png" "$APPDIR/entropy-eh.png"
 # .DirIcon создаём сами: appimagetool делает это уже после нормализации времён,
 # и его симлинк со временем «сейчас» ломает воспроизводимость образа.
-ln -s entropy.png "$APPDIR/.DirIcon"
+ln -s entropy-eh.png "$APPDIR/.DirIcon"
 
 find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 
@@ -135,6 +159,7 @@ chmod 0755 "$MKSQUASHFS"
 IMAGE="$WORK/entropy.AppImage"
 ARCH="$APPIMAGE_ARCH" "$TOOL_DIR/squashfs-root/AppRun" --comp xz "$APPDIR" "$IMAGE"
 chmod 0755 "$IMAGE"
+[[ "$(build_path OUT "$OUT")" == "$OUT" ]] || exit 1
 mkdir -p "$(dirname "$OUT")"
 mv -fT "$IMAGE" "$OUT"
 echo "Built $OUT"

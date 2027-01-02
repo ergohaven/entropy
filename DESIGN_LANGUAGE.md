@@ -139,9 +139,11 @@ below the replacement key only when both bindings are present. Do not add a
 duplicate interactive key or a decorative preview on the original-key step.
 The guided editor and feature tutorial use the same borderless two-row footer,
 anchored before content layout. Steps with up to two control rows and tutorials
-use the compact composition. Steps with three or more rows or a variable-length
-sequence extend to the shell's lower footer inset without moving the header,
-so more controls fit above the buttons. Center the Back and Forward pair as a group, with
+use the compact composition. A longer fixed list with a known row stride
+extends the compact body only as far as those rows need, clamped to the shell.
+Variable-length sequences and lists without a measured stride can extend to
+the shell's lower footer inset. Keep the header in place and scroll the body
+when its content does not fit. Center the Back and Forward pair as a group, with
 equal-sized buttons and a small gap. Keep Back neutral and reserve the accent
 for Forward. On the first step, keep Back visible but disabled. Next, Done and
 Start setup use the same size. Explain what can stay blank or unchanged in the
@@ -166,7 +168,7 @@ responsive. After assigning a key, show its new legend with the normal keycap
 border. Next updates its enabled state without a pulse or outline. A slot change
 can still use a short local halo (static with reduced motion); it does not indicate
 a confirmed firmware write. Reduced motion skips the step transition.
-Macro, Tap Dance, Combo, Key Overrides, Alt Repeat, Autolayer and Text Expander
+Macro, Tap Dance, Combo, Key Overrides, Alt Repeat, Auto Shift, Autolayer and Text Expander
 share the guided editor system. A guide selects the visible controls of the
 normal editor; it does not own a second draft, assign sample bindings, or save
 just because a step was opened. In full lists of named keyboard actions, put
@@ -177,6 +179,10 @@ on related Combo inputs, enabled Override triggers on the displayed layer, and
 Alt Repeat activation bindings, never on a rule’s output key. In the Macro sequence guide, place the same Add step row
 below the sequence, outside its scrollable list. A new Tap, Press or Release
 opens the key picker; no default binding is assigned just by opening it.
+
+Auto Shift pairs activation with the hold threshold, then exposes key scope and
+optional repeat behavior. The tutorial shows tap versus hold, an excluded key
+group and repeat using example settings; it never enables the feature on the keyboard.
 
 ## Interface tour
 
@@ -330,6 +336,13 @@ qualified native endpoint permission carried by the external request. Filter bot
 rendering, hide empty categories and use the same gate for search, physical input
 and final assignment. Context changes must invalidate row and search caches.
 
+All four Tap Dance fields use the same device action admission as the shared
+catalog, restricted only by the firmware output codec and execution model. Do
+not maintain separate tap/hold key lists or reuse the macro bytecode grammar.
+Apply the same principle to Macro steps, Combo triggers and outputs, Key
+Overrides and Alt Repeat. Enforce each field's storage and execution limits in
+the owning admission policy, not by narrowing the editor's visible categories.
+
 The shared named-key metadata catalog defines membership; grid layouts and
 curated captions are presentation overrides, not independent available-key lists.
 Every admitted named action must remain reachable in a visible category and
@@ -351,6 +364,10 @@ or device writes into the picker UI. Preserve native bindings and TapHold timing
 profiles without flattening them to display keycodes. Only an explicitly supported
 destination codec may project a shared catalog entry, such as a universal symbol
 to the firmware macro alias.
+QMK/Vial macro Tap uses the exact advertised descriptor binding for Universal
+Symbols that type without a nested language switch, never an RMK USER alias.
+Older QMK with the confirmed RuEn descriptor and settings contract can expose
+those same taps without advertising unrelated optional QMK actions.
 
 Feature assignments select admitted macro/Tap Dance slots from the same shared
 slot rows instead of opening a separate feature editor. Ordinary Layout resource
@@ -403,6 +420,8 @@ SM62's Half, Default mode, standby delay, Layout, layout duration and display ti
 
 Use the shared palette functions in `src/ui_style.rs`, including `surface_fill`, `hover_fill`, `border_color`, `muted_text` and `modal_outline_stroke`. Preserve both light and dark themes. Do not replace these owners with copied RGB values in a page.
 
+The main window footer offers Auto, Light and Dark in that order, each with a matching theme icon. Auto is the default and follows system appearance as it changes, falling back to Light when no preference is reported. Manual selections and legacy saved choices stay fixed. On Linux, pass the resolved palette to the main window's native decorations; an X11 window manager can ignore the theme hint. Do not replace native window controls. Store only the preference, not the current system appearance. The separate Layout Indicator keeps its own theme setting.
+
 Bluetooth profile LEDs and Layer LEDs share the compact swatch and palette grid. Keep color names in tooltips and accessible labels. For Bluetooth, use the device's exact option list and order; fall back to the text selector if an option has no known color sample.
 
 ## Hover explanations and copy
@@ -437,6 +456,8 @@ App Settings presents Primary layout (fixed English), Secondary layout (None or 
 
 Persist the stable concrete profile ID and independent legend order, not a catalog index or parallel primary/family/variant settings. Preserve historical English/Russian selections and their order when reading existing settings. Missing key entries retain the existing English/action caption. A profile changes display strings only: do not derive the active OS input method, trainer language or SM62 firmware capabilities from its presence.
 
+Image export offers only **EN** (English only) and **RU** (English and Russian). For RU, resolve the Russian variant and legend order from App Settings at render time; if no Russian secondary layout is configured, use Standard with English first. Older saved Russian export variants still select RU.
+
 ## SM62 display page
 
 Keep the display preview and settings as one bounded responsive group.
@@ -453,7 +474,9 @@ The shared Layout dropdown offers English and English + Russian. It presents the
 
 ## State and firmware capabilities
 
-Presentation changes must not create new stored settings, shadow values or a second write path.
+Phenom, Phenom Mini and Phenom Micro use the same split-display preview, responsive layout and controls as SM62. On Phenom they are only under Modules, after choosing Display for the inspected half. Display is navigation; Entropy remembers it locally for each device and half. Firmware detects the physical panel, and choosing or restoring the Display view never rewrites the saved pointing-module choice. Group rows with the same quiet headings as Advanced settings: screen mode, backlight and power, layout and language, and clock and player. Keep selected-half and shared edits distinct. On Phenom, brightness and timeout belong to the selected half; do not expose the raw rotation field in this editor. Put the color scheme under Shared display settings: it applies to both halves, including when neither screen changes modes. On SM62, brightness and timeout belong to both displays, and brightness is shown only when the firmware explicitly advertises it. Use the same brightness slider in 1% steps, without snapping to round numbers, and queue one persistent write after a drag. Spaceship, idle animation and stars are SM62-only; Phenom shows Clock, Player and Layout and uses Clock to preview a retired Spaceship setting from older firmware without rewriting it.
+
+Presentation-only layout changes must not create new stored settings, shadow values or a second write path.
 
 - Opening a page, changing the inspected half, hovering and repainting are read-only operations
 - Preserve mixed values until the user explicitly edits them

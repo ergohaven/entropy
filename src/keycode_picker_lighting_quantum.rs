@@ -184,6 +184,7 @@ mod tests {
                 lighting_backend,
                 ..Default::default()
             };
+            picker.open_full_key_picker(KeycodeTab::Rgb);
             assert_eq!(row_values(&picker), expected, "{lighting_backend:?}");
             // Compiled presets are not proven by a lighting backend declaration.
             assert!(row_values(&picker)

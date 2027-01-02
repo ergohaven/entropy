@@ -135,7 +135,7 @@ jobs:
           scripts/test_pkg_version.sh
           task linux:all
           scripts/test_linux_packages.sh
-          desktop-file-validate packaging/linux/entropy.desktop
+          desktop-file-validate packaging/linux/entropy-eh.desktop
 
       - name: Test background memory lifecycle
         if: matrix.kind != 'linux'

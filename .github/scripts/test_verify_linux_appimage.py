@@ -19,9 +19,9 @@ from pathlib import Path
 import struct
 p=Path('squashfs-root');(p/'usr/bin').mkdir(parents=True)
 header=bytearray(64);header[:6]=b'\\x7fELF\\x02\\x01';struct.pack_into('<H',header,18,%d)
-(p/'usr/bin/entropy').write_bytes(header);(p/'usr/bin/entropy').chmod(0o755)
+(p/'usr/bin/entropy-eh').write_bytes(header);(p/'usr/bin/entropy-eh').chmod(0o755)
 (p/'AppRun').write_text('#!/bin/sh\\nexit 1\\n');(p/'AppRun').chmod(0o755)
-(p/'entropy.desktop').write_text('X-AppImage-Version=0.7\\n')
+(p/'entropy-eh.desktop').write_text('X-AppImage-Version=0.7\\n')
 ''' % machine)
         image.chmod(0o755)
         return image
@@ -32,6 +32,7 @@ header=bytearray(64);header[:6]=b'\\x7fELF\\x02\\x01';struct.pack_into('<H',head
             with self.assertRaisesRegex(ValueError, 'AppImage version mismatch'):
                 module.verify(self.extractor(root), '0.8', root / 'output')
             self.assertFalse((root / 'output/launch.log').exists())
+            self.assertEqual({p.name for p in (root / 'output').iterdir()}, {'extraction.log'})
 
     def test_wrong_elf_architecture_is_rejected_before_gui_launch(self):
         with tempfile.TemporaryDirectory() as directory:

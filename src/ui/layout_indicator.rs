@@ -24,16 +24,15 @@ fn sticky_base_layer_target(kc: u16) -> Option<usize> {
 }
 
 fn layout_effective_keycode(layout: &KeyboardLayout, layer: usize, key_idx: usize) -> u16 {
-    let kc = layout.get_keycode(layer, key_idx);
-    if kc != 0x0001 {
-        return kc;
-    }
+    layout_effective_binding(layout, layer, key_idx).vial_keycode()
+}
 
-    (0..layer)
+pub(super) fn layout_effective_binding(layout: &KeyboardLayout, layer: usize, key_idx: usize) -> crate::keyboard::KeyBinding {
+    (0..=layer)
         .rev()
-        .map(|fallback_layer| layout.get_keycode(fallback_layer, key_idx))
-        .find(|fallback| *fallback != 0x0001)
-        .unwrap_or(0x0000)
+        .map(|layer| layout.get_key_binding(layer, key_idx))
+        .find(|binding| !matches!(binding, crate::keyboard::KeyBinding::Vial(1) | crate::keyboard::KeyBinding::Rynk(rmk_types_rynk::action::KeyAction::Transparent)))
+        .unwrap_or_default()
 }
 
 fn sticky_apply_persistent_layer_action(
@@ -55,16 +54,16 @@ fn sticky_apply_persistent_layer_action(
     }
 }
 
-fn sticky_combo_is_active(combo: &ComboEntry, pressed_keycodes: &[u16]) -> bool {
+fn sticky_combo_is_active(combo: &ComboEntry, pressed_keycodes: &[crate::keyboard::KeyBinding]) -> bool {
     let mut used = vec![false; pressed_keycodes.len()];
     let mut trigger_count = 0;
 
-    for trigger in combo.keys.iter().copied().filter(|keycode| *keycode != 0) {
+    for trigger in combo.trigger_bindings().filter(|&binding| binding != 0u16.into()) {
         trigger_count += 1;
         let Some((idx, _)) = pressed_keycodes
             .iter()
             .enumerate()
-            .find(|(idx, keycode)| !used[*idx] && **keycode == trigger)
+            .find(|(idx, binding)| !used[*idx] && super::layout_keyboard::layout_combo_trigger_matches(**binding, trigger))
         else {
             return false;
         };
@@ -76,7 +75,7 @@ fn sticky_combo_is_active(combo: &ComboEntry, pressed_keycodes: &[u16]) -> bool 
 
 fn sticky_combo_is_active_on_layer(
     combo: &ComboEntry,
-    pressed_keycodes: &[u16],
+    pressed_keycodes: &[crate::keyboard::KeyBinding],
     active_layer: usize,
     was_active: bool,
 ) -> bool {
@@ -92,7 +91,7 @@ fn sticky_pressed_keycodes(
     matrix_pressed: &[bool],
     pressed_key_layers: &[Option<usize>],
     fallback_layer: usize,
-) -> Vec<u16> {
+) -> Vec<crate::keyboard::KeyBinding> {
     let layer_count = layout.layers.len().max(1);
     layout
         .keys
@@ -109,7 +108,7 @@ fn sticky_pressed_keycodes(
                 .and_then(|layer| *layer)
                 .filter(|layer| *layer < layer_count)
                 .unwrap_or(fallback_layer);
-            Some(layout_effective_keycode(layout, source_layer, key_idx))
+            Some(layout_effective_binding(layout, source_layer, key_idx))
         })
         .collect()
 }
@@ -602,9 +601,10 @@ mod tests {
         let pressed_key_layers = vec![Some(0), Some(0)];
         let pressed_keycodes = sticky_pressed_keycodes(&layout, &pressed, &pressed_key_layers, 0);
         let combo = ComboEntry {
-            keys: [0x0004, 0x0005, 0, 0],
+            keys: [0x0004, 0x0005, 0, 0].map(crate::keyboard::KeyBinding::Vial),
             output: mo(2).into(),
             layer: None,
+            ..Default::default()
         };
 
         assert!(sticky_combo_is_active(&combo, &pressed_keycodes));
@@ -624,11 +624,12 @@ mod tests {
     #[test]
     fn layer_specific_combo_activates_only_on_its_layer() {
         let combo = ComboEntry {
-            keys: [0x0004, 0x0005, 0, 0],
+            keys: [0x0004, 0x0005, 0, 0].map(crate::keyboard::KeyBinding::Vial),
             output: 0x0006.into(),
             layer: Some(1),
+            ..Default::default()
         };
-        let pressed_keycodes = [0x0004, 0x0005];
+        let pressed_keycodes = [0x0004, 0x0005].map(crate::keyboard::KeyBinding::Vial);
 
         assert!(!sticky_combo_is_active_on_layer(
             &combo,

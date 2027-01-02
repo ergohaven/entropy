@@ -109,7 +109,7 @@ class LinuxReleaseContainer(unittest.TestCase):
                 mapped = subprocess.check_output([str(ROOT / 'scripts/pkg_version.sh'), fmt, version], text=True).strip()
                 extension = suffix.split('.', 1)[1]
                 payload = f'collection fixture only: {fmt} {mapped}'.encode()
-                path = root / f'dist/linux/ergohaven-entropy_{mapped}_amd64.{extension}'
+                path = root / f'dist/linux/entropy-eh_{mapped}_amd64.{extension}'
                 if not (missing and fmt == 'deb'):
                     path.write_bytes(payload)
                 if duplicate and fmt == 'deb':
@@ -169,9 +169,9 @@ class AArch64LinuxReleaseContainer(unittest.TestCase):
             shutil.copy2(fixture_binary, root / 'target/release/entropy')
             version = tag[1:]
             built = {
-                'deb': f'ergohaven-entropy_{version}_arm64.deb',
-                'rpm': f'ergohaven-entropy-{version}-1.aarch64.rpm',
-                'archlinux': f'ergohaven-entropy-{version}-1-aarch64.pkg.tar.zst',
+                'deb': f'entropy-eh_{version}_arm64.deb',
+                'rpm': f'entropy-eh-{version}-1.aarch64.rpm',
+                'archlinux': f'entropy-eh-{version}-1-aarch64.pkg.tar.zst',
                 'appimage': f'entropy-{tag}-aarch64.AppImage',
             }
             for kind, name in built.items():

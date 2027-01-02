@@ -746,46 +746,7 @@ impl EntropyApp {
         }
         #[cfg(target_os = "linux")]
         {
-            let Some(autostart_dir) = dirs::config_dir().map(|dir| dir.join("autostart")) else {
-                return false;
-            };
-            let desktop_path = autostart_dir.join("entropy.desktop");
-            if !enabled {
-                return match std::fs::remove_file(&desktop_path) {
-                    Ok(()) => true,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-                    Err(e) => {
-                        log::warn!("failed to remove autostart entry: {e}");
-                        false
-                    }
-                };
-            }
-
-            let exe = std::env::var_os("APPIMAGE")
-                .filter(|path| !path.is_empty())
-                .map(std::path::PathBuf::from)
-                .or_else(|| std::env::current_exe().ok());
-            let Some(exe) = exe else {
-                return false;
-            };
-
-            if let Err(e) = std::fs::create_dir_all(&autostart_dir) {
-                log::warn!("failed to create autostart directory: {e}");
-                return false;
-            }
-
-            let exec = with_launch_minimized_arg(
-                desktop_exec_arg(&exe.to_string_lossy()),
-                launch_minimized,
-            );
-            let desktop_entry = format!(
-                "[Desktop Entry]\nType=Application\nName=Entropy\nComment=Modern app for programmable keyboards and input devices\nExec={exec}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
-            );
-            if let Err(e) = std::fs::write(&desktop_path, desktop_entry) {
-                log::warn!("failed to write autostart entry: {e}");
-                return false;
-            }
-            true
+            update_linux_autostart(enabled, launch_minimized, false)
         }
         #[cfg(target_os = "macos")]
         {
@@ -1071,6 +1032,65 @@ fn macos_app_is_hidden() -> bool {
         let hidden: objc::runtime::BOOL = msg_send![app, isHidden];
         hidden == objc::runtime::YES
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn update_linux_autostart(enabled: bool, minimized: bool, migrate_only: bool) -> bool {
+    let update = || -> std::io::Result<()> {
+        use std::{fs, io::ErrorKind, path::PathBuf};
+
+        let dir = dirs::config_dir()
+            .ok_or(ErrorKind::NotFound)?
+            .join("autostart");
+        let desktop = dir.join(crate::APP_ID).with_extension("desktop");
+        let legacy = dir.join("entropy.desktop");
+        // This was a shared name. Migrate only entries written by Entropy,
+        // not an unrelated or user-maintained launcher using the same name.
+        let legacy_owned = fs::symlink_metadata(&legacy).is_ok_and(|m| m.is_file())
+            && fs::read_to_string(&legacy).is_ok_and(|entry| {
+                entry.lines().any(|line| {
+                    line.strip_prefix("Exec=\"").is_some_and(|exec| {
+                        linux_autostart_entry("Entropy", &format!("\"{exec}")) == entry
+                    })
+                })
+            });
+        if migrate_only && !legacy_owned {
+            return Ok(());
+        }
+
+        if enabled && (!migrate_only || !desktop.try_exists()?) {
+            let exe = std::env::var_os("APPIMAGE")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .map_or_else(std::env::current_exe, Ok)?;
+            let exec =
+                with_launch_minimized_arg(desktop_exec_arg(&exe.to_string_lossy()), minimized);
+            fs::create_dir_all(&dir)?;
+            fs::write(&desktop, linux_autostart_entry(crate::APP_TITLE, &exec))?;
+        } else if !enabled && !migrate_only {
+            match fs::remove_file(&desktop) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+
+        if legacy_owned {
+            fs::remove_file(legacy)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = update() {
+        log::warn!("failed to update Entropy autostart entry: {e}");
+        return false;
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn linux_autostart_entry(name: &str, exec: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName={name}\nComment=Modern app for programmable keyboards and input devices\nExec={exec}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -1605,37 +1625,25 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn deferred_exit_does_not_wait_for_macros_their_write_found_over_memory() {
+        use super::super::vial_hid_task::{poll_until_vial_hid_idle, vial_macro_worker_fixture};
+
         let ctx = egui::Context::default();
-        let creation_context = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = EntropyApp::new(&creation_context);
-        let (hid_device, recorder) = crate::hid::HidDevice::test_device();
-        recorder.respond_by(|request| {
-            (request[0] == 0x0D).then(|| {
-                let mut response = [0u8; 32];
-                response[..3].copy_from_slice(&[0x0D, 0, 8]);
-                Ok(response)
-            })
-        });
-        app.hid_device = Some(hid_device.into());
+        let (mut app, recorder) = vial_macro_worker_fixture(1, 8, None);
         app.device_about_info = Some(DeviceAboutInfo::default());
         app.keycode_picker.macro_texts = vec![vec![b'x'; 8]];
         app.keycode_picker.mark_macros_dirty();
+        assert_eq!(app.macro_memory_use(), None);
         app.maybe_start_macro_write(&ctx);
         assert!(
             app.vial_hid_task_active(),
             "an unknown size admits the write"
         );
-        for _ in 0..100 {
-            app.poll_vial_hid_task(&ctx);
-            if !app.vial_hid_task_active() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        poll_until_vial_hid_idle(&mut app, &ctx);
         assert!(
             !app.vial_hid_task_active(),
             "the macro write did not finish"
         );
+        assert!(app.hid_device.is_some(), "close must not rely on a disconnect");
         app.exit_after_hid_write = true;
 
         let output =
@@ -1651,7 +1659,9 @@ mod tests {
         assert!(app.keycode_picker.macros_dirty, "the edit is kept");
         assert_eq!(app.macro_memory_use(), Some((9, 8)));
         let requests = recorder.requests();
-        assert_eq!(requests.len(), 1, "only the size was read");
+        assert_eq!(requests.len(), 3, "preflight reads only; no SET");
         assert_eq!(requests[0][0], 0x0D);
+        assert_eq!(requests[1][0], 0x0C);
+        assert_eq!(&requests[2][..4], &[0x0E, 0, 0, 8]);
     }
 }

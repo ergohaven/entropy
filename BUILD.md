@@ -23,10 +23,41 @@ To build a macOS app bundle and DMG on macOS:
 scripts/build_macos_app.sh
 ```
 
-To build a Windows release binary from Linux with the GNU target:
+This compiles `entropy` once and uses that executable for both `.app.zip` and
+`.dmg`. Set `TARGET=aarch64-apple-darwin` for Apple Silicon or
+`TARGET=x86_64-apple-darwin` for Intel to select the slice explicitly. After a
+local packaging failure, reuse the binary and recorded digest from the successful
+build of that same target and source:
 
 ```sh
-cargo build --release --target x86_64-pc-windows-gnu
+TARGET=aarch64-apple-darwin scripts/build_macos_app.sh --from-binary "$binary" "$expected_sha256"
+```
+
+This is the local packaging path, not a way to feed an unqualified binary to
+release signing. The signed release still starts from its qualified native app.
+
+To build a Windows x86_64 portable executable on Windows (PowerShell):
+
+```powershell
+.\scripts\build_windows_installer.ps1 -Target x86_64-pc-windows-msvc -Portable
+```
+
+Omit `-Portable` to make the local installer instead (requires `ISCC.exe`).
+To package either format without running Cargo again, use the matching executable
+and digest printed by the successful build, for example:
+
+```powershell
+.\scripts\build_windows_installer.ps1 -Portable -FromBinary $binary -BinarySha256 $expectedSha256
+```
+
+Both packagers honor `CARGO_TARGET_DIR`. Windows reads the public version from the
+executable unless `-Version` is specified. These commands do not change the
+release asset names, CI qualification or signing requirements.
+
+To compile a Windows executable from Linux with the GNU target:
+
+```sh
+cargo build --locked --release --target x86_64-pc-windows-gnu --bin entropy
 ```
 
 For Linux packages and AppImages, use [go-task](https://taskfile.dev). Run `task`
@@ -40,6 +71,26 @@ merging. For a Linux test AppImage, run `task linux:appimage`. For the local
 Windows and macOS build commands, see above. A native test artifact is not a
 substitute for the pinned Linux packages or stable-signed macOS DMGs.
 
+`task linux:appimage` builds only the `entropy` release binary and packages it
+once. `task linux:all` shares one Cargo build across all Linux package formats.
+Both use the same Cargo target directory, including an explicit
+`CARGO_TARGET_DIR`; keep it stable to reuse dependency and build caches.
+
+If only AppImage packaging failed, retry the package step without Cargo. Use
+the executable and SHA-256 from the successful build for the intended source
+and host architecture (the AppImage task logs both before it starts packing):
+
+```sh
+scripts/build_linux_appimage.sh "v$(sh scripts/public_version.sh)" \
+  dist/entropy-retry.AppImage --from-binary "$binary" "$expected_sha256"
+```
+
+This verifies the executable digest and the staged ELF architecture, then uses
+the same pinned packager. It does not silently select an old binary or replace
+release qualification. To exercise the build flow without compiling Rust or
+downloading packaging tools, run `bash scripts/test_linux_build_flow.sh` with
+go-task on `PATH`.
+
 If you change release infrastructure, run the workflow contract tests locally:
 
 ```sh
@@ -47,10 +98,76 @@ python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 python3 scripts/test_macos_manual_workflow.py
 ```
 
-An explicit release preparation run still qualifies both Linux architectures,
-Windows, and both macOS architectures on GitHub Actions.
+The deployed release workflow still runs qualification on GitHub Actions.
+Use the local path below to qualify its replacement without publishing files
+or changing the deployed workflow.
 
-### Prepare once, promote the same files
+### Qualify a local release candidate
+
+Use a dedicated clean checkout at the same commit on each native build host.
+Set up the usual build dependencies on each host (see the platform sections
+below). Linux package checks also need Docker, Task, Xvfb, D-Bus, and Pillow;
+the Nix checks need a local Nix store with flakes enabled. Use a fresh release
+output directory outside the checkout for each gate. Pass the same full commit
+SHA to all of them:
+
+```sh
+python3 -B scripts/qualify_local_release.py <gate> --source-sha "$SOURCE_SHA" --output "$OUT/<gate>"
+```
+
+Run `linux-x86_64-native`, `linux-x86_64-packages`, and `nix-x86_64` on Linux
+x86_64; `linux-aarch64-packages` and `nix-aarch64` on Linux ARM64;
+`windows-x86_64-native` on Windows with the MSVC Rust toolchain and Git Bash on
+PATH; and `macos-arm64-native` / `macos-x86_64-native` on their respective Macs.
+Each successful gate retains a receipt and its log. The Linux package gates
+and the Windows gate also retain the exact distributable files.
+
+On either native Mac, use the same clean checkout and assemble a private
+`CARGO_TARGET_DIR` with the two qualified executables at
+`aarch64-apple-darwin/release/entropy` and `x86_64-apple-darwin/release/entropy`.
+Use `TARGET=universal` and a private, fresh `RUNNER_TEMP`. Compile `scripts/import_macos_certificate.swift`
+with `swiftc` to `$RUNNER_TEMP/entropy-certificate-import` **before** exposing
+signing credentials. Set `ENTROPY_LOCAL_SIGNING_SHA` to `$SOURCE_SHA`, and
+`ENTROPY_LOCAL_ARM64_SHA256` and `ENTROPY_LOCAL_X86_64_SHA256` to the
+`binary_sha256` values from their respective native receipts. Run
+`bash scripts/sign_macos_release.sh` with the existing release certificate via
+the Mac's approved secret provisioning. Run `bash
+scripts/collect_macos_signing_evidence.sh` without signing credentials.
+The signer checks both input hashes, combines and signs the app once without
+rebuilding, and writes `dist/macos-universal/entropy-$TAG-macos-universal.dmg`.
+The collector mounts that exact DMG read-only and verifies the app and executable
+for both architectures with the existing certificate pin. Do not copy credentials
+into receipts or release outputs. Before publishing, verify installation and
+launch on Intel and Apple Silicon. Entropy 0.7 on macOS can open the release page
+for the first universal upgrade; its direct-download matcher predates Universal 2.
+
+Gather only the `.log`/`.json` pairs under `$OUT/proofs`, the ten original
+input files (four per Linux architecture, one Windows EXE, and one signed Mac
+DMG) under `$OUT/assets`, and
+`signing-evidence.txt` plus `SHA256SUMS` under
+`$OUT/signing/release-signing-evidence-universal`. `pack-local` keeps the four
+Linux x86_64 files separate, but wraps the four unchanged ARM64 packages in
+`entropy-$TAG-linux-arm64.zip`. Each ARM64 member is checked against its native
+receipt. The public set has seven downloads plus `SHA256SUMS.txt`, which
+covers the ZIP as a whole. Freeze and check the candidate offline:
+
+```sh
+python3 -B scripts/release_candidate.py pack-local --tag "$TAG" \
+  --assets "$OUT/assets" --proofs "$OUT/proofs" --signing "$OUT/signing" \
+  --output "$OUT/candidate"
+```
+
+Before retiring the old workflow, verify this complete candidate and exercise
+installation/startup on the native platforms, including the signed macOS
+upgrade. Do not tag or publish during this trial. After the cutover is approved
+and deployed, `publish-local --candidate … --output …` requires an authorized,
+already pushed annotated tag at the candidate commit and rejects a commit that
+still contains the old tag workflow. It uploads the original bytes into a
+draft, verifies them before publishing, then verifies anonymous downloads.
+After that succeeds, use `scripts/update_homebrew.py --tag "$TAG" --publish`
+with the authorized release identity; it checks the actual public DMGs again.
+
+### Deployed GitHub route (until cutover)
 
 Prepare the intended public version and changelog on `main`, then run
 **Actions → Release → Run workflow** on `main` with **prepare_release** enabled
@@ -152,7 +269,7 @@ an error rather than an unverified download.
 | `task` | list all tasks |
 | `task version` | print the version parsed from `Cargo.toml` |
 | `task prepare` | install the build and packaging prerequisites |
-| `task build` | `cargo build --release --locked` |
+| `task build` | `cargo build --release --locked --bin entropy` |
 | `task clean` | remove `dist/`, `target/appimage`, `target/nfpm`, `target/repro` |
 | `task icons` | generate ICO, ICNS and hicolor icons from `assets/entropy.png` (Python 3 + Pillow) |
 | `task linux:deb` | `.deb` in `dist/linux/` |
@@ -219,12 +336,12 @@ pipeline building from a tag should do.
 
 | Path | Source |
 | --- | --- |
-| `/usr/bin/entropy` | `cargo build --release` |
-| `/usr/share/applications/entropy.desktop` | `packaging/linux/entropy.desktop` |
+| `/usr/bin/entropy-eh` | `cargo build --release` |
+| `/usr/share/applications/entropy-eh.desktop` | `packaging/linux/entropy-eh.desktop` |
 | `/usr/share/metainfo/com.ergohaven.entropy.metainfo.xml` | `packaging/linux/` |
 | `/usr/lib/udev/rules.d/59-vial.rules` | `packaging/linux/59-vial.rules` |
-| `/usr/share/icons/hicolor/*/apps/entropy.png` | `assets/icons/` |
-| `/usr/share/doc/ergohaven-entropy/LICENSE` | `LICENSE` |
+| `/usr/share/icons/hicolor/*/apps/entropy-eh.png` | `assets/icons/` |
+| `/usr/share/doc/entropy-eh/LICENSE` | `LICENSE` |
 
 The AppImage ships the same desktop entry, metainfo and icons, so an app
 installed from a package and one launched from the AppImage describe themselves

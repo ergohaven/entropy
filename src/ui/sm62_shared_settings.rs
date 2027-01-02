@@ -16,6 +16,8 @@ fn sm62_display_setting_tooltip(label: &str) -> Option<&'static str> {
         "Show current layout RU/EN" => "Show the input language reported by the computer on both displays. The indicator does not switch the input language",
         "Дата на часах" => "Показывать дату рядом с часами на обоих экранах, когда выбран режим часов",
         "Date on clock" => "Show the date with the clock on both displays when Clock mode is selected",
+        "Цветовая схема" => "Палитра обоих дисплеев, независимо от выбранной половинки",
+        "Color scheme" => "Palette for both displays, regardless of the selected half",
         "Анимация звёзд" => "Движущийся звёздный фон в режимах часов и плеера на обоих экранах. На анимацию корабля не влияет",
         "Star animation" => "Animate the star background in Clock and Player modes on both displays. This does not affect the spaceship animation",
         _ => return None,
@@ -58,84 +60,192 @@ fn sm62_shared_toggle(
     picked
 }
 
+fn split_display_group(ui: &mut egui::Ui, russian: bool, ru: &str, en: &str) {
+    let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+    crate::ui_style::settings_list_group_heading(
+        ui, ui.available_width(), metrics.settings_row_height(), if russian { ru } else { en },
+    );
+}
+
+fn display_brightness_slider(
+    ui: &mut egui::Ui,
+    scale: f32,
+    brightness: &mut u8,
+) -> egui::Response {
+    let value_color = Color32::from_gray(if ui.visuals().dark_mode { 230 } else { 55 });
+    let value_width = 42.0 * scale;
+    let track_width = (ui.available_width() - value_width - ui.spacing().item_spacing.x)
+        .clamp(1.0, 146.0 * scale);
+    ui.visuals_mut().selection.bg_fill = app_accent();
+    ui.visuals_mut().widgets.active.bg_fill = app_accent();
+    ui.visuals_mut().widgets.active.weak_bg_fill = app_accent();
+    ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0_f32, app_accent());
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add_sized(
+            [value_width, 34.0 * scale],
+            egui::Label::new(RichText::new(format!("{brightness}%")).size(12.0 * scale).color(value_color))
+                .halign(egui::Align::RIGHT),
+        );
+        ui.spacing_mut().slider_width = track_width;
+        ui.add_sized(
+            [track_width, 34.0 * scale],
+            egui::Slider::new(brightness, 0..=100)
+                .step_by(1.0)
+                .smart_aim(false)
+                .show_value(false)
+                .trailing_fill(true),
+        )
+    }).inner
+}
+
+const DISPLAY_TIMEOUT_MINUTES: [u16; 8] = [0, 1, 2, 5, 10, 15, 30, 60];
+
 impl EntropyApp {
-    fn draw_sm62_timeout_control(&mut self, ui: &mut egui::Ui) {
+    fn draw_split_brightness_control(&self, ui: &mut egui::Ui, qsid: u16, current: u8) -> Option<u8> {
         let lang = self.app_settings.language;
-        let keys = [
-            "display_settings.never",
-            "display_settings.minute_1",
-            "display_settings.minutes_2",
-            "display_settings.minutes_5",
-            "display_settings.minutes_10",
-            "display_settings.minutes_15",
-            "display_settings.minutes_30",
-            "display_settings.minutes_60",
-        ];
-        let labels: Vec<String> = keys
-            .iter()
-            .map(|key| crate::i18n::tr_catalog(lang, key).to_owned())
-            .collect();
+        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+        let width = ui.available_width();
+        let draft_id = ui.make_persistent_id(("split_brightness_drag", self.settings_write_generation, qsid));
+        let mut edit = None;
+        let status_width = self.settings_write_status_width(metrics);
+        display_settings_row(ui, width, metrics.settings_row_height(),
+            crate::i18n::tr_catalog(lang, "display_settings.brightness"), true,
+            metrics.value(200.0) + status_width, |ui| {
+                let mut value = ui.ctx().data_mut(|data| data.remove_temp::<u8>(draft_id)).unwrap_or(current);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    self.draw_split_hardware_status(ui, qsid, metrics);
+                    let response = display_brightness_slider(ui, metrics.scale, &mut value);
+                    // A drag previews the value in the control, not a series of persistent SETs.
+                    if ui.is_enabled() && response.is_pointer_button_down_on() {
+                        ui.ctx().data_mut(|data| data.insert_temp(draft_id, value));
+                    } else if ui.is_enabled() && (response.drag_stopped() || response.changed()) && value != current {
+                        edit = Some(value);
+                    }
+                });
+            });
+        edit
+    }
+
+    fn draw_split_hardware_status(&self, ui: &mut egui::Ui, qsid: u16, metrics: crate::ui_style::ResponsiveMetrics) {
+        if self.pending_settings_write_value(qsid).is_some()
+            || !matches!(self.settings_write_status(qsid), Some(super::settings_write_queue::SettingsWriteStatus::Saved))
+        {
+            self.draw_settings_write_status(ui, qsid, metrics, false);
+        } else {
+            ui.allocate_space(egui::vec2(self.settings_write_status_width(metrics), metrics.settings_control_height()));
+        }
+    }
+
+    fn draw_split_color_scheme(&self, ui: &mut egui::Ui, qsid: u16, current: u16) -> Option<u16> {
+        let russian = self.app_settings.language == crate::i18n::Language::Russian;
+        let labels = if russian {
+            ["По умолчанию", "Янтарь", "Стальной синий", "Графит"]
+        } else {
+            ["Default", "Amber", "Steel blue", "Graphite"]
+        }.map(str::to_owned);
         let mut picked = None;
         let width = ui.available_width();
         let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
         let control_width = metrics.settings_control_width().min(width.max(1.0));
-        let supported = self.display_settings.display_timeout_supported;
-        display_settings_row(ui, width, 54.0,
-            crate::i18n::tr_catalog(lang, "display_settings.display_timeout"), true,
-            control_width + metrics.value(26.0), |ui| {
-                // Keep the field on the common right edge; reserve status space
-                // to its left rather than shifting the dropdown itself.
+        display_settings_row(ui, width, metrics.settings_row_height(),
+            if russian { "Цветовая схема" } else { "Color scheme" }, true,
+            control_width + self.settings_write_status_width(metrics), |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled_ui(supported, |ui| {
-                        let (_, choice) = crate::ui_style::modern_dropdown_select_sized(
-                            ui, ui.make_persistent_id("sm62_shared_display_timeout"), &labels,
-                            self.display_settings.display_timeout as usize, control_width,
-                            metrics.settings_control_height(), metrics.settings_control_font_size());
-                        picked = choice;
-                    })
-                    .response
-                    .on_disabled_hover_text(
-                        if lang == crate::i18n::Language::Russian {
-                            "Для этой настройки обновите прошивку SM62"
-                        } else {
-                            "Update SM62 firmware to enable this setting"
-                        },
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (_, choice) = crate::ui_style::modern_dropdown_select_sized(
+                        ui, ui.make_persistent_id(("split_display_color_scheme", qsid)), &labels,
+                        usize::from(current).min(labels.len() - 1), control_width,
+                        metrics.settings_control_height(), metrics.settings_control_font_size(),
                     );
-                    // This shared control needs progress/errors, not a persistent
-                    // success check. Keep the confirmed write state unchanged.
-                    if self
-                        .pending_settings_write_value(DISPLAY_TIMEOUT_QSID)
-                        .is_some()
-                        || !matches!(
-                            self.settings_write_status(DISPLAY_TIMEOUT_QSID),
-                            Some(super::settings_write_queue::SettingsWriteStatus::Saved)
-                        )
-                    {
-                        self.draw_settings_write_status(
-                            ui,
-                            DISPLAY_TIMEOUT_QSID,
-                            crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx()),
-                            false,
-                        );
-                    }
+                    picked = choice.map(|index| index as u16).filter(|value| *value != current);
+                    self.draw_split_hardware_status(ui, qsid, metrics);
                 });
-            },
-        );
-        // Only explicit edits enqueue a write. A failed/unconfirmed request must
-        // not be retried by painting or be reported as saved without GET.
-        if let Some(index) = picked {
-            let old = self.display_settings.confirmed_display_timeout;
+            });
+        picked
+    }
+
+    fn draw_sm62_color_scheme(&mut self, ui: &mut egui::Ui) {
+        let Some(old) = self.display_settings.sm62_color_scheme.map(u16::from) else { return; };
+        let qsid = SM62_DISPLAY_SCHEME_QSID;
+        let current = self.pending_settings_write_value(qsid).unwrap_or(old);
+        if let Some(value) = self.draw_split_color_scheme(ui, qsid, current) {
+            let label = if self.app_settings.language == crate::i18n::Language::Russian {
+                "Цветовая схема"
+            } else { "Color scheme" };
+            self.queue_display_setting_write(label.to_owned(), qsid, old, value);
+        }
+    }
+
+    fn draw_sm62_brightness_control(&mut self, ui: &mut egui::Ui) {
+        if !self.display_settings.brightness_supported {
+            return;
+        }
+        let qsid = SM62_DISPLAY_BRIGHTNESS_QSID;
+        let old = u16::from(self.display_settings.confirmed_brightness);
+        let current = self.pending_settings_write_value(qsid).unwrap_or(old) as u8;
+        if let Some(value) = self.draw_split_brightness_control(ui, qsid, current) {
+            self.queue_display_setting_write(
+                crate::i18n::tr_catalog(self.app_settings.language, "display_settings.brightness").to_owned(),
+                qsid, old, u16::from(value),
+            );
+        }
+    }
+
+    fn draw_split_display_timeout(&self, ui: &mut egui::Ui, qsid: u16, minutes: &[u16], selected: Option<usize>) -> Option<usize> {
+        let lang = self.app_settings.language;
+        let keys = [
+            "display_settings.never", "display_settings.minute_1", "display_settings.minutes_2",
+            "display_settings.minutes_5", "display_settings.minutes_10", "display_settings.minutes_15",
+            "display_settings.minutes_30", "display_settings.minutes_60",
+        ];
+        let labels: Vec<String> = minutes.iter().map(|minute| {
+            if let Some(index) = DISPLAY_TIMEOUT_MINUTES.iter().position(|v| v == minute) {
+                crate::i18n::tr_catalog(lang, keys[index]).to_owned()
+            } else if lang == crate::i18n::Language::Russian {
+                format!("{minute} мин")
+            } else {
+                format!("{minute} min")
+            }
+        }).collect();
+        let mut picked = None;
+        let width = ui.available_width();
+        let metrics = crate::ui_style::ResponsiveMetrics::from_ctx(ui.ctx());
+        let control_width = metrics.settings_control_width().min(width.max(1.0));
+        display_settings_row(ui, width, metrics.settings_row_height(),
+            crate::i18n::tr_catalog(lang, "display_settings.display_timeout"), true,
+            control_width + self.settings_write_status_width(metrics), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_enabled_ui(selected.is_some(), |ui| {
+                        let (_, choice) = crate::ui_style::modern_dropdown_select_sized(
+                            ui, ui.make_persistent_id(("split_display_timeout", qsid)), &labels,
+                            selected.unwrap_or(4), control_width,
+                            metrics.settings_control_height(), metrics.settings_control_font_size(),
+                        );
+                        picked = choice;
+                    }).response.on_disabled_hover_text(if lang == crate::i18n::Language::Russian {
+                        "Для этой настройки обновите прошивку SM62"
+                    } else {
+                        "Update SM62 firmware to enable this setting"
+                    });
+                    self.draw_split_hardware_status(ui, qsid, metrics);
+                });
+            });
+        picked
+    }
+
+    fn draw_sm62_timeout_control(&mut self, ui: &mut egui::Ui) {
+        let qsid = DISPLAY_TIMEOUT_QSID;
+        let current = self.display_settings.display_timeout;
+        let selected = self.display_settings.display_timeout_supported.then_some(usize::from(current));
+        if let Some(index) = self.draw_split_display_timeout(ui, qsid, &DISPLAY_TIMEOUT_MINUTES, selected) {
+            let old = u16::from(self.display_settings.confirmed_display_timeout);
             self.display_settings.display_timeout = index as u8;
-            if self.explicit_display_setting_needs_write(
-                DISPLAY_TIMEOUT_QSID,
-                old as u16,
-                index as u16,
-            ) {
+            if self.explicit_display_setting_needs_write(qsid, old, index as u16) {
                 self.queue_display_setting_write(
-                    crate::i18n::tr_catalog(lang, "display_settings.display_timeout").to_owned(),
-                    DISPLAY_TIMEOUT_QSID,
-                    old as u16,
-                    index as u16,
+                    crate::i18n::tr_catalog(self.app_settings.language, "display_settings.display_timeout").to_owned(),
+                    qsid, old, index as u16,
                 );
             }
         }
@@ -153,6 +263,27 @@ fn sm62_shared_controls(
     language: Option<&mut [u8; 2]>,
     stars: Option<&mut [u8; 2]>,
 ) {
+    split_display_shared_controls(ui, side, values, changed, russian, date, hold, language, stars, true, true, None);
+}
+
+fn split_display_shared_controls(
+    ui: &mut egui::Ui,
+    side: usize,
+    values: &mut [u8; 10],
+    changed: &mut Vec<usize>,
+    russian: bool,
+    date: Option<&mut [u8; 2]>,
+    hold: Option<&mut [u16; 2]>,
+    language: Option<&mut [u8; 2]>,
+    stars: Option<&mut [u8; 2]>,
+    layout_available: bool,
+    show_unavailable: bool,
+    appearance: Option<&mut dyn FnMut(&mut egui::Ui)>,
+) {
+    if !show_unavailable && !layout_available && date.is_none() && hold.is_none()
+        && language.is_none() && stars.is_none() && appearance.is_none() {
+        return;
+    }
     crate::ui_style::settings_section_header(
         ui,
         if russian {
@@ -170,7 +301,14 @@ fn sm62_shared_controls(
     } else {
         "These settings apply to both displays, regardless of the selected half"
     });
-    ui.add_space(24.0);
+    if let Some(draw_appearance) = appearance {
+        split_display_group(ui, russian, "Внешний вид", "Appearance");
+        draw_appearance(ui);
+    }
+    if layout_available || show_unavailable || hold.is_some() || language.is_some() {
+        split_display_group(ui, russian, "Раскладка и язык", "Layout and language");
+    }
+    if layout_available {
     let layout_labels = vec!["English".to_owned(), "English + Russian".to_owned()];
     let layout_selected = if values[4] == values[9] {
         values[4] as usize
@@ -211,6 +349,8 @@ fn sm62_shared_controls(
             }
         }
     }
+    }
+    if show_unavailable || hold.is_some() {
     let supported = hold.is_some();
     let pair = hold.as_deref().copied().unwrap_or([350;2]);
     let mixed = pair[0] != pair[1];
@@ -239,6 +379,8 @@ fn sm62_shared_controls(
             });
         });
     if let Some(index)=picked {if let Some(pair)=hold {pair.fill(options[index]);}}
+    }
+    if show_unavailable || language.is_some() {
     if let Some(value) = sm62_shared_toggle(
         ui,
         if russian {
@@ -254,6 +396,11 @@ fn sm62_shared_controls(
             pair.fill(value);
         }
     }
+    }
+    if show_unavailable || date.is_some() || stars.is_some() {
+        split_display_group(ui, russian, "Часы и плеер", "Clock and player");
+    }
+    if show_unavailable || date.is_some() {
     if let Some(value) = sm62_shared_toggle(
         ui,
         if russian {
@@ -269,6 +416,8 @@ fn sm62_shared_controls(
             pair.fill(value);
         }
     }
+    }
+    if show_unavailable || stars.is_some() {
     // The selected half's ship scene owns its stars. Keep the saved shared
     // preference intact so Clock/Player can use it when selected again.
     let picked_stars = ui.add_enabled_ui(values[side * 5] != 2, |ui| {
@@ -284,6 +433,7 @@ fn sm62_shared_controls(
         if let Some(pair) = stars {
             pair.fill(value);
         }
+    }
     }
 }
 

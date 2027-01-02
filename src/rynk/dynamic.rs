@@ -60,8 +60,8 @@ impl fmt::Display for DynamicError {
 
 impl std::error::Error for DynamicError {}
 
-/// What a Vial-shaped entry cannot show of the board's value. Writing the
-/// entry back replaces the value, except for `MorsePattern`, which is kept.
+/// What a Vial-shaped entry cannot show of the board's value. Some fields,
+/// such as additional Combo inputs and Morse patterns, are kept on edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DynamicLoss {
     /// A combo key or a key override key with no keycode of its own.
@@ -165,12 +165,11 @@ fn morse_steps(pattern: MorsePattern) -> String {
         .collect()
 }
 
-/// The combo a Vial-shaped entry writes: its non-empty keys in order, as the
-/// firmware keeps them.
+/// Copy the complete record. Only Vial zero marks an unoccupied editor field.
 pub(crate) fn combo(entry: &ComboEntry, max_keys: usize) -> Result<Combo, DynamicError> {
     let mut combo = Combo::empty();
-    for &key in entry.keys.iter().filter(|&&key| key != 0) {
-        let action = binding_action(KeyBinding::Vial(key))?;
+    for key in entry.trigger_bindings().filter(|&key| key != KeyBinding::Vial(0)) {
+        let action = binding_action(key)?;
         if combo.actions.len() == max_keys || combo.actions.push(action).is_err() {
             return Err(DynamicError::TooManyComboKeys { max: max_keys });
         }
@@ -181,23 +180,50 @@ pub(crate) fn combo(entry: &ComboEntry, max_keys: usize) -> Result<Combo, Dynami
 }
 
 pub(crate) fn combo_entry(combo: &Combo) -> (ComboEntry, Vec<DynamicLoss>) {
-    let mut losses = Vec::new();
-    let mut keys = [0u16; 4];
-    for (slot, &action) in keys.iter_mut().zip(&combo.actions) {
-        match exact_vial_keycode(action) {
-            Some(keycode) => *slot = keycode,
-            None => losses.push(DynamicLoss::Key(action)),
-        }
-    }
-    if combo.actions.len() > keys.len() {
-        losses.push(DynamicLoss::ComboKeys(combo.actions.len()));
-    }
-    let entry = ComboEntry {
-        keys,
-        output: key_binding(combo.output),
+    let mut entry = ComboEntry {
+        output: if combo.output == KeyAction::No { KeyBinding::Vial(0) } else { combo_trigger_binding(combo.output) },
         layer: combo.layer,
+        ..ComboEntry::default()
     };
+    for (slot, &action) in entry.keys.iter_mut().zip(&combo.actions) {
+        *slot = combo_trigger_binding(action);
+    }
+    entry.extra_keys = combo.actions.iter().skip(entry.keys.len()).copied().map(combo_trigger_binding).collect();
+    let losses = (!entry.extra_keys.is_empty())
+        .then(|| DynamicLoss::ComboKeys(combo.actions.len())).into_iter().collect();
     (entry, losses)
+}
+
+pub(crate) fn identical_combo(a: &Combo, b: &Combo) -> bool {
+    use super::keycode::identical;
+    a.layer == b.layer && identical(a.output, b.output) && a.actions.len() == b.actions.len()
+        && a.actions.iter().zip(&b.actions).all(|(&a, &b)| identical(a, b))
+}
+
+fn combo_trigger_binding(action: KeyAction) -> KeyBinding {
+    exact_vial_keycode(action)
+        .filter(|&code| code != 0)
+        .map_or(KeyBinding::Rynk(action), KeyBinding::Vial)
+}
+
+/// Vial Combo trigger fields have no native extension (unlike the output).
+/// Require a nonzero, reversible encoding for an occupied native trigger.
+pub(crate) fn vial_combo_trigger(binding: KeyBinding) -> anyhow::Result<u16> {
+    match binding {
+        KeyBinding::Vial(code) => Ok(code),
+        KeyBinding::Rynk(action) => exact_vial_keycode(action).filter(|&code| code != 0)
+            .ok_or_else(|| anyhow::anyhow!("Combo trigger {action:?} has no lossless Vial keycode")),
+        _ => anyhow::bail!("Combo trigger {binding:?} has no lossless Vial keycode"),
+    }
+}
+
+pub(crate) fn vial_combo_keys(entry: &ComboEntry) -> anyhow::Result<[u16; 4]> {
+    anyhow::ensure!(entry.extra_keys.is_empty(), "Vial supports at most four Combo triggers");
+    let mut keys = [0; 4];
+    for (code, binding) in keys.iter_mut().zip(entry.keys) {
+        *code = vial_combo_trigger(binding)?;
+    }
+    Ok(keys)
 }
 
 /// The tap dance a morse key shows: its four Vial patterns and hold timeout.
@@ -407,9 +433,10 @@ mod tests {
     #[test]
     fn combos_keep_their_keys_in_order_and_round_trip() {
         let entry = ComboEntry {
-            keys: [KC_A, 0, KC_B, 0],
+            keys: [KC_A, 0, KC_B, 0].map(KeyBinding::Vial),
             output: KeyBinding::Vial(KC_ESC),
             layer: Some(2),
+            ..Default::default()
         };
         let combo = combo(&entry, 4).unwrap();
         assert_eq!(
@@ -421,7 +448,7 @@ mod tests {
         // The firmware packs the keys; the editor gets them back without the gap.
         let (read, losses) = combo_entry(&combo);
         assert!(losses.is_empty());
-        assert_eq!(read.keys, [KC_A, KC_B, 0, 0]);
+        assert_eq!(read.keys, [KC_A, KC_B, 0, 0].map(KeyBinding::Vial));
         assert_eq!(read.output, KeyBinding::Vial(KC_ESC));
         assert_eq!(read.layer, Some(2));
 
@@ -439,7 +466,7 @@ mod tests {
         assert_eq!(
             super::combo(
                 &ComboEntry {
-                    keys: [KC_A, KC_B, KC_ESC, 0],
+                    keys: [KC_A, KC_B, KC_ESC, 0].map(KeyBinding::Vial),
                     ..entry.clone()
                 },
                 2
@@ -449,7 +476,7 @@ mod tests {
         assert_eq!(
             super::combo(
                 &ComboEntry {
-                    keys: [KC_A, 0x7023, 0, 0],
+                    keys: [KC_A, 0x7023, 0, 0].map(crate::keyboard::KeyBinding::Vial),
                     ..entry
                 },
                 4
@@ -461,21 +488,28 @@ mod tests {
     }
 
     #[test]
-    fn combo_keys_without_a_keycode_are_reported() {
+    fn combo_native_triggers_and_hidden_tail_round_trip_exactly() {
         let user = KeyAction::Single(Action::User(90));
+        let hold = KeyAction::TapHold(Action::User(91), Action::User(92), 3);
         let mut combo = Combo::empty();
         for action in [
             key(HidKeyCode::A),
             user,
-            key(HidKeyCode::B),
-            key(HidKeyCode::C),
+            hold,
+            KeyAction::Single(Action::No),
             key(HidKeyCode::D),
         ] {
             combo.actions.push(action).unwrap();
         }
         let (entry, losses) = combo_entry(&combo);
-        assert_eq!(entry.keys, [KC_A, 0, KC_B, 0x06]);
-        assert_eq!(losses, [DynamicLoss::Key(user), DynamicLoss::ComboKeys(5)]);
+        assert_eq!(entry.keys[1], KeyBinding::Rynk(user));
+        assert_eq!(entry.keys[2], KeyBinding::Rynk(hold));
+        assert_eq!(losses, [DynamicLoss::ComboKeys(5)]);
+        let edited = ComboEntry { output: KC_ESC.into(), ..entry };
+        let encoded = super::combo(&edited, 5).unwrap();
+        assert_eq!(encoded.actions.len(), combo.actions.len());
+        assert!(encoded.actions.iter().zip(combo.actions.iter()).all(|(&a, &b)| super::super::keycode::identical(a, b)));
+        assert!(vial_combo_keys(&edited).is_err());
     }
 
     #[test]

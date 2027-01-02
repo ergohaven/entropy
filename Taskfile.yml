@@ -42,6 +42,7 @@ vars:
   # системе: PATH дополняется только на время команды, и то, что уже стоит у
   # разработчика, имеет приоритет.
   TOOLS: '{{.ROOT_DIR}}/.cache/tools'
+  RELEASE_BIN: '{{default "target" .CARGO_TARGET_DIR}}/release/entropy'
 
 # Значения из внешнего мира ходят по задачам окружением, а не подстановкой в
 # текст команды: подставленная строка с кавычкой или `;` выполнилась бы как код.
@@ -88,8 +89,9 @@ tasks:
 
   build:
     desc: Release binary for this host
+    run: once
     cmds:
-      - cargo build --release --locked
+      - cargo build --release --locked --bin entropy
 
   # Всё, что может приехать снаружи, проверяется один раз и до сборки: неверная
   # версия иначе всплывает уже именем артефакта, а неверный DIST — удалённым
@@ -136,7 +138,7 @@ tasks:
   linux:check-arch:
     internal: true
     env:
-      ENTROPY_BIN: '{{default "target/release/entropy" .ENTROPY_BIN}}'
+      ENTROPY_BIN: '{{default .RELEASE_BIN .ENTROPY_BIN}}'
     cmds:
       - |
         set -eu
@@ -161,7 +163,7 @@ tasks:
     internal: true
     deps: [build]
     env:
-      ENTROPY_BIN: '{{default "target/release/entropy" .ENTROPY_BIN}}'
+      ENTROPY_BIN: '{{default .RELEASE_BIN .ENTROPY_BIN}}'
     vars:
       FORMATS: '{{.FORMATS}}'
     cmds:
@@ -212,13 +214,15 @@ tasks:
     deps: [build]
     env:
       ARCH: '{{.APPIMAGE_ARCH}}'
+      RELEASE_BIN: '{{.RELEASE_BIN}}'
     cmds:
       - task: linux:validate
-      # appimagetool и его пин выбираются под эту же арку в
-      # build_linux_appimage.sh (x86_64 или aarch64).
-      - task: linux:check-arch
       - mkdir -p "$DIST/linux"
-      - scripts/build_linux_appimage.sh "v$VERSION" "$DIST/linux/{{.APP}}-v$VERSION-$APPIMAGE_ARCH.AppImage"
+      - |
+        set -eu
+        digest="$(sha256sum < "$RELEASE_BIN")"
+        scripts/build_linux_appimage.sh "v$VERSION" "$DIST/linux/{{.APP}}-v$VERSION-$APPIMAGE_ARCH.AppImage" \
+          --from-binary "$RELEASE_BIN" "${digest%% *}"
 
   linux:all:
     desc: All Linux artifacts (deb/rpm/arch + AppImage)

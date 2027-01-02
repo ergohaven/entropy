@@ -2387,7 +2387,7 @@ pub(crate) fn application_layout_name_bytes(name: &str) -> &[u8] {
 fn is_entropy_executable(value: &str) -> bool {
     matches!(
         normalize_executable(value).as_str(),
-        "entropy" | "comergohavenentropy"
+        "entropy" | "entropyeh" | "comergohavenentropy"
     )
 }
 

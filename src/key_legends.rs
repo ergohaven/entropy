@@ -95,11 +95,42 @@ impl KeyLegendLayout {
         order: LegendOrder::SecondaryFirst,
     };
 
+    pub(crate) const IMAGE_EXPORT_CHOICES: [Self; 2] = [Self::English, Self::Russian];
+
+    /// Old exports stored a concrete profile and order. The selector now only
+    /// stores the family; the configured variant is resolved when rendering.
+    pub(crate) fn image_export_choice(self) -> Self {
+        if self.same_family(Self::Russian) {
+            Self::Russian
+        } else {
+            Self::English
+        }
+    }
+
+    pub(crate) fn image_export_label(self) -> &'static str {
+        if self.image_export_choice() == Self::Russian {
+            "RU"
+        } else {
+            "EN"
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn for_image_export(self, configured: Self) -> Self {
+        let choice = self.image_export_choice();
+        if choice == Self::Russian && configured.same_family(choice) {
+            configured
+        } else {
+            choice
+        }
+    }
+
     fn profile(self) -> Option<&'static Profile> {
         PROFILES.iter().find(|profile| profile.id == self.id)
     }
 
-    pub fn all() -> Vec<Self> {
+    #[cfg(test)]
+    fn all() -> Vec<Self> {
         std::iter::once(Self::English)
             .chain(PROFILES.iter().map(|profile| Self {
                 id: profile.id,
@@ -179,7 +210,8 @@ impl KeyLegendLayout {
             .to_owned()
     }
 
-    pub fn all_with_orders() -> Vec<Self> {
+    #[cfg(test)]
+    fn all_with_orders() -> Vec<Self> {
         let mut selections = vec![Self::English];
         for selection in Self::all().into_iter().skip(1) {
             selections.extend([selection, selection.toggled_order()]);
@@ -264,20 +296,6 @@ impl KeyLegendLayout {
             "main_menu.key_legends_order",
             &[("first", first), ("second", second)],
         ))
-    }
-
-    pub fn export_label(self, language: Language) -> String {
-        let Some(profile) = self.profile() else {
-            // Preserve the export's language-independent English-only label.
-            return "English".to_owned();
-        };
-        let name = capitalized(&self.profile_label(profile, language));
-        let (first, _) = self.short_names(profile);
-        i18n::tr_catalog_format(
-            language,
-            "ui.key_legends_export_order",
-            &[("layout", &name), ("first", first)],
-        )
     }
 
     fn from_id(id: &str, order: LegendOrder) -> Option<Self> {
@@ -456,6 +474,33 @@ pub(crate) fn number_row_binding_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_export_labels_use_short_family_codes() {
+        assert_eq!(
+            KeyLegendLayout::IMAGE_EXPORT_CHOICES.map(KeyLegendLayout::image_export_label),
+            ["EN", "RU"]
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn russian_image_export_uses_the_configured_variant_and_order() {
+        let english = KeyLegendLayout::English;
+        let russian = KeyLegendLayout::Russian;
+        let engineering =
+            KeyLegendLayout::from_id("ru-engineering", LegendOrder::SecondaryFirst).unwrap();
+        let typewriter =
+            KeyLegendLayout::from_id("ru-typewriter", LegendOrder::EnglishFirst).unwrap();
+
+        assert_eq!(russian.for_image_export(engineering), engineering);
+        assert_eq!(russian.for_image_export(typewriter), typewriter);
+        assert_eq!(russian.for_image_export(english), russian);
+        assert_eq!(english.for_image_export(engineering), english);
+        assert_eq!(typewriter.image_export_choice(), russian);
+        assert_eq!(typewriter.for_image_export(engineering), engineering);
+        assert_eq!(typewriter.for_image_export(english), russian);
+    }
 
     #[test]
     fn legacy_settings_keep_profile_and_order() {

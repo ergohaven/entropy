@@ -1857,7 +1857,7 @@ mod rule_editor_tests {
         };
         let type_text = |text: &str| egui::Event::Text(text.to_owned());
         let frame = |poll, rules: &[TextExpansionRule], events, focus| {
-            let _ = ctx.run_ui(
+            let _ = crate::app::discard_texture_deltas(ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -1874,7 +1874,7 @@ mod rule_editor_tests {
                         || rules.to_vec(),
                     );
                 },
-            );
+            ));
             ctx.data(|data| data.get_temp::<TextExpanderSandbox>(id))
                 .unwrap()
                 .text
@@ -1913,7 +1913,7 @@ mod rule_editor_tests {
             frame(2.0, &rules, vec![type_text(";legacy")], false),
             "🙂\nok:sigx:disabled :emptyNew尾"
         );
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        let _ = crate::app::discard_texture_deltas(ctx.run_ui(Default::default(), |_| {}));
         assert_eq!(frame(2.0, &rules, vec![], false), "");
         assert_eq!(frame(3.0, &[], vec![], false), "");
         assert!(
@@ -1941,7 +1941,7 @@ mod rule_editor_tests {
         };
         let text = |s: &str| egui::Event::Text(s.into());
         let frame = |events| {
-            let _ = ctx.run_ui(
+            let _ = crate::app::discard_texture_deltas(ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -1956,7 +1956,7 @@ mod rule_editor_tests {
                         || rules.to_vec(),
                     );
                 },
-            );
+            ));
             ctx.data(|data| data.get_temp::<TextExpanderSandbox>(id))
                 .unwrap()
                 .text
@@ -2005,7 +2005,7 @@ mod rule_editor_tests {
         let ctx = egui::Context::default();
         let id = egui::Id::unique("text_expander_guide_sandbox");
         let frame = |events| {
-            let output = ctx.run_ui(
+            let output = crate::app::discard_texture_deltas(ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -2026,7 +2026,7 @@ mod rule_editor_tests {
                         },
                     );
                 },
-            );
+            ));
             let text = ctx
                 .data(|data| data.get_temp::<TextExpanderSandbox>(id))
                 .unwrap()
@@ -2091,15 +2091,15 @@ mod rule_editor_tests {
                     || rules.to_vec(),
                 );
             };
-            let output = ctx.run_ui(raw.clone(), &mut draw);
+            let output = crate::app::discard_texture_deltas(ctx.run_ui(raw.clone(), &mut draw));
             let id = egui::Id::unique("text_expander_guide_sandbox");
             let pointer = egui::Event::PointerMoved(egui::pos2(window_width / 2.0, 40.0));
             let mut paste = |value: String| {
                 raw.events = vec![pointer.clone(), egui::Event::Paste(value)];
-                ctx.run_ui(raw.clone(), |ui| {
+                crate::app::discard_texture_deltas(ctx.run_ui(raw.clone(), |ui| {
                     ui.memory_mut(|mem| mem.request_focus(id));
                     draw(ui);
-                })
+                }))
             };
             let short = paste("One line".into());
             let long = paste("\nAnother line".repeat(16));

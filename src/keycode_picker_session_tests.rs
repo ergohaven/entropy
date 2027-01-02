@@ -141,13 +141,13 @@ fn key_frame(picker: &mut KeycodePicker, ctx: &egui::Context, modifiers: egui::M
         }],
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| {
+    let _ = crate::app::discard_texture_deltas(ctx.run_ui(input, |ui| {
         picker.show(
             ui.ctx(),
             DeferredPickerDataState::Ready,
             DeferredPickerDataState::Ready,
         )
-    });
+    }));
 }
 
 #[test]

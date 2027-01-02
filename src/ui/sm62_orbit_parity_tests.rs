@@ -40,7 +40,7 @@ fn orbit_production_c_timeline_pixel_parity_both_halves() {
                 let (time,off)=match sample {183=>(10.001,false),187=>(12.501,false),_=>(14.001,true)};
                 let inactive=ctx.run_pass(egui::RawInput {time:Some(time),..Default::default()},|ctx| {
                     ctx.root_ui(|ui|egui::CentralPanel::default().show(ui,|ui| {
-                        paint_sm62_screen(ui,egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(240.0,280.0)),
+                        paint_sm62_screen(default_split_preview(), ui,egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(240.0,280.0)),
                             &[2,1,20,1,1],2,false,side,None,false,off,false);
                     }));
                 });inactive.drop_without_applying_deltas();
@@ -50,7 +50,7 @@ fn orbit_production_c_timeline_pixel_parity_both_halves() {
             let out=ctx.run_pass(egui::RawInput { time:Some(time),
                 screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(400.0,400.0))),..Default::default() },|ctx| {
                 ctx.root_ui(|ui|egui::CentralPanel::default().show(ui,|ui| {
-                    paint_sm62_screen(ui,egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(240.0,280.0)),
+                    paint_sm62_screen(default_split_preview(), ui,egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(240.0,280.0)),
                         &[if idle {0} else {2},1,20,1,1],if idle {1} else {0},false,side,None,false,false,false);
                 }));
             });

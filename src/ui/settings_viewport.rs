@@ -533,12 +533,14 @@ const STEP_CONTROL_CENTER: f32 = 188.0;
 #[derive(Clone, Copy)]
 pub(crate) enum GuidedStepLayout {
     Rows(usize),
+    /// A fixed list with an exact rendered row stride, including spacing.
+    MeasuredRows { count: usize, row_height: f32 },
     Scrollable,
 }
 
 impl GuidedStepLayout {
     pub(crate) fn is_single_row(self) -> bool {
-        matches!(self, Self::Rows(1))
+        matches!(self, Self::Rows(1) | Self::MeasuredRows { count: 1, .. })
     }
 
     pub(crate) fn page_rects(
@@ -546,12 +548,21 @@ impl GuidedStepLayout {
         content: egui::Rect,
         metrics: crate::ui_style::ResponsiveMetrics,
     ) -> (egui::Rect, egui::Rect) {
-        let expand = match self {
-            Self::Rows(count) => count > 2,
-            Self::Scrollable => true,
+        let space = match self {
+            Self::Rows(3..) | Self::Scrollable => StepBodySpace::Fill,
+            Self::MeasuredRows { count, row_height } if count > 2 => {
+                StepBodySpace::FitRows(count as f32 * row_height)
+            }
+            _ => StepBodySpace::Compact,
         };
-        step_page_rects(content, metrics, expand)
+        bounded_step_page_rects(content, metrics, space)
     }
+}
+
+enum StepBodySpace {
+    Compact,
+    FitRows(f32),
+    Fill,
 }
 
 /// Center a bounded composition before measuring step content. Expanded
@@ -561,6 +572,19 @@ pub(crate) fn step_page_rects(
     metrics: crate::ui_style::ResponsiveMetrics,
     expand_body: bool,
 ) -> (egui::Rect, egui::Rect) {
+    let space = if expand_body {
+        StepBodySpace::Fill
+    } else {
+        StepBodySpace::Compact
+    };
+    bounded_step_page_rects(content, metrics, space)
+}
+
+fn bounded_step_page_rects(
+    content: egui::Rect,
+    metrics: crate::ui_style::ResponsiveMetrics,
+    space: StepBodySpace,
+) -> (egui::Rect, egui::Rect) {
     let compact = egui::Rect::from_center_size(
         content.center(),
         egui::vec2(
@@ -568,15 +592,35 @@ pub(crate) fn step_page_rects(
             content.height().min(metrics.value(STEP_MAX_HEIGHT)),
         ),
     );
-    let footer_bottom = if expand_body {
-        content.bottom()
-    } else {
-        compact.bottom()
-    } - metrics.value(STEP_BOTTOM_INSET);
-    let footer_top =
-        footer_bottom - metrics.value(STEP_BUTTON_HEIGHT + STEP_LINK_GAP + STEP_LINK_HEIGHT);
-    let body_bottom = (footer_top - metrics.value(STEP_BODY_GAP)).max(compact.top());
-    let body = egui::Rect::from_min_max(compact.min, egui::pos2(content.right(), body_bottom));
+    let inset = metrics.value(STEP_BOTTOM_INSET);
+    let footer_height = metrics.value(STEP_BUTTON_HEIGHT + STEP_LINK_GAP + STEP_LINK_HEIGHT);
+    let gap = metrics.value(STEP_BODY_GAP);
+    let compact_bottom = compact.bottom() - inset;
+    let lower_limit = content.bottom() - inset;
+    let body_for_footer = |bottom: f32| {
+        egui::Rect::from_min_max(
+            compact.min,
+            egui::pos2(
+                content.right(),
+                (bottom - footer_height - gap).max(compact.top()),
+            ),
+        )
+    };
+    let footer_bottom = match space {
+        StepBodySpace::Compact => compact_bottom,
+        StepBodySpace::Fill => lower_limit,
+        StepBodySpace::FitRows(height) => {
+            // Hold the intro in place and extend only enough for the measured list.
+            let rows_top = step_page_stage(body_for_footer(compact_bottom), metrics)
+                .intro
+                .bottom();
+            (rows_top + height + gap + footer_height)
+                .max(compact_bottom)
+                .min(lower_limit)
+        }
+    };
+    let footer_top = footer_bottom - footer_height;
+    let body = body_for_footer(footer_bottom);
     let footer = egui::Rect::from_min_max(
         egui::pos2(content.left(), footer_top),
         egui::pos2(content.right(), footer_bottom),

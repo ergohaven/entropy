@@ -174,7 +174,7 @@ in
   package-media-tools = pkgs.runCommand "entropy-package-media-tools" { } ''
     for tool in ${lib.getExe pkgs.playerctl} ${lib.getBin pkgs.glib}/bin/gdbus; do
       test -x "$tool"
-      grep -qF "$(dirname "$tool")" ${self.packages.${system}.entropy}/bin/entropy || {
+      grep -qF "$(dirname "$tool")" ${self.packages.${system}.entropy}/bin/entropy-eh || {
         echo "the packaged entropy wrapper does not put $tool on PATH" >&2
         exit 1
       }

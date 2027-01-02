@@ -55,7 +55,20 @@ mod vial_native;
 use app::EntropyApp;
 
 const APP_TITLE: &str = "Entropy";
-const APP_ID: &str = "entropy";
+// The Linux launcher and window share an ID; the on-disk namespace is stable.
+const APP_CONFIG_DIR: &str = "entropy";
+#[cfg(target_os = "linux")]
+const APP_ID: &str = "entropy-eh";
+#[cfg(not(target_os = "linux"))]
+const APP_ID: &str = APP_CONFIG_DIR;
+fn desktop_app_id() -> &'static str {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = linux_setup::flatpak_app_id() {
+        return id;
+    }
+    APP_ID
+}
+
 const SINGLE_INSTANCE_ENV: &str = "ENTROPY_SINGLE_INSTANCE";
 const LAUNCH_MINIMIZED_ARG: &str = "--minimized";
 
@@ -271,7 +284,7 @@ fn try_acquire_single_instance() -> bool {
 fn eframe_persistence_path() -> std::path::PathBuf {
     let dir = dirs::config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join(APP_ID);
+        .join(APP_CONFIG_DIR);
     let _ = std::fs::create_dir_all(&dir);
     dir.join("eframe_state.ron")
 }
@@ -285,7 +298,7 @@ fn initial_window_size() -> [f32; 2] {
 
     let path = dirs::config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join(APP_ID)
+        .join(APP_CONFIG_DIR)
         .join("app_settings.json");
     let Some(size) = std::fs::read_to_string(path)
         .ok()
@@ -403,7 +416,7 @@ fn main() -> eframe::Result<()> {
 
     let viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
-        .with_app_id(APP_ID)
+        .with_app_id(desktop_app_id())
         .with_icon(app_icon::egui_icon(64))
         .with_inner_size(initial_window_size())
         .with_min_inner_size([800.0, 500.0]);

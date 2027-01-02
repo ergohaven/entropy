@@ -97,7 +97,7 @@ fn qmk_micro_home_row_actions_import_as_native_tap_hold() {
                 } else {
                     format!("RESERVED_{slot}")
                 },
-                label: String::new(),
+                label: if slot == 29 { "Scroll".into() } else { String::new() },
                 title: String::new(),
             })
             .collect();
@@ -116,8 +116,15 @@ fn qmk_micro_home_row_actions_import_as_native_tap_hold() {
             "{name}, row {row}"
         );
 
-        let (hid, recorder) = native_v1_board();
+        let (hid, recorder) = native_v1_board(false);
         target.hid_device = Some(hid.into());
+        let scroll = &target.layout.as_ref().unwrap().custom_keycodes[29];
+        target.keycode_picker.custom_keycodes = vec![(
+            scroll.name.clone(),
+            scroll.label.clone(),
+            scroll.title.clone(),
+            0x7e1d,
+        )];
         target.layout.as_mut().unwrap().layers[0][0] = KeyBinding::Vial(4);
         let (failures, _) = target
             .apply_entlayout_firmware_state(&bundle, &mapping)
@@ -189,6 +196,28 @@ fn qmk_micro_home_row_actions_import_as_native_tap_hold() {
 }
 
 #[test]
+fn combo_trigger_backup_preserves_profile_and_rejects_vial_downgrade() {
+    let mut source = app_with(vec![KeyBinding::Vial(4); 3]);
+    let tap_hold = KeyAction::TapHold(Action::User(180), Action::LayerOn(1), 5);
+    let model = ComboEntry {
+        keys: [KeyBinding::Rynk(tap_hold), KeyBinding::Vial(5), KeyBinding::Vial(0), KeyBinding::Vial(0)],
+        output: KeyBinding::Vial(6),
+        ..ComboEntry::default()
+    };
+    source.combo_entries = vec![model.clone()];
+    let bundle = exported(&source);
+    assert_eq!(bundle.version, crate::rynk::entlayout::RYNK_ENTLAYOUT_VERSION);
+    let combo = &bundle.data.combos.entries[0];
+    assert_eq!(combo.keys, [0, 5, 0, 0]);
+    assert_eq!(combo.model(bundle.version, NativeTarget::Rynk).unwrap(), model);
+    let (vial, recorder) = crate::hid::HidDevice::test_device();
+    assert!(preflight_vial_entlayout(&vial.into(), &bundle).unwrap_err().to_string().contains("lossless Vial keycode"));
+    assert!(recorder.requests().is_empty());
+    let legacy = ComboEntry::from_vial([4, 5, 0, 0], 6, None);
+    assert_eq!(serde_json::to_value(EntComboEntry::from_model(&legacy)).unwrap(), serde_json::json!({"keys":[4,5,0,0], "output":6}));
+}
+
+#[test]
 fn rynk_actions_export_as_version_11_and_read_back() {
     let user = KeyAction::Single(Action::User(90));
     // A profile index no keycode spells: the JSON keeps it.
@@ -203,9 +232,10 @@ fn rynk_actions_export_as_version_11_and_read_back() {
         KeyBinding::Rynk(tap_hold),
     ]);
     app.combo_entries = vec![ComboEntry {
-        keys: [0x04, 0x05, 0, 0],
+        keys: [0x04, 0x05, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: KeyBinding::Rynk(user),
         layer: Some(1),
+        ..Default::default()
     }];
     app.keycode_picker.tap_dance_entries = vec![crate::keycode_picker::TapDanceEntry {
         on_hold: KeyBinding::Rynk(user),
@@ -343,7 +373,7 @@ fn native_fields_decode_by_file_version_and_target() {
 }
 
 /// A Vial board on native v1 firmware that keeps the actions it is sent.
-fn native_v1_board() -> (crate::hid::HidDevice, crate::hid::TestHidRecorder) {
+fn native_v1_board(universal_symbols: bool) -> (crate::hid::HidDevice, crate::hid::TestHidRecorder) {
     let (hid, recorder) = crate::hid::HidDevice::test_device();
     let mut stored = std::collections::HashMap::new();
     recorder.respond_by(move |request| {
@@ -352,7 +382,7 @@ fn native_v1_board() -> (crate::hid::HidDevice, crate::hid::TestHidRecorder) {
         if request[..3] == [0x08, 0xE8, 0x02] {
             let mut response = *request;
             response[3] = 1;
-            response[4] = 1; // Native key-action GET/SET only, not Numero.
+            response[4] = 1 | (u8::from(universal_symbols) << 1); // Not Numero.
             return Some(Ok(response));
         }
         // Ergohaven namespace, native key action.
@@ -375,6 +405,7 @@ fn native_v1_board() -> (crate::hid::HidDevice, crate::hid::TestHidRecorder) {
     assert_eq!(caps.version, 1);
     assert!(caps.key_actions);
     assert!(!caps.universal_numero);
+    assert_eq!(caps.universal_symbols, universal_symbols);
     (hid, recorder)
 }
 
@@ -390,7 +421,8 @@ fn a_version_10_layout_goes_to_a_vial_board_as_native_v1_actions() {
     let mut app = app_with(vec![KeyBinding::Vial(0x04); 3]);
     app.layer_count = 1;
     app.keycode_picker.supports_rmk_native_key_actions = true;
-    let (hid, recorder) = native_v1_board();
+    app.keycode_picker.supports_universal_symbols = true;
+    let (hid, recorder) = native_v1_board(true);
     app.hid_device = Some(hid.into());
     app.validate_entlayout_file(&bundle).unwrap();
     let (failures, _, _) = app.apply_entlayout(&bundle).unwrap();
@@ -503,20 +535,23 @@ fn rynk_losses_wait_for_consent_and_then_go_as_over_vial() {
         4,
     );
     source.combo_entries[0] = ComboEntry {
-        keys: [0x04, 0xFFFF, 0, 0],
+        keys: [0x04, 0xFFFF, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: KeyBinding::Vial(0xFFFF),
         layer: None,
+        ..Default::default()
     };
     // The import skips a combo for a layer the target lacks: it stays.
     source.combo_entries[1] = ComboEntry {
-        keys: [0xFFFF, 0x04, 0, 0],
+        keys: [0xFFFF, 0x04, 0, 0].map(crate::keyboard::KeyBinding::Vial),
         output: KeyBinding::Vial(0x05),
         layer: Some(9),
+        ..Default::default()
     };
     source.combo_entries[2] = ComboEntry {
-        keys: [0x04, 0x05, 0x06, 0],
+        keys: [0x04, 0x05, 0x06, 0].map(crate::keyboard::KeyBinding::Vial),
         output: KeyBinding::Vial(0x07),
         layer: None,
+        ..Default::default()
     };
     source.keycode_picker.tap_dance_entries[0] = crate::keycode_picker::TapDanceEntry {
         on_tap: KeyBinding::Vial(0x04),

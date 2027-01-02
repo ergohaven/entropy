@@ -16,6 +16,8 @@ pub(crate) const UI_SCALE_MAX: f32 = 2.0;
 pub(crate) const UI_SCALE_STEP: f32 = 0.1;
 pub(crate) const TEXT_EXPANDER_SAVE_DEBOUNCE_SECS: f64 = 0.45;
 pub(crate) const ONBOARDING_TOUR_VERSION: u16 = 1;
+// First-run lessons can opt into this newer cohort without rerunning the tour.
+pub(crate) const ONBOARDING_TOUR_AUTO_SHIFT_VERSION: u16 = 2;
 pub(crate) const COMBO_NO_COLOR: u32 = 0x000000;
 pub(crate) const COMBO_COLOR_SEED_PALETTE: [u32; 16] = [
     0xC48490, 0x9280B8, 0x749AD4, 0xD29C5C, 0xC07458, 0x589E94, 0xB28A6A, 0x8A9A66, 0xB070A8,
@@ -72,6 +74,9 @@ pub(crate) struct AppSettings {
     #[serde(default)]
     pub(crate) layout_element_visibility:
         std::collections::BTreeMap<String, LayoutElementVisibility>,
+    /// Local Display view selection for each Phenom device, in left/right order.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) phenom_display_views: std::collections::BTreeMap<String, [bool; 2]>,
     /// Tracks each device whose model-wide encoder visibility was imported locally.
     #[serde(default)]
     pub(crate) migrated_fixed_encoder_visibility: std::collections::BTreeSet<String>,
@@ -129,8 +134,12 @@ pub(crate) struct AppSettings {
     pub(crate) sticky_layout_window_size: Option<[f32; 2]>,
     #[serde(default)]
     pub(crate) window_size: Option<[f32; 2]>,
-    #[serde(default)]
-    pub(crate) dark_mode: bool,
+    #[serde(
+        default,
+        alias = "dark_mode",
+        deserialize_with = "deserialize_theme_preference"
+    )]
+    pub(crate) theme_preference: egui::ThemePreference,
     #[serde(default = "crate::i18n::default_language")]
     pub(crate) language: crate::i18n::Language,
     #[serde(default = "default_encoder_hover_enlarge")]
@@ -168,28 +177,10 @@ pub(crate) struct AppSettings {
     pub(crate) text_expansion_rules: Vec<crate::text_expander::TextExpansionRule>,
     #[serde(default = "default_layout_sync_enabled")]
     pub(crate) layout_sync_enabled: bool,
-    /// Rynk boards whose host data keeps going while they are not selected,
-    /// across restarts and replugs: each one selected before.
-    #[serde(default)]
-    pub(crate) rynk_host_boards: Vec<RynkHostBoard>,
     #[serde(default)]
     pub(crate) typing_trainer: TypingTrainerSettings,
     #[serde(default)]
     pub(crate) typing_trainer_history: Vec<TypingTrainerRunRecord>,
-}
-
-/// A Rynk board and the host data its bridge sent when it was last selected.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct RynkHostBoard {
-    pub(crate) identity: crate::device::DeviceIdentity,
-    #[serde(default)]
-    pub(crate) time: bool,
-    #[serde(default)]
-    pub(crate) volume: bool,
-    #[serde(default)]
-    pub(crate) layout: bool,
-    #[serde(default)]
-    pub(crate) media: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -282,6 +273,7 @@ impl Default for AppSettings {
             guided_settings_enabled: default_guided_settings_enabled(),
             reduce_guided_motion: false,
             layout_element_visibility: std::collections::BTreeMap::new(),
+            phenom_display_views: Default::default(),
             migrated_fixed_encoder_visibility: std::collections::BTreeSet::new(),
             application_layouts: std::collections::BTreeMap::new(),
             sm62_host_rules: std::collections::BTreeMap::new(),
@@ -305,7 +297,7 @@ impl Default for AppSettings {
             sticky_layout_dark_mode: false,
             sticky_layout_window_size: None,
             window_size: None,
-            dark_mode: false,
+            theme_preference: egui::ThemePreference::System,
             language: crate::i18n::default_language(),
             encoder_hover_enlarge: default_encoder_hover_enlarge(),
             show_made_by_signature: default_show_made_by_signature(),
@@ -324,7 +316,6 @@ impl Default for AppSettings {
             text_expander_rule_files: Vec::new(),
             text_expansion_rules: Vec::new(),
             layout_sync_enabled: default_layout_sync_enabled(),
-            rynk_host_boards: Vec::new(),
             typing_trainer: TypingTrainerSettings::default(),
             typing_trainer_history: Vec::new(),
         }
@@ -364,22 +355,31 @@ mod app_settings_tests {
     }
 
     #[test]
-    fn app_settings_default_dark_mode_is_light() {
-        assert!(!AppSettings::default().dark_mode);
+    fn app_settings_default_theme_follows_system() {
+        assert_eq!(AppSettings::default().theme_preference, egui::ThemePreference::System);
     }
 
     #[test]
-    fn app_settings_deserializes_saved_dark_mode() {
-        let settings: AppSettings = serde_json::from_str(r#"{"dark_mode":true}"#).unwrap();
-
-        assert!(settings.dark_mode);
+    fn app_settings_preserves_legacy_theme_choices() {
+        for (old_value, preference) in [
+            (true, egui::ThemePreference::Dark),
+            (false, egui::ThemePreference::Light),
+        ] {
+            let settings: AppSettings =
+                serde_json::from_value(serde_json::json!({"dark_mode": old_value})).unwrap();
+            assert_eq!(settings.theme_preference, preference);
+            let saved = serde_json::to_value(settings).unwrap();
+            assert!(saved.get("dark_mode").is_none());
+            let restored: AppSettings = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored.theme_preference, preference);
+        }
     }
 
     #[test]
     fn app_settings_deserializes_legacy_settings_without_dark_mode() {
         let settings: AppSettings = serde_json::from_str(r#"{"language":"english"}"#).unwrap();
 
-        assert!(!settings.dark_mode);
+        assert_eq!(settings.theme_preference, egui::ThemePreference::System);
         assert!(!settings.launch_minimized);
         assert!(!settings.middle_click_assigns_transparent);
         assert_eq!(
@@ -1577,7 +1577,9 @@ pub(crate) fn toggle_handed_modifier(value: u16) -> Option<u16> {
 }
 
 pub(crate) fn vial_layer_target(kc: u16) -> Option<usize> {
-    if (0x5200..0x5300).contains(&kc) {
+    if let Some((layer, _)) = crate::action_support::layer_mod_parts(kc) {
+        Some(usize::from(layer))
+    } else if (0x5200..0x5300).contains(&kc) {
         let op = (kc >> 5) & 0x7;
         // QK_ONE_SHOT_MOD also lives in the 0x52xx range (op=5), but it is a
         // modifier keycode, not a layer key. Do not preview/jump layers for OSM.
@@ -1599,21 +1601,26 @@ pub(crate) fn vial_layer_op_target(kc: u16) -> Option<(u16, usize)> {
 }
 
 pub(crate) fn vial_layer_retarget_base(kc: u16) -> Option<u16> {
-    if (0x5200..0x5300).contains(&kc) {
-        let op = (kc >> 5) & 0x7;
-        (op != 5).then_some(kc & 0xFFE0)
-    } else if kc & 0xF000 == 0x4000 {
-        Some(kc & 0xF0FF)
-    } else {
-        None
-    }
+    crate::action_support::layer_builder_value(kc, 0)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ComboEntry {
-    pub(crate) keys: [u16; 4],
+    pub(crate) keys: [crate::keyboard::KeyBinding; 4],
+    /// Ordered firmware triggers beyond the four editable positions.
+    pub(crate) extra_keys: Vec<crate::keyboard::KeyBinding>,
     pub(crate) output: crate::keyboard::KeyBinding,
     pub(crate) layer: Option<u8>,
+}
+
+impl ComboEntry {
+    pub(crate) fn from_vial(keys: [u16; 4], output: u16, layer: Option<u8>) -> Self {
+        Self { keys: keys.map(Into::into), output: output.into(), layer, ..Self::default() }
+    }
+
+    pub(crate) fn trigger_bindings(&self) -> impl Iterator<Item = crate::keyboard::KeyBinding> + '_ {
+        self.keys.into_iter().chain(self.extra_keys.iter().copied())
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2834,6 +2841,9 @@ pub(crate) struct RgbSettingsState {
 pub(crate) const DISPLAY_COLOR_QSIDS: [u16; 3] = [320, 321, 322];
 pub(crate) const DISPLAY_BUTTON_STYLE_QSID: u16 = 323;
 pub(crate) const DISPLAY_BRIGHTNESS_QSID: u16 = 318;
+pub(crate) const SM62_DISPLAY_BRIGHTNESS_QSID: u16 = 250;
+pub(crate) const SM62_DISPLAY_SCHEME_QSID: u16 = 251;
+pub(crate) const SPLIT_DISPLAY_SCHEME_COUNT: u8 = 4;
 pub(crate) const DISPLAY_TIMEOUT_QSID: u16 = 319;
 pub(crate) const DISPLAY_BACKGROUND_COLOR_QSIDS: [u16; 3] = [330, 331, 332];
 pub(crate) const CLOCK_TEXT_COLOR_QSIDS: [u16; 3] = [333, 334, 335];
@@ -2896,6 +2906,7 @@ pub(crate) struct DisplaySettingsState {
     pub(crate) background_color_supported: bool,
     pub(crate) background_color: [u8; 3],
     pub(crate) confirmed_background_color: [u8; 3],
+    pub(crate) sm62_color_scheme: Option<u8>,
     pub(crate) brightness_supported: bool,
     pub(crate) brightness: u8,
     pub(crate) confirmed_brightness: u8,
@@ -3006,6 +3017,10 @@ impl DisplaySettingsState {
             self.confirmed_sm62_values[index] = readback.min(255) as u8;
             return;
         }
+        if qsid == SM62_DISPLAY_SCHEME_QSID && self.sm62_supported {
+            self.sm62_color_scheme = u8::try_from(readback).ok().filter(|v| *v < SPLIT_DISPLAY_SCHEME_COUNT);
+            return;
+        }
         let value = readback.min(u8::MAX as u16) as u8;
         if let Some(index) = DATE_QSIDS.iter().position(|q| *q == qsid) {
             self.date[index] = value;
@@ -3022,7 +3037,9 @@ impl DisplaySettingsState {
         {
             self.background_color[index] = value;
             self.confirmed_background_color[index] = value;
-        } else if qsid == DISPLAY_BRIGHTNESS_QSID {
+        } else if qsid == DISPLAY_BRIGHTNESS_QSID
+            || (self.sm62_supported && qsid == SM62_DISPLAY_BRIGHTNESS_QSID)
+        {
             self.brightness = value.min(100);
             self.confirmed_brightness = value.min(100);
         } else if qsid == DISPLAY_BUTTON_STYLE_QSID {
@@ -3136,6 +3153,7 @@ impl Default for DisplaySettingsState {
             background_color_supported: false,
             background_color: [0, 0, 0],
             confirmed_background_color: [0, 0, 0],
+            sm62_color_scheme: None,
             brightness_supported: false,
             brightness: 100,
             confirmed_brightness: 100,
@@ -3231,6 +3249,18 @@ pub(crate) fn load_display_settings(
         let mut state = DisplaySettingsState::default();
         state.sm62_supported = true;
         state.supported = true;
+        if supported_qmk_settings.contains(&SM62_DISPLAY_BRIGHTNESS_QSID) {
+            let brightness = read_display_setting_u8(dev_conn, SM62_DISPLAY_BRIGHTNESS_QSID)?;
+            anyhow::ensure!(brightness <= 100, "Invalid SM62 display brightness: {brightness}");
+            state.brightness_supported = true;
+            state.brightness = brightness;
+            state.confirmed_brightness = brightness;
+        }
+        if supported_qmk_settings.contains(&SM62_DISPLAY_SCHEME_QSID) {
+            let scheme = read_display_setting_u8(dev_conn, SM62_DISPLAY_SCHEME_QSID)?;
+            anyhow::ensure!(scheme < SPLIT_DISPLAY_SCHEME_COUNT, "Invalid SM62 color scheme: {scheme}");
+            state.sm62_color_scheme = Some(scheme);
+        }
         state.display_timeout_supported = supported_qmk_settings.contains(&DISPLAY_TIMEOUT_QSID);
         if state.display_timeout_supported {
             let timeout = read_display_setting_u8(dev_conn, DISPLAY_TIMEOUT_QSID)?;
@@ -3533,6 +3563,7 @@ pub(crate) fn load_display_settings(
         background_color_supported,
         background_color,
         confirmed_background_color: background_color,
+        sm62_color_scheme: None,
         brightness_supported,
         brightness,
         confirmed_brightness: brightness,
@@ -6176,6 +6207,8 @@ pub struct EntropyApp {
     pub(crate) selected_combo: usize,
     pub(crate) combo_dirty: bool,
     pub(crate) combo_edit_revision: u64,
+    /// Exact fields restored by explicit Undo, valid only for this queued revision.
+    pub(crate) combo_undo_recovery: Option<(u64, Vec<(usize, ComboPickField, crate::keyboard::KeyBinding)>)>,
     pub(crate) combo_attempted_revision: Option<u64>,
     pub(crate) combo_names_dirty: bool,
     pub(crate) combo_colors_dirty: bool,
