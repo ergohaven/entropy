@@ -85,15 +85,7 @@ pub struct Device {
     pub firmware: FirmwareProtocol,
 }
 
-fn describe_devices(devices: &[Device]) -> String {
-    let vial = devices
-        .iter()
-        .filter(|device| device.firmware == FirmwareProtocol::Vial)
-        .count();
-    let rynk = devices
-        .iter()
-        .filter(|device| device.firmware == FirmwareProtocol::Rynk)
-        .count();
+fn describe_devices(vial: usize, rynk: usize) -> String {
     match (vial, rynk) {
         (0, 0) => "Found 0 device(s)".to_string(),
         (_, 0) => format!("Found {vial} Vial device(s)"),
@@ -696,18 +688,22 @@ pub(crate) fn test_usb_device(port: &str, hidraw: u8, product_id: u16) -> Device
 /// Scans for connected Vial HID keyboard devices.
 pub struct DeviceManager {
     devices: Vec<Device>,
+    last_counts: Option<(usize, usize)>,
 }
 
 impl DeviceManager {
     /// No devices and no scan: the caller supplies them.
     pub(crate) fn empty() -> Self {
-        Self { devices: vec![] }
+        Self {
+            devices: vec![],
+            last_counts: None,
+        }
     }
 
     pub fn new() -> Self {
         #[cfg(not(target_os = "macos"))]
         {
-            let mut manager = Self { devices: vec![] };
+            let mut manager = Self::empty();
             manager.scan();
             manager
         }
@@ -716,7 +712,7 @@ impl DeviceManager {
         // which can re-enter winit while its event handler is still active.
         #[cfg(target_os = "macos")]
         {
-            Self { devices: vec![] }
+            Self::empty()
         }
     }
 
@@ -808,14 +804,15 @@ impl DeviceManager {
 
     pub fn scan(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            match Self::scan_devices() {
-                Ok(devices) => self.devices = devices,
-                Err(error) => log::warn!("{error}"),
-            }
-        }
+        self.apply_scan_result(Self::scan_devices());
+    }
 
-        log::info!("{}", describe_devices(&self.devices));
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_scan_result(&mut self, result: Result<Vec<Device>, String>) {
+        match result {
+            Ok(devices) => self.replace_devices(devices),
+            Err(error) => log::warn!("{error}"),
+        }
     }
 
     #[cfg(all(test, not(target_os = "macos")))]
@@ -824,8 +821,28 @@ impl DeviceManager {
     }
 
     pub fn replace_devices(&mut self, devices: Vec<Device>) {
+        if let Some(summary) = self.update_devices(devices) {
+            log::info!("{summary}");
+        }
+    }
+
+    pub(crate) fn reset_scan_summary(&mut self) {
+        self.last_counts = None;
+    }
+
+    fn update_devices(&mut self, devices: Vec<Device>) -> Option<String> {
         self.devices = devices;
-        log::info!("{}", describe_devices(&self.devices));
+        let (mut vial, mut rynk) = (0, 0);
+        for device in &self.devices {
+            match device.firmware {
+                FirmwareProtocol::Vial => vial += 1,
+                FirmwareProtocol::Rynk => rynk += 1,
+            }
+        }
+        if self.last_counts.replace((vial, rynk)) == Some((vial, rynk)) {
+            return None;
+        }
+        Some(describe_devices(vial, rynk))
     }
 
     pub fn devices(&self) -> &[Device] {
@@ -927,6 +944,61 @@ mod tests {
             instance_token: path.to_owned(),
             firmware: FirmwareProtocol::Vial,
         }
+    }
+
+    #[test]
+    fn scan_summary_only_repeats_after_a_change() {
+        let mut manager = DeviceManager::empty();
+        assert_eq!(
+            manager.update_devices(vec![]).as_deref(),
+            Some("Found 0 device(s)")
+        );
+        assert_eq!(manager.update_devices(vec![]), None);
+
+        let a = test_device("Usb", "a");
+        let mut b = test_device("Usb", "b");
+        assert_eq!(
+            manager.update_devices(vec![a.clone()]).as_deref(),
+            Some("Found 1 Vial device(s)")
+        );
+        assert_eq!(manager.update_devices(vec![b.clone()]), None);
+        assert_eq!(manager.devices()[0].path, "b");
+
+        b.firmware = FirmwareProtocol::Rynk;
+        assert_eq!(
+            manager.update_devices(vec![b.clone()]).as_deref(),
+            Some("Found 1 Rynk device(s)")
+        );
+        assert_eq!(
+            manager.update_devices(vec![a.clone(), b.clone()]).as_deref(),
+            Some("Found 1 Vial and 1 Rynk device(s)")
+        );
+        assert_eq!(manager.update_devices(vec![b, a]), None);
+        assert_eq!(
+            manager.update_devices(vec![]).as_deref(),
+            Some("Found 0 device(s)")
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn failed_scans_preserve_inventory_and_pending_diagnostics_summary() {
+        let mut manager = DeviceManager::empty();
+        let device = test_device("Usb", "a");
+        manager.apply_scan_result(Err("initial scan failed".into()));
+        assert_eq!(manager.last_counts, None);
+        manager.apply_scan_result(Ok(vec![device.clone()]));
+        manager.apply_scan_result(Err("scan failed".into()));
+        assert_eq!(manager.devices()[0].path, "a");
+        assert_eq!(manager.update_devices(vec![device.clone()]), None);
+
+        manager.reset_scan_summary();
+        manager.apply_scan_result(Err("scan failed".into()));
+        assert_eq!(
+            manager.update_devices(vec![device.clone()]).as_deref(),
+            Some("Found 1 Vial device(s)")
+        );
+        assert_eq!(manager.update_devices(vec![device]), None);
     }
 
     #[test]
