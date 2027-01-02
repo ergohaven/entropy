@@ -5502,3 +5502,62 @@ fn gui_macro_confirmation(
         "macro confirmation must not retry device writes"
     );
 }
+
+#[test]
+fn transparent_import_reviews_both_directions_and_profiles_before_writing() {
+    let storage = crate::app::app_storage::ScopedTempConfig::new();
+    let (mut app, _, id) = fixture();
+    let path = storage.path().join("brightness.entlayout");
+    let mut bundle = app.entlayout_snapshot().unwrap();
+    bundle.data.encoder_keymap[4] = vec![30759, 30760];
+    bundle.data.keymap[1][0] = 30759;
+    let profile = bundle.application_layouts.as_mut().unwrap().get_mut(&id).unwrap();
+    profile.set_keycode(6, 13, 30760);
+    profile.encoder_stacks[0][1].clockwise = 30759;
+    let source = serde_json::to_vec(&bundle).unwrap();
+    std::fs::write(&path, &source).unwrap();
+    let review = |app: &mut EntropyApp| {
+        app.import_entlayout_from_path(&path).unwrap_err()
+            .downcast::<crate::rynk::entlayout::EntLayoutLossesNeedConsent>().unwrap().message
+    };
+    let message = review(&mut app);
+    assert!(message.contains("Layer 4, encoder 0 counterclockwise"), "{message}");
+    assert!(message.contains("Layer 4, encoder 0 clockwise"));
+    assert!(message.contains("Layer 6, encoder 0 counterclockwise"));
+    assert!(message.contains("encoder stack slot 1 clockwise"));
+    assert_eq!(message.matches("RGB_VAI (30759)").count(), 3);
+    assert_eq!(message.matches("RGB_VAD (30760)").count(), 2);
+    assert_eq!(std::fs::read(&path).unwrap(), source);
+    app.entlayout_losses_accepted = Some((path.clone(), "outdated preview".into()));
+    assert_eq!(review(&mut app), message);
+    app.review_transparent_replacements(&mut bundle, Some(&message)).unwrap();
+    assert_eq!(bundle.data.encoder_keymap[4], [1, 1]);
+    assert_eq!(bundle.data.keymap[1][0], 1);
+    let profile = &bundle.application_layouts.as_ref().unwrap()[&id];
+    assert_eq!(profile.layers[6][13], 1);
+    assert_eq!(profile.encoder_stacks[0][1].clockwise, 1);
+    assert_eq!(profile.encoder_stacks[0][1].counter_clockwise, 0x0204);
+    assert_eq!(profile.layers[0][0], 7);
+    app.entlayout_losses_accepted = Some((path.clone(), message));
+    app.import_entlayout_from_path(&path).unwrap();
+    let restored = &app.application_layout_settings().unwrap().layouts[&id];
+    assert_eq!(restored.layers[6][13], 1);
+    assert_eq!(restored.encoder_stacks[0][1].clockwise, 1);
+    assert_eq!(std::fs::read(&path).unwrap(), source);
+}
+
+#[test]
+fn transparent_import_keeps_existing_assignments_and_rejects_unmapped_actions() {
+    let _storage = crate::app::app_storage::ScopedTempConfig::new();
+    let (mut app, _, _) = fixture();
+    let mut bundle = app.entlayout_snapshot().unwrap();
+    app.layout.as_mut().unwrap().encoder_layers[4][0] = 30759;
+    bundle.data.encoder_keymap[4][0] = 30759;
+    app.review_transparent_replacements(&mut bundle, None).unwrap();
+    assert_eq!(bundle.data.encoder_keymap[4][0], 30759);
+
+    bundle.data.encoder_keymap[4][1] = 0x7EFF;
+    let error = app.review_transparent_replacements(&mut bundle, None).unwrap_err();
+    assert!(!error.is::<crate::rynk::entlayout::EntLayoutLossesNeedConsent>());
+    assert_eq!(bundle.data.encoder_keymap[4][1], 0x7EFF);
+}

@@ -847,18 +847,13 @@ impl EntropyApp {
         });
     }
 
-    /// What a Rynk board would not take from an `.entlayout`, and the choice
-    /// to import without it or to leave the board as it is.
+    /// Review proposed import changes before backing up or writing.
     #[cfg(not(target_arch = "wasm32"))]
     fn draw_entlayout_losses_prompt(&mut self, ctx: &egui::Context) {
         let Some((_, _, message)) = &self.entlayout_losses_prompt else {
             return;
         };
         let lang = self.app_settings.language;
-        let body = format!(
-            "{}\n{message}",
-            crate::i18n::tr_catalog(lang, "entlayout.rynk_losses_hint")
-        );
         let screen_rect = ctx.content_rect();
         egui::Area::new(egui::Id::unique("entlayout_losses_backdrop"))
             .order(egui::Order::Foreground)
@@ -909,7 +904,7 @@ impl EntropyApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(content_rect.width() - 18.0);
-                        Self::draw_import_report_text(ui, &body);
+                        Self::draw_import_report_text(ui, message);
                     });
             });
 
@@ -945,11 +940,11 @@ impl EntropyApp {
         });
 
         if import_clicked {
-            if let Some((path, generation, _)) = self.entlayout_losses_prompt.take() {
+            if let Some((path, generation, message)) = self.entlayout_losses_prompt.take() {
                 self.begin_entlayout_import(path.clone());
                 // The retry belongs to the connection the file was chosen for.
                 self.pending_entlayout_import_path = Some((path.clone(), generation));
-                self.entlayout_losses_accepted = Some(path);
+                self.entlayout_losses_accepted = Some((path, message));
             }
         } else if cancel_clicked || !open {
             self.entlayout_losses_prompt = None;
