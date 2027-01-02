@@ -161,8 +161,13 @@ pub(crate) fn open_link(id: PhysicalId) -> LinkOpening {
         .spawn(move || {
             let opened = match crate::rynk::transport::connected(&id) {
                 Ok(true) => RynkLink::open(&id).and_then(|link| {
+                    if link.board().maintenance_only() {
+                        return Err(io::Error::from(io::ErrorKind::Unsupported).into());
+                    }
                     let mode = crate::app::read_rynk_host_mode(&link)
-                        .map_err(|error| io::Error::other(format!("Rynk live capabilities: {error:#}")))?;
+                        .map_err(|error| {
+                            io::Error::other(format!("Rynk live capabilities: {error:#}"))
+                        })?;
                     Ok((link, mode))
                 }),
                 Ok(false) => Err(io::Error::from(io::ErrorKind::NotConnected).into()),
